@@ -1,0 +1,166 @@
+using Std.Runtime;
+using Std.Collections;
+using Std.Text;
+
+namespace Std.IO;
+
+// Buffered wrapper around any Reader with a configurable heap-backed byte buffer (default 8 KiB).
+public struct BufferedReader<R> : Reader where R : Reader
+{
+    internal inner: R;
+    internal buf: List<UInt8>;
+    internal pos: NUInt;
+    internal filled: NUInt;
+
+    public func New(inner: R) -> BufferedReader<R>
+    {
+        return BufferedReader<R>.WithCapacity(inner, 8192);
+    }
+
+    public func WithCapacity(inner: R, capacity: NUInt) -> BufferedReader<R>
+    {
+        let cap: NUInt = if (capacity == 0) { 8192 } else { capacity };
+        let mut buf: List<UInt8> = List<UInt8>.WithCapacity(cap);
+        let mut i: NUInt = 0;
+        while (i < cap)
+        {
+            buf.Add(0);
+            i = i + 1;
+        }
+        return new BufferedReader<R>
+        {
+            inner = inner,
+            buf = buf,
+            pos = 0,
+            filled = 0
+        };
+    }
+
+    public func FillBuf(this mut&) -> Result<NUInt, IoError>
+    {
+        if (this->pos < this->filled)
+            return Result<NUInt, IoError>.Ok(this->filled - this->pos);
+        else
+        {
+            this->pos = 0;
+            this->filled = 0;
+            let raw: UInt8[] mut& = this->buf as UInt8[] mut&;
+            let res: Result<NUInt, IoError> = this->inner.Read(raw);
+            return match (res)
+            {
+                Ok(n) =>
+                {
+                    this->filled = n;
+                    Result<NUInt, IoError>.Ok(n)
+                },
+                Err(e) => Result<NUInt, IoError>.Err(e)
+            };
+        }
+    }
+
+    public func Read(this mut&, dst: UInt8[] mut&) -> Result<NUInt, IoError>
+    {
+        let fillRes: Result<NUInt, IoError> = this->FillBuf();
+        return match (fillRes)
+        {
+            Ok(avail) =>
+            {
+                if (avail == 0 || dst->Length == 0)
+                {
+                    Result<NUInt, IoError>.Ok(0)
+                }
+                else
+                {
+                    let toCopy: NUInt = if (avail < dst->Length) { avail } else { dst->Length };
+                    unsafe
+                    {
+                        let srcPtr: Struct* = PtrByteOffset(((this->buf as UInt8[]&) as UInt8*) as Struct*, this->pos);
+                        let dstPtr: Struct mut* = (dst as UInt8 mut*) as Struct mut*;
+                        MemoryCopy(dstPtr, srcPtr, toCopy);
+                    }
+                    this->pos = this->pos + toCopy;
+                    Result<NUInt, IoError>.Ok(toCopy)
+                }
+            },
+            Err(e) => Result<NUInt, IoError>.Err(e)
+        };
+    }
+
+    public func ReadByte(this mut&) -> Result<Optional<UInt8>, IoError>
+    {
+        let fillRes: Result<NUInt, IoError> = this->FillBuf();
+        return match (fillRes)
+        {
+            Ok(avail) =>
+            {
+                if (avail == 0)
+                {
+                    Result<Optional<UInt8>, IoError>.Ok(Optional<UInt8>.None)
+                }
+                else
+                {
+                    let b: UInt8 = *this->buf[this->pos];
+                    this->pos = this->pos + 1;
+                    Result<Optional<UInt8>, IoError>.Ok(Optional<UInt8>.Some(b))
+                }
+            },
+            Err(e) => Result<Optional<UInt8>, IoError>.Err(e)
+        };
+    }
+
+    public func ReadLine(this mut&) -> Result<Optional<String>, IoError>
+    {
+        let mut line: String = new String();
+        let mut sawAny: Bool = false;
+        let mut done: Bool = false;
+        let mut errKind: SysError = SysError.Ok;
+
+        while (!done)
+        {
+            let bRes: Result<Optional<UInt8>, IoError> = this->ReadByte();
+            match (bRes)
+            {
+                Ok(opt) => match (opt)
+                {
+                    Some(b) =>
+                    {
+                        sawAny = true;
+                        if (b == 10)
+                        {
+                            done = true;
+                        }
+                        else
+                        {
+                            if (b != 13)
+                            {
+                                line.PushByte(b);
+                            }
+                        }
+                    },
+                    None =>
+                    {
+                        done = true;
+                    }
+                },
+                Err(e) =>
+                {
+                    errKind = e.kind;
+                    done = true;
+                }
+            };
+        }
+
+        return match (errKind)
+        {
+            Ok =>
+            {
+                if (!sawAny)
+                    Result<Optional<String>, IoError>.Ok(Optional<String>.None)
+                else
+                    Result<Optional<String>, IoError>.Ok(Optional<String>.Some(line))
+            },
+            _ => Result<Optional<String>, IoError>.Err(new IoError { kind = errKind })
+        };
+    }
+}
+

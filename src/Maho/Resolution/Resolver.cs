@@ -333,6 +333,7 @@ internal sealed class Resolver
             profiler.Record("Incremental.BodyReset", "semantic", Stopwatch.GetTimestamp() - resetStart);
 
         long passStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
+        var declPass = new DeclarationResolutionPass();
         var exprPass = new ExpressionResolutionPass();
         var visPass = new VisibilityAnalysisPass();
         var constPass = new ConstAnalysisPass();
@@ -342,6 +343,13 @@ internal sealed class Resolver
         foreach (var item in prepared)
         {
             cached.CurrentTreeFilePath = item.FilePath;
+            IReadOnlyList<LocalVariableSymbol> itemLocals = item.Callable switch
+            {
+                FunctionSymbol fn => fn.LocalVariables,
+                MethodSymbol m => m.LocalVariables,
+                _ => []
+            };
+            declPass.ResolveSingleBody(cached, item.Handle, item.Body, item.BodyScope, itemLocals);
             exprPass.ResolveSingleBody(cached, item.Handle, item.Body, item.BodyScope, item.ReturnType);
             visPass.CheckSingleBody(cached, item.Callable, item.Body, item.BodyScope);
             constPass.CheckSingleBody(cached, item.Callable, item.Body);

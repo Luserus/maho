@@ -349,6 +349,25 @@ public static class MiryoBuildSystem
                     return true;
                 }
             }
+
+            // Exclude source files owned by a nested sub-project (any intermediate directory containing its own .mrpr/.mhpr).
+            string normalizedProjectDir = Path.GetFullPath(projectDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string? curDir = Path.GetDirectoryName(fullFilePath);
+            while (!string.IsNullOrEmpty(curDir))
+            {
+                string normCur = Path.GetFullPath(curDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(normCur, normalizedProjectDir, StringComparison.Ordinal))
+                    break;
+                if (Directory.EnumerateFiles(normCur, "*.mhpr", SearchOption.TopDirectoryOnly).Any() ||
+                    Directory.EnumerateFiles(normCur, "*.mrpr", SearchOption.TopDirectoryOnly).Any())
+                {
+                    return true;
+                }
+                string? parent = Path.GetDirectoryName(normCur);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, normCur, StringComparison.Ordinal))
+                    break;
+                curDir = parent;
+            }
         }
 
         return false;

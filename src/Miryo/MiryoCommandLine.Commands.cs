@@ -2747,7 +2747,7 @@ public static partial class MiryoCommandLine
             stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoHomeRoot, remove: true, homeDirOverride: homeDirOverride));
 
         // Always remove the Maho toolchain managed under ~/.miryo (maho/ + Maho shims) without asking separately.
-        if (Directory.Exists(Path.Combine(miryoHomeRoot, "maho")))
+        if (Directory.Exists(Path.Combine(miryoHomeRoot, "maho")) || Directory.Exists(Path.Combine(miryoHomeRoot, "shims")))
         {
             var sdkClean = MiryoBootstrap.CleanupSdkDirectory(miryoHomeRoot);
             if (sdkClean.RemovedPaths.Count > 0)

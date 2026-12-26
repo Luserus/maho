@@ -222,7 +222,7 @@ public sealed class MahoProjectFileParser
                     warningsAsErrors = ParseBoolean("for WarningsAsErrors in Shared");
                     break;
                 case "Optimization":
-                    optimization = ParseString("for Optimization in Shared");
+                    optimization = ParseOptimization("for Optimization in Shared");
                     break;
                 case "Defines":
                     defines = ParseStringArray("for Defines in Shared");
@@ -383,7 +383,7 @@ public sealed class MahoProjectFileParser
                     warningsAsErrors = ParseBoolean("for WarningsAsErrors");
                     break;
                 case "Optimization":
-                    optimization = ParseString("for Optimization");
+                    optimization = ParseOptimization("for Optimization");
                     break;
                 case "BinDirectory":
                 case "BinDir":
@@ -690,6 +690,14 @@ public sealed class MahoProjectFileParser
             "lib" => MahoOutputType.Lib,
             _ => throw Error($"Expected 'bin' or 'lib' {context}.")
         };
+    }
+
+    private string ParseOptimization(string context)
+    {
+        string value = ParseEnumToken(context);
+        if (!MiryoOptimization.TryResolveFlag(value, isRelease: true, out _, out string? error))
+            throw Error($"{error} ({context}).");
+        return value;
     }
 
     private MiryoEmitMode ParseEmitMode(string context)

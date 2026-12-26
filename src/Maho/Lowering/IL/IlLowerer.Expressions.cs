@@ -10,6 +10,60 @@ namespace Maho.Lowering.IL;
 
 internal sealed partial class IlLowerer
 {
+    private static bool TryLowerConstantValue(LoweringContext ctx, Expression expr, SymbolHandle handle, out EilOperand operand)
+    {
+        var cv = ctx.Resolution.TryGetConstantValue(expr, out var exprCv) && exprCv.Kind != Maho.Resolution.ConstantValueKind.None
+            ? exprCv
+            : (ctx.Resolution.GetSymbol(handle) is ConstantSymbol cs ? cs.Value : ConstantValue.None);
+        var constType = ctx.Resolution.GetSymbol(handle) is ConstantSymbol cSym ? cSym.Type : TypeRef.Unresolved;
+        MetaToken typeTok = constType.Handle is { } th ? MetadataLowerer.GetOrCreateTypeToken(ctx, th) : MetaToken.Null;
+
+        operand = default!;
+        switch (cv.Kind)
+        {
+            case Maho.Resolution.ConstantValueKind.Int:
+                if (cv.AsInt < long.MinValue || cv.AsInt > ulong.MaxValue)
+                    return false;
+                long i64 = cv.AsInt >= 0
+                    ? unchecked((long)(ulong)cv.AsInt)
+                    : (long)cv.AsInt;
+                operand = EilOperand.Constant(EilConst.Int(typeTok.IsNull ? ctx.I32TypeToken : typeTok, i64));
+                return true;
+            case Maho.Resolution.ConstantValueKind.Float:
+                if (constType.Handle is { } fth && ctx.Resolution.DiscoveredIntrinsics.TryGetKind(fth, out var fKind))
+                {
+                    if (fKind == IntrinsicTypeKind.Float16)
+                    {
+                        operand = EilOperand.Constant(EilConst.Float16(typeTok, (Half)cv.AsFloat));
+                        return true;
+                    }
+                    if (fKind == IntrinsicTypeKind.Float32)
+                    {
+                        operand = EilOperand.Constant(EilConst.Float32(typeTok, (float)cv.AsFloat));
+                        return true;
+                    }
+                    if (fKind == IntrinsicTypeKind.Float64)
+                    {
+                        operand = EilOperand.Constant(EilConst.Float64(typeTok, cv.AsFloat));
+                        return true;
+                    }
+                    if (fKind == IntrinsicTypeKind.Float128)
+                        return false;
+                }
+                operand = EilOperand.Constant(EilConst.Float64(typeTok.IsNull ? ctx.F64TypeToken : typeTok, cv.AsFloat));
+                return true;
+            case Maho.Resolution.ConstantValueKind.Bool:
+                operand = EilOperand.Constant(EilConst.Int(ctx.BoolTypeToken, cv.AsBool ? 1 : 0));
+                return true;
+            case Maho.Resolution.ConstantValueKind.Str:
+                operand = EilOperand.Constant(EilConst.Str(ctx.StrTypeToken, ctx.Builder.UserStrings.Add(cv.AsStr)));
+                return true;
+            default:
+                operand = default!;
+                return false;
+        }
+    }
+
     private static EilOperand LowerExpr(LowerState s, ref uint bb, Expression expr)
     {
         var res = s.Ctx.Resolution;
@@ -38,8 +92,13 @@ internal sealed partial class IlLowerer
                     {
                         if (s.VarByHandle.TryGetValue(handle, out uint slotByH))
                             return s.ReadPlace(EilPlace.Var(slotByH));
-                        if (handle.Kind == SymbolKind.Constant && s.Ctx.SymbolTokens.TryGetValue(handle, out var cTok))
-                            return EilOperand.Constant(EilConst.Def(cTok));
+                        if (handle.Kind == SymbolKind.Constant)
+                        {
+                            if (s.Ctx.SymbolTokens.TryGetValue(handle, out var cTok))
+                                return EilOperand.Constant(EilConst.Def(cTok));
+                            if (TryLowerConstantValue(s.Ctx, id, handle, out var cOp))
+                                return cOp;
+                        }
                         if (handle.Kind == SymbolKind.GlobalVariable && s.Ctx.SymbolTokens.TryGetValue(handle, out var gTok))
                             return s.ReadPlace(EilPlace.Global(gTok));
                         if (handle.Kind is SymbolKind.Function or SymbolKind.Method)
@@ -103,10 +162,17 @@ internal sealed partial class IlLowerer
                         return EilOperand.MoveVar(tmp);
                     }
 
+                    if (unary.OperatorToken.Kind == TokenKind.ExclamationMark)
+                    {
+                        uint tmp = s.AllocTemp(bb);
+                        s.Body.EmitCmpIsNull(bb, EilPlace.Var(tmp), operand);
+                        return EilOperand.MoveVar(tmp);
+                    }
+
                     uint opId = unary.OperatorToken.Kind switch
                     {
                         TokenKind.Minus => EilIntrinsicOps.NegWrap,
-                        TokenKind.ExclamationMark or TokenKind.Tilde => EilIntrinsicOps.BitNot,
+                        TokenKind.Tilde => EilIntrinsicOps.BitNot,
                         _ => EilIntrinsicOps.None
                     };
                     if (opId != EilIntrinsicOps.None && s.Ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var fnTok))
@@ -342,8 +408,13 @@ internal sealed partial class IlLowerer
                     }
 
                     // Constant accessed as Type.Const
-                    if (res.ResolvedTree.TryGetReference(ma, out var ch) && ch.Kind == SymbolKind.Constant && s.Ctx.SymbolTokens.TryGetValue(ch, out var cTok))
-                        return EilOperand.Constant(EilConst.Def(cTok));
+                    if (res.ResolvedTree.TryGetReference(ma, out var ch) && ch.Kind == SymbolKind.Constant)
+                    {
+                        if (s.Ctx.SymbolTokens.TryGetValue(ch, out var cTok))
+                            return EilOperand.Constant(EilConst.Def(cTok));
+                        if (TryLowerConstantValue(s.Ctx, ma, ch, out var cOp))
+                            return cOp;
+                    }
 
                     // Static/free function or method value accessed as Type.Method
                     if (res.ResolvedTree.TryGetReference(ma, out var mh) && mh.Kind is SymbolKind.Function or SymbolKind.Method)
@@ -515,18 +586,53 @@ internal sealed partial class IlLowerer
 
             case AsExpression asExpr:
                 {
+                    if (res.ResolvedTree.TryGetReference(asExpr, out var castHandle) &&
+                        castHandle.Kind is SymbolKind.Method or SymbolKind.Function)
+                    {
+                        var castSym = res.GetSymbol(castHandle);
+                        bool needsBorrow = false;
+                        List<TypeRef>? castTypeArgs = null;
+                        TypeRef? srcType = res.GetExpressionType(asExpr.Expression);
+                        if (castSym is MethodSymbol castMs &&
+                            !castMs.Flags.HasFlag(FunctionFlags.Intrinsic) &&
+                            castMs.Parameters.Count > 0 &&
+                            res.GetParameterSymbol(castMs.Parameters[0]) is { IsReceiver: true } recvP &&
+                            recvP.Type.SpecialType is ReferenceSemanticType &&
+                            srcType is { SpecialType: not (ReferenceSemanticType or PointerSemanticType or ManagedReferenceSemanticType) })
+                        {
+                            needsBorrow = true;
+                        }
+                        if (srcType is { SpecialType: GenericSemanticType srcGen } && srcGen.TypeArguments.Count > 0)
+                            castTypeArgs = [.. srcGen.TypeArguments];
+
+                        if (needsBorrow)
+                        {
+                            var recvPlace = LowerToPlace(s, ref bb, asExpr.Expression, out var recvType);
+                            if (s.Body.IsBlockTerminated(bb))
+                                return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                            if (castTypeArgs is null && recvType.SpecialType is GenericSemanticType rg && rg.TypeArguments.Count > 0)
+                                castTypeArgs = [.. rg.TypeArguments];
+                            uint recvPtr = s.AllocTemp(bb);
+                            s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+                            uint dstB = s.AllocTemp(bb);
+                            EmitResolvedCall(s, bb, EilPlace.Var(dstB), castHandle, [EilOperand.MoveVar(recvPtr)], castTypeArgs);
+                            s.Body.EmitBorrowEnd(bb, recvPtr);
+                            return EilOperand.MoveVar(dstB);
+                        }
+
+                        var valCall = LowerExpr(s, ref bb, asExpr.Expression);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return valCall;
+                        uint dst = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(dst), castHandle, [valCall], castTypeArgs);
+                        return EilOperand.MoveVar(dst);
+                    }
+
                     var val = LowerExpr(s, ref bb, asExpr.Expression);
                     if (s.Body.IsBlockTerminated(bb))
                         return val;
 
                     var targetTok = ResolveTypeToken(s.Ctx, asExpr.Type, s.IsOpenGeneric);
-                    if (res.ResolvedTree.TryGetReference(asExpr, out var castHandle) &&
-                        castHandle.Kind is SymbolKind.Method or SymbolKind.Function)
-                    {
-                        uint dst = s.AllocTemp(bb);
-                        EmitResolvedCall(s, bb, EilPlace.Var(dst), castHandle, [val]);
-                        return EilOperand.MoveVar(dst);
-                    }
                     if (res.ResolvedTree.TryGetConformance(asExpr, out var conf) && conf is not null)
                     {
                         var traitTok = MetadataLowerer.GetOrCreateTypeToken(s.Ctx, conf.TraitHandle);
@@ -648,7 +754,10 @@ internal sealed partial class IlLowerer
                 }
             }
             uint recvPtr = s.AllocTemp(bb);
-            s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+            if (boundRecvType.SpecialType is PointerSemanticType)
+                s.Body.EmitAssignInit(bb, EilPlace.Var(recvPtr), EilOperand.CopyOrMove(recvPlace));
+            else
+                s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
             args.Add(EilOperand.MoveVar(recvPtr));
         }
 
@@ -682,7 +791,7 @@ internal sealed partial class IlLowerer
             }
             if (callHandle.Kind is SymbolKind.Function or SymbolKind.Method)
             {
-                var callTypeArgs = CollectCallTypeArgs(res, call, boundRecvType);
+                var callTypeArgs = CollectCallTypeArgs(res, call, callHandle, boundRecvType);
                 uint dst = s.AllocTemp(bb);
                 EmitResolvedCall(s, bb, EilPlace.Var(dst), callHandle, args, callTypeArgs);
                 return EilOperand.MoveVar(dst);
@@ -705,12 +814,16 @@ internal sealed partial class IlLowerer
         var fnVal = LowerExpr(s, ref bb, call.Callee);
         if (s.Body.IsBlockTerminated(bb))
             return fnVal;
-        uint indDst = s.AllocTemp(bb);
-        s.Body.EmitCallIndirect(bb, EilPlace.Var(indDst), fnVal, GetUnitTypeToken(s.Ctx), args);
+        TypeRef retType = res.GetExpressionType(call) ?? TypeRef.Unresolved;
+        MetaToken retTok = retType.IsResolved ? ResolveTypeRefToken(s.Ctx, retType, s.IsOpenGeneric) : GetUnitTypeToken(s.Ctx);
+        if (retTok.IsNull)
+            retTok = GetUnitTypeToken(s.Ctx);
+        uint indDst = s.AllocTemp(bb, retType);
+        s.Body.EmitCallIndirect(bb, EilPlace.Var(indDst), fnVal, retTok, args);
         return EilOperand.MoveVar(indDst);
     }
 
-    private static List<TypeRef>? CollectCallTypeArgs(ResolutionContext res, CallExpression call, TypeRef boundRecvType)
+    private static List<TypeRef>? CollectCallTypeArgs(ResolutionContext res, CallExpression call, SymbolHandle callHandle, TypeRef boundRecvType)
     {
         List<TypeRef>? list = null;
 
@@ -742,18 +855,126 @@ internal sealed partial class IlLowerer
             }
         }
 
-        // 2. Explicit turbofish method type args (e.g. ReallocCheckedSliceIn::<UInt8, GlobalAllocator>, PtrFromAddressMut::<Struct>).
+        // 2. Explicit turbofish method/function type args (e.g. ReallocCheckedSliceIn::<UInt8, GlobalAllocator>, Console.TryWriteLine::<T>).
+        bool hasExplicitCallArgs = false;
         if (call.Callee is GenericNameExpression calGn && calGn.GenericArguments.Count > 0)
         {
             list ??= [];
+            hasExplicitCallArgs = true;
             foreach (var ta in calGn.GenericArguments)
             {
                 if (res.ResolvedTree.TryGetResolvedType(ta, out var rt))
                     list.Add(rt);
             }
         }
+        else if (call.Callee is MemberAccessExpression calMa && calMa.GenericArguments is { Count: > 0 } memGenArgs)
+        {
+            list ??= [];
+            hasExplicitCallArgs = true;
+            foreach (var ta in memGenArgs)
+            {
+                if (res.ResolvedTree.TryGetResolvedType(ta, out var rt))
+                    list.Add(rt);
+            }
+        }
+
+        // 3. Inferred generic method/function type args (e.g. Console.WriteLine(b.x) -> WriteLine<Int32>).
+        if (!hasExplicitCallArgs)
+        {
+            var sym = res.GetSymbol(callHandle);
+            IReadOnlyList<SymbolHandle> gpHandles = sym switch
+            {
+                FunctionSymbol fs => fs.GenericParameters,
+                MethodSymbol ms => ms.GenericParameters,
+                _ => []
+            };
+            if (gpHandles.Count > 0)
+            {
+                IReadOnlyList<SymbolHandle> paramHandles = sym switch
+                {
+                    FunctionSymbol fs => fs.Parameters,
+                    MethodSymbol ms => ms.Parameters,
+                    _ => []
+                };
+                bool isStatic = sym is not MethodSymbol ms2 || ms2.Flags.HasFlag(FunctionFlags.Static);
+                int recvSkip = (!isStatic && paramHandles.Count > 0 && res.GetParameterSymbol(paramHandles[0])?.IsReceiver == true &&
+                                call.Callee is MemberAccessExpression maRecv && res.ResolvedTree.IsBoundMethodCall(maRecv))
+                    ? 1 : 0;
+
+                var subs = new Dictionary<SymbolHandle, TypeRef>();
+                for (int i = 0; i < call.Arguments.Count && (i + recvSkip) < paramHandles.Count; i++)
+                {
+                    if (res.GetParameterSymbol(paramHandles[i + recvSkip]) is not { } pSym)
+                        continue;
+                    if (res.GetExpressionType(call.Arguments[i]) is not { } argType)
+                        continue;
+                    UnifyTypeForLowering(pSym.Type, argType, subs);
+                }
+
+                if (subs.Count > 0)
+                {
+                    foreach (var gpH in gpHandles)
+                    {
+                        if (subs.TryGetValue(gpH, out var inferredTy))
+                        {
+                            list ??= [];
+                            list.Add(inferredTy);
+                        }
+                        else if (res.GetGenericParameterSymbol(gpH)?.DefaultType is { } defTy)
+                        {
+                            list ??= [];
+                            list.Add(defTy);
+                        }
+                    }
+                }
+            }
+        }
 
         return list is { Count: > 0 } ? list : null;
+    }
+
+    private static void UnifyTypeForLowering(TypeRef pattern, TypeRef actual, Dictionary<SymbolHandle, TypeRef> subs)
+    {
+        if (actual.IsError || actual.IsUnresolved || actual.IsLiteral || actual.IsInferred)
+            return;
+
+        pattern = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(pattern));
+        var unwrappedActual = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(actual));
+
+        if (pattern.Handle is { Kind: SymbolKind.GenericParameter } gpH)
+        {
+            if (unwrappedActual.Handle == gpH || actual.Handle == gpH)
+                return;
+            subs.TryAdd(gpH, actual);
+            return;
+        }
+
+        if (pattern.SpecialType is ReferenceSemanticType pr && unwrappedActual.SpecialType is ReferenceSemanticType ar)
+            UnifyTypeForLowering(pr.ElementType, ar.ElementType, subs);
+        else if (pattern.SpecialType is PointerSemanticType pp && unwrappedActual.SpecialType is PointerSemanticType ap)
+            UnifyTypeForLowering(pp.ElementType, ap.ElementType, subs);
+        else if (pattern.SpecialType is OptionalSemanticType po && unwrappedActual.SpecialType is OptionalSemanticType ao)
+            UnifyTypeForLowering(po.ElementType, ao.ElementType, subs);
+        else if (pattern.SpecialType is ArraySemanticType pa && unwrappedActual.SpecialType is ArraySemanticType aa)
+            UnifyTypeForLowering(pa.ElementType, aa.ElementType, subs);
+        else if (pattern.SpecialType is SliceSemanticType ps && unwrappedActual.SpecialType is SliceSemanticType as_)
+            UnifyTypeForLowering(ps.ElementType, as_.ElementType, subs);
+        else if (pattern.SpecialType is TupleSemanticType pt && unwrappedActual.SpecialType is TupleSemanticType at && pt.Elements.Count == at.Elements.Count)
+        {
+            for (int i = 0; i < pt.Elements.Count; i++)
+                UnifyTypeForLowering(pt.Elements[i].Type, at.Elements[i].Type, subs);
+        }
+        else if (pattern.SpecialType is GenericSemanticType pg && unwrappedActual.SpecialType is GenericSemanticType ag && pg.TypeArguments.Count == ag.TypeArguments.Count)
+        {
+            for (int i = 0; i < pg.TypeArguments.Count; i++)
+                UnifyTypeForLowering(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+        }
+        else if (pattern.SpecialType is FunctionSemanticType pf && unwrappedActual.SpecialType is FunctionSemanticType af && pf.ParameterTypes.Count == af.ParameterTypes.Count)
+        {
+            UnifyTypeForLowering(pf.ReturnType, af.ReturnType, subs);
+            for (int i = 0; i < pf.ParameterTypes.Count; i++)
+                UnifyTypeForLowering(pf.ParameterTypes[i], af.ParameterTypes[i], subs);
+        }
     }
 
     private static EilOperand LowerConstructorCall(LowerState s, ref uint bb, ConstructorCallExpression ctorCall)

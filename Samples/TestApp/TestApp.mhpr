@@ -3,12 +3,12 @@ OutputType: bin
 EntryFile: "src/Program.mh"
 ImplicitTopLevel: true
 References: [
-    "../TestStd/Core",
-    "../TestStd/Meta",
-    "../TestStd/Runtime",
-    "../TestStd/Memory",
-    "../TestStd/Collections",
-    "../TestStd/Text",
-    "../TestStd/IO",
-    "../TestStd/Macros"
+    "../TestStd/src/Core",
+    "../TestStd/src/Meta",
+    "../TestStd/src/Runtime/Platform",
+    "../TestStd/src/Runtime",
+    "../TestStd/src/Memory",
+    "../TestStd/src/Collections",
+    "../TestStd/src/Text",
+    "../TestStd/src/IO"
 ]

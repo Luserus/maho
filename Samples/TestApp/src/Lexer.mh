@@ -1,0 +1,376 @@
+// Simple Maho source lexer exercising TestStd collections, text, and formatting APIs.
+using Std;
+using Std.Collections;
+using Std.Text;
+
+internal enum TokenKind
+{
+    Identifier,
+    Keyword,
+    Integer,
+    Float,
+    StringLit,
+    Comment,
+    Arrow,
+    FatArrow,
+    ColonColon,
+    EqEq,
+    NotEq,
+    LessEq,
+    GreaterEq,
+    AndAnd,
+    OrOr,
+    Punct,
+    Operator,
+    Unknown,
+    Eof
+}
+
+internal struct Token
+{
+    public kind: TokenKind;
+    public start: NUInt;
+    public len: NUInt;
+    public line: UInt32;
+    public col: UInt32;
+}
+
+internal func BytesEqualLit(bytes: UInt8[]&, start: NUInt, len: NUInt, lit: Str&) -> Bool
+{
+    let litBytes: UInt8[]& = lit as UInt8[]&;
+    if (len != litBytes.Length)
+    {
+        return false;
+    }
+    let mut i: NUInt = 0;
+    while (i < len)
+    {
+        if (bytes[start + i] != litBytes[i])
+        {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+internal func IsKeyword(bytes: UInt8[]&, start: NUInt, len: NUInt) -> Bool
+{
+    if (len < 2 || len > 8)
+    {
+        return false;
+    }
+    if (BytesEqualLit(bytes, start, len, "func")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "let")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "mut")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "struct")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "enum")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "return")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "if")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "else")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "while")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "for")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "using")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "public")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "internal")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "new")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "true")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "false")) { return true; }
+    if (BytesEqualLit(bytes, start, len, "as")) { return true; }
+    return false;
+}
+
+internal func TokenKindName(kind: TokenKind) -> Str&
+{
+    return match (kind)
+    {
+        Identifier => "Identifier",
+        Keyword => "Keyword",
+        Integer => "Integer",
+        Float => "Float",
+        StringLit => "StringLit",
+        Comment => "Comment",
+        Arrow => "Arrow",
+        FatArrow => "FatArrow",
+        ColonColon => "ColonColon",
+        EqEq => "EqEq",
+        NotEq => "NotEq",
+        LessEq => "LessEq",
+        GreaterEq => "GreaterEq",
+        AndAnd => "AndAnd",
+        OrOr => "OrOr",
+        Punct => "Punct",
+        Operator => "Operator",
+        Unknown => "Unknown",
+        Eof => "Eof"
+    };
+}
+
+internal func IsEof(kind: TokenKind) -> Bool
+{
+    return match (kind)
+    {
+        Eof => true,
+        _ => false
+    };
+}
+
+internal struct Lexer
+{
+    public bytes: UInt8[]&;
+    public pos: NUInt;
+    public line: UInt32;
+    public col: UInt32;
+
+    public func NewBytes(bytes: UInt8[]&) -> Lexer
+    {
+        return new Lexer
+        {
+            bytes = bytes,
+            pos = 0,
+            line = 1,
+            col = 1
+        };
+    }
+
+    public func New(source: Str&) -> Lexer
+    {
+        return Lexer.NewBytes(source as UInt8[]&);
+    }
+
+    public func IsAtEnd(this&) -> Bool => this->pos >= this->bytes.Length;
+
+    public func Peek(this&) -> UInt8
+    {
+        if (this->pos >= this->bytes.Length)
+        {
+            return 0;
+        }
+        return this->bytes[this->pos];
+    }
+
+    public func PeekNext(this&) -> UInt8
+    {
+        let next = this->pos + 1;
+        if (next >= this->bytes.Length)
+        {
+            return 0;
+        }
+        return this->bytes[next];
+    }
+
+    public func Advance(this mut&) -> UInt8
+    {
+        let b = this->bytes[this->pos];
+        this->pos = this->pos + 1;
+        if (b == 10)
+        {
+            this->line = this->line + 1;
+            this->col = 1;
+        }
+        else
+        {
+            this->col = this->col + 1;
+        }
+        return b;
+    }
+
+    public func SkipWhitespace(this mut&) -> ()
+    {
+        while (!this->IsAtEnd() && Ascii.IsWhitespace(this->Peek()))
+        {
+            let _ = this->Advance();
+        }
+    }
+
+    public func MakeToken(kind: TokenKind, start: NUInt, end: NUInt, line: UInt32, col: UInt32) -> Token
+    {
+        return new Token
+        {
+            kind = kind,
+            start = start,
+            len = end - start,
+            line = line,
+            col = col
+        };
+    }
+
+    public func NextToken(this mut&) -> Token
+    {
+        this->SkipWhitespace();
+        if (this->IsAtEnd())
+        {
+            return Lexer.MakeToken(TokenKind.Eof, this->pos, this->pos, this->line, this->col);
+        }
+
+        let start = this->pos;
+        let line = this->line;
+        let col = this->col;
+        let b = this->Advance();
+
+        // Line comment: // ...
+        if (b == 47 && this->Peek() == 47)
+        {
+            while (!this->IsAtEnd() && this->Peek() != 10)
+            {
+                let _ = this->Advance();
+            }
+            return Lexer.MakeToken(TokenKind.Comment, start, this->pos, line, col);
+        }
+
+        // Identifiers and keywords
+        if (Ascii.IsAlpha(b) || b == 95)
+        {
+            while (!this->IsAtEnd() && (Ascii.IsAlphaNumeric(this->Peek()) || this->Peek() == 95))
+            {
+                let _ = this->Advance();
+            }
+            let len = this->pos - start;
+            if (IsKeyword(this->bytes, start, len))
+            {
+                return Lexer.MakeToken(TokenKind.Keyword, start, this->pos, line, col);
+            }
+            return Lexer.MakeToken(TokenKind.Identifier, start, this->pos, line, col);
+        }
+
+        // Numeric literals (integers and floats with optional '_' separators)
+        if (Ascii.IsDigit(b))
+        {
+            let mut isFloat = false;
+            while (!this->IsAtEnd() && (Ascii.IsDigit(this->Peek()) || this->Peek() == 95))
+            {
+                let _ = this->Advance();
+            }
+            if (this->Peek() == 46 && Ascii.IsDigit(this->PeekNext()))
+            {
+                isFloat = true;
+                let _ = this->Advance();
+                while (!this->IsAtEnd() && (Ascii.IsDigit(this->Peek()) || this->Peek() == 95))
+                {
+                    let _ = this->Advance();
+                }
+            }
+            if (isFloat)
+            {
+                return Lexer.MakeToken(TokenKind.Float, start, this->pos, line, col);
+            }
+            return Lexer.MakeToken(TokenKind.Integer, start, this->pos, line, col);
+        }
+
+        // String literals with backslash escapes
+        if (b == 34)
+        {
+            let mut isClosed = false;
+            while (!this->IsAtEnd() && !isClosed)
+            {
+                let c = this->Advance();
+                if (c == 92 && !this->IsAtEnd())
+                {
+                    let _ = this->Advance();
+                }
+                else if (c == 34)
+                {
+                    isClosed = true;
+                }
+            }
+            return Lexer.MakeToken(TokenKind.StringLit, start, this->pos, line, col);
+        }
+
+        // Two-character operators
+        let next = this->Peek();
+        if (b == 45 && next == 62) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.Arrow, start, this->pos, line, col); }
+        if (b == 61 && next == 62) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.FatArrow, start, this->pos, line, col); }
+        if (b == 58 && next == 58) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.ColonColon, start, this->pos, line, col); }
+        if (b == 61 && next == 61) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.EqEq, start, this->pos, line, col); }
+        if (b == 33 && next == 61) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.NotEq, start, this->pos, line, col); }
+        if (b == 60 && next == 61) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.LessEq, start, this->pos, line, col); }
+        if (b == 62 && next == 61) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.GreaterEq, start, this->pos, line, col); }
+        if (b == 38 && next == 38) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.AndAnd, start, this->pos, line, col); }
+        if (b == 124 && next == 124) { let _ = this->Advance(); return Lexer.MakeToken(TokenKind.OrOr, start, this->pos, line, col); }
+
+        // Punctuation
+        if (b == 40 || b == 41 || b == 123 || b == 125 || b == 91 || b == 93 || b == 44 || b == 58 || b == 59 || b == 46)
+        {
+            return Lexer.MakeToken(TokenKind.Punct, start, this->pos, line, col);
+        }
+
+        // Single-character operators
+        if (b == 43 || b == 45 || b == 42 || b == 47 || b == 37 || b == 61 || b == 60 || b == 62 || b == 33 || b == 38 || b == 124)
+        {
+            return Lexer.MakeToken(TokenKind.Operator, start, this->pos, line, col);
+        }
+
+        return Lexer.MakeToken(TokenKind.Unknown, start, this->pos, line, col);
+    }
+
+    public func TokenizeAll(this mut&) -> List<Token>
+    {
+        let mut tokens: List<Token> = List<Token>.WithCapacity(64);
+        let mut done = false;
+        while (!done)
+        {
+            let tok = this->NextToken();
+            done = IsEof(tok.kind);
+            tokens.Add(tok);
+        }
+        return tokens;
+    }
+}
+
+internal func AppendUInt(out: String mut&, value: UInt64) -> ()
+{
+    let mut stack = StackBuf32.Zero();
+    let mut fb = unsafe { FormatBuffer.FromRawParts(stack as UInt8 mut*, 32) };
+    FormatUInt64(value, &mut fb);
+    out.PushBytes(fb as UInt8[]&);
+}
+
+internal func AppendSpaces(out: String mut&, count: NUInt) -> ()
+{
+    let mut i: NUInt = 0;
+    while (i < count)
+    {
+        out.PushByte(32);
+        i = i + 1;
+    }
+}
+
+internal func AppendUIntPadded4(out: String mut&, value: UInt32) -> ()
+{
+    if (value < 10) { out.PushStr("000"); }
+    else if (value < 100) { out.PushStr("00"); }
+    else if (value < 1000) { out.PushStr("0"); }
+    AppendUInt(out, value as UInt64);
+}
+
+internal func FormatToken(source: UInt8[]&, tok: Token&, out: String mut&) -> ()
+{
+    // Format: [LINE:COL] Kind         "lexeme"
+    out.PushByte(91); // '['
+    AppendUIntPadded4(out, tok->line);
+    out.PushByte(58); // ':'
+    AppendUIntPadded4(out, tok->col);
+    out.PushStr("] ");
+
+    let name = TokenKindName(tok->kind);
+    let nameBytes: UInt8[]& = name as UInt8[]&;
+    out.PushStr(name);
+    if (nameBytes.Length < 12)
+    {
+        AppendSpaces(out, 12 - nameBytes.Length);
+    }
+
+    out.PushStr(" \"");
+    let mut i: NUInt = 0;
+    while (i < tok->len)
+    {
+        let c = source[tok->start + i];
+        if (c == 10) { out.PushStr("\\n"); }
+        else if (c == 13) { out.PushStr("\\r"); }
+        else if (c == 9) { out.PushStr("\\t"); }
+        else if (c == 34) { out.PushStr("\\\""); }
+        else { out.PushByte(c); }
+        i = i + 1;
+    }
+    out.PushStr("\"\n");
+}

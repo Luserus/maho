@@ -1,0 +1,39 @@
+namespace Std;
+
+public enum Ordering
+{
+    Less,
+    Equal,
+    Greater;
+}
+
+public unsealed trait Hashable
+{
+    func Hash(this&) -> UInt64;
+}
+
+public unsealed trait Hasher
+{
+    func WriteBytes(this mut&, bytes: UInt8[]&) -> ();
+    func Finish(this&) -> UInt64;
+}
+
+public unsealed trait Equatable<TOther> where TOther : Layout
+{
+    func Equals(this&, other: TOther&) -> Bool;
+}
+
+public unsealed trait Comparable<TOther> where TOther : Layout
+{
+    func Compare(this&, other: TOther&) -> Ordering;
+}
+
+public unsealed trait Default
+{
+    func Default() -> self;
+}
+
+public unsealed trait Clone
+{
+    func Clone(this&) -> self;
+}

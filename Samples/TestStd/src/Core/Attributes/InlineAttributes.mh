@@ -1,0 +1,13 @@
+namespace Std;
+
+// Controls the inlining strategy hint lowered by the backend.
+public enum InlineMode with UInt32
+{
+    Default = 0,
+    Aggressive = 1,
+    Always = 2,
+    Never = 3
+}
+
+// Requests a backend inlining strategy for a function or method.
+public attribute Inline(mode: InlineMode = InlineMode.Default);

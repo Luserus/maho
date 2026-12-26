@@ -33,6 +33,35 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     private readonly Dictionary<(VariableDeclaration, Scope), List<SymbolHandle>> resolvedVariableAttributes = [];
 
     /// <summary>
+    /// Resolves local variable declarations, type annotations, labels, and declaration-owned expressions
+    /// for a single incrementally rediscovered callable body.
+    /// </summary>
+    internal void ResolveSingleBody(
+        ResolutionContext context,
+        SymbolHandle callableHandle,
+        FunctionBlockBody body,
+        Scope bodyScope,
+        IReadOnlyList<LocalVariableSymbol> locals)
+    {
+        this.context = context;
+        resolvedBodies.Clear();
+        resolvedTypes.Clear();
+        resolvedDeclarators.Clear();
+        resolvingAliases.Clear();
+        resolvedParameters.Clear();
+        resolvedVariableAttributes.Clear();
+
+        currentTypeSymbol = context.GetSymbol(callableHandle) is MethodSymbol { Parent: { } parentHandle }
+            ? context.GetSymbol(parentHandle)
+            : null;
+
+        for (int i = 0; i < locals.Count; i++)
+            ResolveVariable(locals[i], locals[i].Syntax);
+
+        ResolveBodyOnce(body, bodyScope, callableHandle);
+    }
+
+    /// <summary>
     /// Executes declaration resolution across all discovered symbols.
     /// </summary>
     /// <param name="context">The shared compilation resolution context.</param>

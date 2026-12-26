@@ -1,0 +1,114 @@
+using Std.Runtime;
+using Std.Collections;
+using Std.Text;
+
+namespace Std.IO;
+
+// Filesystem directory manipulation helpers.
+public struct Directory
+{
+    public func Create(path: Str&) -> Result<(), IoError>
+    {
+        let bytes: UInt8[]& = path as UInt8[]&;
+        unsafe
+        {
+            let err: SysError = SysCreateDir(bytes as UInt8*, bytes->Length, 493); // 0755
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Remove(path: Str&) -> Result<(), IoError>
+    {
+        let bytes: UInt8[]& = path as UInt8[]&;
+        unsafe
+        {
+            let err: SysError = SysRemoveDir(bytes as UInt8*, bytes->Length);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func CurrentDir() -> Result<String, IoError>
+    {
+        let mut buf: List<UInt8> = List<UInt8>.WithCapacity(1024);
+        let mut i: NUInt = 0;
+        while (i < 1024)
+        {
+            buf.Add(0);
+            i = i + 1;
+        }
+        unsafe
+        {
+            let mut outLen: NUInt = 0;
+            let raw: UInt8[] mut& = buf as UInt8[] mut&;
+            let err: SysError = SysCurrentDir(raw as UInt8 mut*, raw->Length, (&outLen) as NUInt mut*);
+            return match (err)
+            {
+                Ok =>
+                {
+                    let mut s: String = new String();
+                    s.Reserve(outLen);
+                    let mut j: NUInt = 0;
+                    while (j < outLen)
+                    {
+                        s.PushByte(*buf[j]);
+                        j = j + 1;
+                    }
+                    Result<String, IoError>.Ok(s)
+                },
+                _ => Result<String, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func SetCurrentDir(path: Str&) -> Result<(), IoError>
+    {
+        return match (Process.SetCurrentDir(path))
+        {
+            Ok(_) => Result<(), IoError>.Ok(()),
+            Err(e) => Result<(), IoError>.Err(new IoError { kind = e })
+        };
+    }
+
+    public func Canonicalize(path: Str&) -> Result<String, IoError>
+    {
+        let bytes: UInt8[]& = path as UInt8[]&;
+        let mut buf: List<UInt8> = List<UInt8>.WithCapacity(1024);
+        let mut i: NUInt = 0;
+        while (i < 1024)
+        {
+            buf.Add(0);
+            i = i + 1;
+        }
+        unsafe
+        {
+            let mut outLen: NUInt = 0;
+            let raw: UInt8[] mut& = buf as UInt8[] mut&;
+            let err: SysError = SysCanonicalPath(bytes as UInt8*, bytes->Length, raw as UInt8 mut*, raw->Length, (&outLen) as NUInt mut*);
+            return match (err)
+            {
+                Ok =>
+                {
+                    let mut s: String = new String();
+                    s.Reserve(outLen);
+                    let mut j: NUInt = 0;
+                    while (j < outLen)
+                    {
+                        s.PushByte(*buf[j]);
+                        j = j + 1;
+                    }
+                    Result<String, IoError>.Ok(s)
+                },
+                _ => Result<String, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+

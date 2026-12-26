@@ -30,8 +30,8 @@ internal sealed class FunctionSymbol : Symbol
     public string? IntrinsicConstSignature { get; internal set; }
     /// <summary> Gets or sets the literal suffix extracted once during intrinsic discovery (e.g. <c>i32</c> from <c>"Int32.&lt;i32&gt;"</c>). </summary>
     public string? LiteralSuffix { get; internal set; }
-    /// <summary> Gets or sets the resolved syscall contract for <c>[IntrinsicFunction("Sys.*")]</c> functions. </summary>
-    internal KnownIntrinsics.SysIntrinsicContract? SysContract { get; set; }
+    /// <summary> Gets or sets the explicit exported C/linker symbol name from <c>[Export("...")]</c>. </summary>
+    public string? ExportSymbol { get; internal set; }
     /// <summary> Gets or sets the calling convention parsed from <c>[CallingConvention(CallingAbi.*)]</c>. </summary>
     public CallingConventionKind CallingConvention { get; internal set; }
 

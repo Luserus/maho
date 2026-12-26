@@ -1,0 +1,47 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Lock-free atomic 32-bit signed integer.
+public struct AtomicInt32
+{
+    internal value: Int32;
+
+    public func New(initial: Int32) -> AtomicInt32
+    {
+        return new AtomicInt32 { value = initial };
+    }
+
+    public func Load(this&, order: MemoryOrder) -> Int32
+    {
+        unsafe { return AtomicLoad::<Int32>((&this->value) as Int32*, order); }
+    }
+
+    public func Store(this mut&, value: Int32, order: MemoryOrder) -> ()
+    {
+        unsafe { AtomicStore::<Int32>(PtrFromAddressMut::<Int32>(((&this->value) as Struct*).address), value, order); }
+    }
+
+    public func FetchAdd(this mut&, delta: Int32, order: MemoryOrder) -> Int32
+    {
+        unsafe { return AtomicFetchAdd::<Int32>(PtrFromAddressMut::<Int32>(((&this->value) as Struct*).address), delta, order); }
+    }
+
+    public func FetchSub(this mut&, delta: Int32, order: MemoryOrder) -> Int32
+    {
+        unsafe { return AtomicFetchSub::<Int32>(PtrFromAddressMut::<Int32>(((&this->value) as Struct*).address), delta, order); }
+    }
+
+    public func CompareExchange(this mut&, expected: Int32 mut&, desired: Int32, successOrder: MemoryOrder, failureOrder: MemoryOrder) -> Bool
+    {
+        unsafe
+        {
+            return AtomicCompareExchange::<Int32>(
+                PtrFromAddressMut::<Int32>(((&this->value) as Struct*).address),
+                PtrFromAddressMut::<Int32>((expected as Struct*).address),
+                desired,
+                successOrder,
+                failureOrder);
+        }
+    }
+}

@@ -25,6 +25,13 @@ public readonly record struct ResolvedFunc(LoadedModule Module, int FuncRow)
     public string LlvmName => Module.GetFullFuncLlvmName(FuncRow);
 }
 
+/// <summary>Reference to a resolved <c>FieldDef</c> row (and its owning <c>TypeDef</c> row) inside a specific <see cref="LoadedModule"/>.</summary>
+public readonly record struct ResolvedField(LoadedModule Module, int FieldRow, int OwnerTypeRow)
+{
+    public MetaToken Token => MetaToken.Make(TableId.FieldDef, (uint)FieldRow);
+    public FieldDefRow Row => Module.Meta.FieldDefs[FieldRow];
+}
+
 /// <summary>
 /// Loaded Eisho module graph (root <c>.eim</c>, plus transitively resolved <c>ModuleRef</c>s).
 /// Supports cross-module <c>TypeRef</c> / <c>MemberRef</c> resolution and <c>IntrinsicBinding</c> propagation.
@@ -159,7 +166,12 @@ public sealed class LoadedModule
             return GetString(fd.NameStr);
         }
         if (fd.Flags.HasFlag(FuncFlags.Exported))
+        {
+            var tok = MetaToken.Make(TableId.FuncDef, (uint)funcRow);
+            if (TryGetExportSymbol(tok, out string? exportSym) && !string.IsNullOrEmpty(exportSym))
+                return exportSym;
             return GetString(fd.NameStr);
+        }
 
         var segments = new List<string> { GetIdentitySegment() };
 
@@ -207,6 +219,44 @@ public sealed class LoadedModule
         string mangled = EilMangler.Mangle(segments);
         string suffix = OverloadedLlvmSuffix.TryGetValue(funcRow, out string? s) ? s : string.Empty;
         return mangled + suffix;
+    }
+
+    private bool TryGetExportSymbol(MetaToken funcTok, out string? symbol)
+    {
+        symbol = null;
+        if (!Meta.HasTable(TableId.CustomAttribute))
+            return false;
+        var attrs = Meta.CustomAttributes;
+        for (int i = 0; i < attrs.Length; i++)
+        {
+            var row = attrs[i];
+            if (row.Target != funcTok)
+                continue;
+            string attrName = row.AttrToken.Table switch
+            {
+                TableId.AttrDef when row.AttrToken.Row < Meta.AttrDefs.Length => GetString(Meta.AttrDefs[(int)row.AttrToken.Row].NameStr),
+                TableId.MemberRef when row.AttrToken.Row < Meta.MemberRefs.Length => GetString(Meta.MemberRefs[(int)row.AttrToken.Row].NameStr),
+                _ => GetTypeName(row.AttrToken)
+            };
+            if (!string.Equals(attrName, "Export", StringComparison.Ordinal))
+                continue;
+            var blob = Meta.Blobs.GetBlob(row.ValueBlob);
+            if (blob.Length == 0)
+                continue;
+            var decoded = EishoCodec.Heaps.CustomAttributeCodec.Decode(blob);
+            if (decoded.PositionalArgs.Count > 0 &&
+                decoded.PositionalArgs[0].Tag == EishoCodec.Heaps.AttrValueTag.Str &&
+                decoded.PositionalArgs[0].Value is uint usOff)
+            {
+                string s = GetUserString(usOff);
+                if (!string.IsNullOrEmpty(s))
+                {
+                    symbol = s;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>Returns the canonical LLVM symbol name for a module's <c>&lt;ModuleInit&gt;</c> function.</summary>
@@ -444,6 +494,15 @@ public sealed class LoadedModule
         }
     }
 
+    public int GetFuncGenericParamCount(int funcRow)
+    {
+        if (funcRow < 0 || funcRow + 1 >= Meta.FuncDefs.Length)
+            return 0;
+        uint start = Meta.FuncDefs[funcRow].FirstGenericParam;
+        uint end = Meta.FuncDefs[funcRow + 1].FirstGenericParam;
+        return end > start ? (int)(end - start) : 0;
+    }
+
     public MetaToken? FindModuleInitFunc()
     {
         var funcs = Meta.FuncDefs;
@@ -543,6 +602,71 @@ public sealed class ModuleGraph
         }
 
         return graph;
+    }
+
+    /// <summary>
+    /// Resolves a field token (<c>FieldDef</c>, <c>FieldSpec</c>, or cross-module <c>MemberRef</c>)
+    /// to its defining module, <c>FieldDef</c> row, and owning <c>TypeDef</c> row.
+    /// </summary>
+    public bool TryResolveField(LoadedModule fromModule, MetaToken token, out ResolvedField resolved)
+    {
+        resolved = default;
+        if (token.IsNull)
+            return false;
+
+        if (token.Table == TableId.FieldSpec && token.Row < fromModule.Meta.FieldSpecs.Length)
+            return TryResolveField(fromModule, fromModule.Meta.FieldSpecs[(int)token.Row].FieldOrGlobalToken, out resolved);
+
+        if (token.Table == TableId.FieldDef && token.Row < fromModule.Meta.FieldDefs.Length)
+        {
+            int ownerRow = FindOwningTypeRow(fromModule, (int)token.Row);
+            resolved = new ResolvedField(fromModule, (int)token.Row, ownerRow);
+            return true;
+        }
+
+        if (token.Table == TableId.MemberRef && token.Row < fromModule.Meta.MemberRefs.Length)
+        {
+            var mr = fromModule.Meta.MemberRefs[(int)token.Row];
+            string fieldName = fromModule.GetString(mr.NameStr);
+            if (!TryResolveType(fromModule, mr.Parent, out var ownerType))
+                return false;
+
+            var defMod = ownerType.Module;
+            if (!defMod.Meta.HasTable(TableId.TypeDef) || ownerType.TypeRow >= defMod.Meta.TypeDefs.Length)
+                return false;
+
+            var types = defMod.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+            bool hasSent = types.Length > defMod.Meta.TypeDefs.Length;
+            uint start = types[ownerType.TypeRow].FirstField;
+            uint end = hasSent ? types[ownerType.TypeRow + 1].FirstField : (uint)defMod.Meta.FieldDefs.Length;
+            for (uint r = start; r < end && r < (uint)defMod.Meta.FieldDefs.Length; r++)
+            {
+                if (defMod.GetString(defMod.Meta.FieldDefs[(int)r].NameStr) == fieldName)
+                {
+                    resolved = new ResolvedField(defMod, (int)r, ownerType.TypeRow);
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static int FindOwningTypeRow(LoadedModule mod, int fieldRow)
+    {
+        if (!mod.Meta.HasTable(TableId.TypeDef))
+            return -1;
+        var types = mod.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+        bool hasSent = types.Length > mod.Meta.TypeDefs.Length;
+        uint targetRow = (uint)fieldRow;
+        for (int t = 0; t < mod.Meta.TypeDefs.Length; t++)
+        {
+            uint start = types[t].FirstField;
+            uint end = hasSent ? types[t + 1].FirstField : (uint)mod.Meta.FieldDefs.Length;
+            if (targetRow >= start && targetRow < end)
+                return t;
+        }
+        return -1;
     }
 
     public bool TryResolveType(LoadedModule fromModule, MetaToken token, out ResolvedType resolved)
@@ -756,7 +880,7 @@ public sealed class ModuleGraph
         return false;
     }
 
-    private static int PickBestOverload(
+    private int PickBestOverload(
         LoadedModule fromModule,
         MemberRefRow mr,
         LoadedModule targetModule,
@@ -766,28 +890,88 @@ public sealed class ModuleGraph
         if (candidates.Count == 1)
             return candidates[0];
 
-        // 1. Exact MemberRef signature blob match (when target shares canonical encoding).
-        if (mr.SignatureBlob != 0)
+        bool hasRefSig = mr.SignatureBlob != 0;
+        ReadOnlySpan<byte> refSig = default;
+        if (hasRefSig)
         {
             try
             {
-                var refSig = fromModule.Meta.Blobs.GetBlob(mr.SignatureBlob);
-                foreach (int r in candidates)
-                {
-                    uint cBlob = targetModule.Meta.FuncDefs[r].SignatureBlob;
-                    if (cBlob == 0) continue;
-                    var candSig = targetModule.Meta.Blobs.GetBlob(cBlob);
-                    if (refSig.SequenceEqual(candSig))
-                        return r;
-                }
+                refSig = fromModule.Meta.Blobs.GetBlob(mr.SignatureBlob);
             }
-            catch (InvalidDataException) { }
+            catch (InvalidDataException)
+            {
+                hasRefSig = false;
+            }
         }
 
-        // 2. Match exact parameter count from call site.
+        // 1. Exact MemberRef signature blob match (fast path for intra-module / identical encoding).
+        if (hasRefSig)
+        {
+            foreach (int r in candidates)
+            {
+                uint cBlob = targetModule.Meta.FuncDefs[r].SignatureBlob;
+                if (cBlob == 0) continue;
+                try
+                {
+                    var candSig = targetModule.Meta.Blobs.GetBlob(cBlob);
+                    if (refSig.SequenceEqual(candSig) &&
+                        (mr.GenericArity == 0 || targetModule.GetFuncGenericParamCount(r) == mr.GenericArity))
+                        return r;
+                }
+                catch (InvalidDataException) { }
+            }
+
+            // 2. Cross-module canonical signature match (resolving module-local TypeRef/TypeDef tokens
+            //    to canonical target identities and normalizing elided lifetime numbers).
+            string refCanonical = FormatCanonicalSignature(fromModule, refSig, normalizeLifetimes: false);
+            string refNormalized = NormalizeSignatureForCrossModuleMatch(refCanonical);
+            int exactNormMatch = -1;
+            int paramsOnlyMatch = -1;
+            string refParamsPart = ExtractSignatureParams(refNormalized);
+
+            foreach (int r in candidates)
+            {
+                int candGenCount = targetModule.GetFuncGenericParamCount(r);
+                if (mr.GenericArity > 0 && candGenCount != mr.GenericArity)
+                    continue;
+                if (mr.GenericArity == 0 && candGenCount > 0)
+                    continue;
+
+                uint cBlob = targetModule.Meta.FuncDefs[r].SignatureBlob;
+                if (cBlob == 0) continue;
+                try
+                {
+                    var candSig = targetModule.Meta.Blobs.GetBlob(cBlob);
+                    string candCanonical = FormatCanonicalSignature(targetModule, candSig, normalizeLifetimes: false);
+                    if (candCanonical == refCanonical)
+                        return r;
+
+                    string candNormalized = NormalizeSignatureForCrossModuleMatch(candCanonical);
+                    if (exactNormMatch < 0 && candNormalized == refNormalized)
+                        exactNormMatch = r;
+                    else if (paramsOnlyMatch < 0 && ExtractSignatureParams(candNormalized) == refParamsPart)
+                        paramsOnlyMatch = r;
+                }
+                catch (InvalidDataException) { }
+            }
+
+            if (exactNormMatch >= 0)
+                return exactNormMatch;
+            if (paramsOnlyMatch >= 0)
+                return paramsOnlyMatch;
+        }
+
+        // 3. Match generic arity + exact parameter count from call site.
         if (callArgCount.HasValue)
         {
             int arity = callArgCount.Value;
+            foreach (int r in candidates)
+            {
+                int candGenCount = targetModule.GetFuncGenericParamCount(r);
+                bool genOk = mr.GenericArity > 0 ? candGenCount == mr.GenericArity : candGenCount == 0;
+                if (genOk && targetModule.GetFuncParamCount(r) == arity)
+                    return r;
+            }
             foreach (int r in candidates)
             {
                 if (targetModule.GetFuncParamCount(r) == arity)
@@ -795,7 +979,61 @@ public sealed class ModuleGraph
             }
         }
 
+        // 4. Match generic arity alone before falling back to first candidate.
+        foreach (int r in candidates)
+        {
+            int candGenCount = targetModule.GetFuncGenericParamCount(r);
+            bool genOk = mr.GenericArity > 0 ? candGenCount == mr.GenericArity : candGenCount == 0;
+            if (genOk)
+                return r;
+        }
+
         return candidates[0];
+    }
+
+    private string FormatCanonicalSignature(LoadedModule module, ReadOnlySpan<byte> sig, bool normalizeLifetimes)
+    {
+        string formatted = EishoCodec.Heaps.TypeSignatureFormatter.Format(sig, tok => CanonicalizeToken(module, tok));
+        return normalizeLifetimes ? NormalizeSignatureForCrossModuleMatch(formatted) : formatted;
+    }
+
+    private string CanonicalizeToken(LoadedModule module, MetaToken tok)
+    {
+        if (TryResolveType(module, tok, out var rt))
+            return $"{rt.Module.GetIdentitySegment()}:T{rt.TypeRow}";
+        string name = module.GetTypeName(tok);
+        return string.IsNullOrEmpty(name) ? tok.ToNamedString() : name;
+    }
+
+    private static string NormalizeSignatureForCrossModuleMatch(string sig)
+    {
+        // Strip elided lifetime indices (`'_0`, `'_1` -> `'_`) and empty generic brackets (`<>`)
+        // so TypeInst-encoded zero-arg generics (e.g. `Tuple<>`) match across module boundaries.
+        var sb = new System.Text.StringBuilder(sig.Length);
+        for (int i = 0; i < sig.Length; i++)
+        {
+            if (sig[i] == '\'' && i + 1 < sig.Length && sig[i + 1] == '_')
+            {
+                sb.Append("'_");
+                i++;
+                while (i + 1 < sig.Length && char.IsAsciiDigit(sig[i + 1]))
+                    i++;
+                continue;
+            }
+            if (sig[i] == '<' && i + 1 < sig.Length && sig[i + 1] == '>')
+            {
+                i++;
+                continue;
+            }
+            sb.Append(sig[i]);
+        }
+        return sb.ToString();
+    }
+
+    private static string ExtractSignatureParams(string sig)
+    {
+        int arrow = sig.LastIndexOf(" -> ", StringComparison.Ordinal);
+        return arrow >= 0 ? sig[..arrow] : sig;
     }
 
     public bool TryResolveIntrinsicOp(LoadedModule fromModule, MetaToken token, out uint opId)

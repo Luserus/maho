@@ -426,6 +426,14 @@ public sealed class MiryoConfiguration
         return null;
     }
 
+    /// <summary> Returns whether <paramref name="templateName"/> is explicitly overridden in loaded configuration. </summary>
+    public bool HasCustomTemplate(string templateName, string? templatePack = null)
+    {
+        if (!string.IsNullOrWhiteSpace(templatePack) && GetEntry($"templates.{templatePack}", templateName) is not null)
+            return true;
+        return GetEntry("templates", templateName) is not null;
+    }
+
     /// <summary>
     /// Evaluates a template string with variable substitutions (e.g. project_name).
     /// Supports [templates] keys as well as named sub-sections [templates.&lt;pack&gt;].
@@ -452,11 +460,11 @@ public sealed class MiryoConfiguration
         {
             string fallback = templateName switch
             {
-                "lib_template" => "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"src/Lib.mh\"\nImplicitTopLevel: false\n",
-                "bin_template" => "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n",
-                "bin_source_path" => "src/Program.mh",
+                "lib_template" => "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"{entry_file}\"\nImplicitTopLevel: false\n",
+                "bin_template" => "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"{entry_file}\"\nImplicitTopLevel: true\n",
+                "bin_source_path" => "Program.mh",
                 "bin_source" or "bin_source_template" => "println(\"Hello from {project_name}!\");\n",
-                "lib_source_path" => "src/Lib.mh",
+                "lib_source_path" => "Lib.mh",
                 "lib_source" or "lib_source_template" => "public struct {module_name};\n",
                 "workspace_template" => "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n",
                 "workspace_root_template" => "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n",

@@ -1,0 +1,39 @@
+namespace Std.Meta;
+
+[IntrinsicConstType("TokenStream")]
+public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>, Constructor<>
+{
+    [IntrinsicConstFunc("TokenStream.Constructor()")]
+    constonly func Constructor.Init(this mut&) -> ();
+
+    [IntrinsicConstFunc("TokenStream.Empty()")]
+    public constonly func Empty() -> TokenStream;
+
+    [IntrinsicConstProperty("TokenStream.Len")]
+    public constonly Len: const int { get; }
+
+    [IntrinsicConstProperty("TokenStream.IsEmpty")]
+    public constonly IsEmpty: Bool { get; }
+
+    [IntrinsicConstProperty("TokenStream.Trees")]
+    public constonly Trees: TokenTree[]& { get; }
+
+    [IntrinsicConstFunc("TokenStream.Slice(Int32, Int32)")]
+    public constonly func Slice(this&, start: Int32, len: Int32) -> TokenStream;
+
+    [IntrinsicConstFunc("TokenStream.Push(TokenTree)")]
+    public constonly func Push(this mut&, tree: TokenTree) -> ();
+
+    [IntrinsicConstFunc("TokenStream.PushStream(TokenStream)")]
+    public constonly func PushStream(this mut&, stream: TokenStream) -> ();
+
+    [IntrinsicConstFunc("TokenStream.Add(TokenStream)")]
+    constonly func Addition.Add(this, rhs: TokenStream) -> TokenStream;
+
+    [IntrinsicConstFunc("TokenStream.Get(Int32)")]
+    constonly func IndexerGetter.Get(this&, index: Int32) -> TokenTree;
+
+    [IntrinsicConstFunc("TokenStream.ToString()")]
+    public constonly func ToString(this&) -> const str;
+}
+

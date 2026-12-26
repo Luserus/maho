@@ -57,6 +57,9 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[Export]</c> intrinsic attribute.</summary>
     public AttributeSymbol? ExportAttribute { get; internal set; }
 
+    /// <summary>The symbol handle of the <c>[Import]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ImportAttribute { get; internal set; }
+
     private readonly Dictionary<SymbolHandle, string> constFunctions = [];
     private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
     private readonly Dictionary<SymbolHandle, IntrinsicPropertyKind> intrinsicProperties = [];
@@ -198,7 +201,10 @@ internal sealed class DiscoveredOperators
             IntrinsicMacroAttribute = IntrinsicMacroAttribute,
             DeriveHelperAttribute = DeriveHelperAttribute,
             IntrinsicConstFuncAttribute = IntrinsicConstFuncAttribute,
-            IntrinsicConstPropertyAttribute = IntrinsicConstPropertyAttribute
+            IntrinsicConstPropertyAttribute = IntrinsicConstPropertyAttribute,
+            CallingConventionAttribute = CallingConventionAttribute,
+            ExportAttribute = ExportAttribute,
+            ImportAttribute = ImportAttribute
         };
 
         foreach (var (key, value) in operatorsByKind)

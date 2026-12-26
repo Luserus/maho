@@ -1,0 +1,9 @@
+Name: "Std.Numerics"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Memory",
+    "../Collections"
+]
+

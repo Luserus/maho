@@ -88,7 +88,7 @@ public sealed class MiryoTests
             string projDir = Path.Combine(tempDir, "SampleApp");
             Assert.True(Directory.Exists(projDir));
             Assert.True(File.Exists(Path.Combine(projDir, "SampleApp.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
+            Assert.True(File.Exists(Path.Combine(projDir, "Program.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
 
             string mhprContent = File.ReadAllText(Path.Combine(projDir, "SampleApp.mrpr"));
@@ -119,7 +119,7 @@ public sealed class MiryoTests
             string projDir = Path.Combine(tempDir, "SampleLib");
             Assert.True(Directory.Exists(projDir));
             Assert.True(File.Exists(Path.Combine(projDir, "SampleLib.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Lib.mh")));
+            Assert.True(File.Exists(Path.Combine(projDir, "Lib.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
         }
         finally
@@ -149,7 +149,7 @@ public sealed class MiryoTests
 
             string projDir = Path.Combine(tempDir, "WarnApp");
             Assert.True(File.Exists(Path.Combine(projDir, "WarnApp.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
+            Assert.True(File.Exists(Path.Combine(projDir, "Program.mh")));
         }
         finally
         {
@@ -228,7 +228,7 @@ public sealed class MiryoTests
             string projDir = Path.Combine(tempDir, "FallbackApp");
             Assert.True(Directory.Exists(projDir));
             Assert.True(File.Exists(Path.Combine(projDir, "FallbackApp.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
+            Assert.True(File.Exists(Path.Combine(projDir, "Program.mh")));
         }
         finally
         {
@@ -351,8 +351,8 @@ public sealed class MiryoTests
             string errOutput = swErr.ToString();
 
             // Pipeline stages
-            Assert.Contains("Analyzing project configuration...", output);
-            Assert.Contains("Compiling project...", output);
+            Assert.Contains("Loaded project", output);
+            Assert.Contains("Compiled project", output);
             Assert.Contains("failed    |", output);
 
             // End build status and stats
@@ -772,6 +772,75 @@ public sealed class MiryoTests
         finally
         {
             Directory.SetCurrentDirectory(originalCwd);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void NewProject_DefaultsFlat_WithSrcFlagCreatesSrc_AndWorkspaceCreatesSrc()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "miryo_new_layout_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string emptyConfig = Path.Combine(tempDir, "empty.config");
+            File.WriteAllText(emptyConfig, "");
+
+            // Workspace creates top-level src/.
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "workspace", "MyWs", $"--path={tempDir}", $"--config={emptyConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(tempDir, "MyWs", "MyWs.mrws")));
+                Assert.True(Directory.Exists(Path.Combine(tempDir, "MyWs", "src")));
+            }
+
+            string wsSrc = Path.Combine(tempDir, "MyWs", "src");
+
+            // Default bin project is flat (no inner src/).
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "bin", "FlatApp", $"--path={wsSrc}", $"--config={emptyConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(wsSrc, "FlatApp", "Program.mh")));
+                Assert.False(Directory.Exists(Path.Combine(wsSrc, "FlatApp", "src")));
+                Assert.Contains("EntryFile: \"Program.mh\"", File.ReadAllText(Path.Combine(wsSrc, "FlatApp", "FlatApp.mrpr")));
+            }
+
+            // --with-src creates src/Program.mh and sets EntryFile accordingly.
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "bin", "SrcApp", "--with-src", $"--path={tempDir}", $"--config={emptyConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(tempDir, "SrcApp", "src", "Program.mh")));
+                Assert.Contains("EntryFile: \"src/Program.mh\"", File.ReadAllText(Path.Combine(tempDir, "SrcApp", "SrcApp.mrpr")));
+            }
+
+            // Default lib project is flat; --with-src puts Lib.mh under src/.
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "lib", "FlatLib", $"--path={wsSrc}", $"--config={emptyConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(wsSrc, "FlatLib", "Lib.mh")));
+                Assert.False(Directory.Exists(Path.Combine(wsSrc, "FlatLib", "src")));
+                Assert.Contains("EntryFile: \"Lib.mh\"", File.ReadAllText(Path.Combine(wsSrc, "FlatLib", "FlatLib.mrpr")));
+            }
+
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "lib", "SrcLib", "--with-src", $"--path={tempDir}", $"--config={emptyConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(tempDir, "SrcLib", "src", "Lib.mh")));
+                Assert.Contains("EntryFile: \"src/Lib.mh\"", File.ReadAllText(Path.Combine(tempDir, "SrcLib", "SrcLib.mrpr")));
+            }
+        }
+        finally
+        {
             Directory.Delete(tempDir, true);
         }
     }

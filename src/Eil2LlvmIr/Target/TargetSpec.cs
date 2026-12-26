@@ -199,5 +199,55 @@ public sealed class TargetSpec
         => TryParse(rawTriple, out var spec, out var err) && spec is not null
             ? spec
             : throw new ArgumentException(err ?? "Invalid target triple.", nameof(rawTriple));
+
+    /// <summary>Builds the default set of deferred <c>#if</c>/<c>target.defined</c> symbols for this target and runtime mode.</summary>
+    public System.Collections.Generic.HashSet<string> BuildDefaultDefines(SysMode sysMode, System.Collections.Generic.IEnumerable<string>? extraDefines = null)
+    {
+        var defs = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        switch (Os)
+        {
+            case TargetOs.Linux: defs.Add("LINUX"); break;
+            case TargetOs.MacOs: defs.Add("MACOS"); break;
+            case TargetOs.Windows: defs.Add("WINDOWS"); break;
+            case TargetOs.Wasi: defs.Add("WASI"); break;
+        }
+        switch (Arch)
+        {
+            case TargetArch.X86_64: defs.Add("X86_64"); break;
+            case TargetArch.AArch64: defs.Add("AARCH64"); break;
+            case TargetArch.Wasm32: defs.Add("WASM32"); break;
+        }
+        switch (sysMode)
+        {
+            case SysMode.Libc: defs.Add("LIBC"); break;
+            case SysMode.Syscall: defs.Add("SYSCALL"); break;
+            case SysMode.Win32: defs.Add("WIN32"); break;
+            case SysMode.Wasi: defs.Add("WASI_SYS"); break;
+        }
+        if (extraDefines is not null)
+        {
+            foreach (string d in extraDefines)
+            {
+                if (!string.IsNullOrWhiteSpace(d))
+                    defs.Add(d.Trim());
+            }
+        }
+        return defs;
+    }
+
+    /// <summary>Returns whether a <c>Std.Runtime.Platform.&lt;OS&gt;</c> struct name is a non-target OS.</summary>
+    public bool IsNonTargetPlatformStruct(string? nsPath, string? typeName)
+    {
+        if (!string.Equals(nsPath, "Std.Runtime.Platform", StringComparison.Ordinal) || string.IsNullOrEmpty(typeName))
+            return false;
+        return typeName switch
+        {
+            "Linux" => Os != TargetOs.Linux,
+            "MacOs" => Os != TargetOs.MacOs,
+            "Windows" => Os != TargetOs.Windows,
+            "Wasi" => Os != TargetOs.Wasi,
+            _ => false
+        };
+    }
 }
 

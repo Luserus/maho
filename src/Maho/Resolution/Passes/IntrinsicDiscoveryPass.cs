@@ -258,6 +258,8 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
 
             if (context.DiscoveredOperators.ExportAttribute is null && project.DiscoveredOperators.ExportAttribute is not null)
                 context.DiscoveredOperators.ExportAttribute = project.DiscoveredOperators.ExportAttribute;
+            if (context.DiscoveredOperators.ImportAttribute is null && project.DiscoveredOperators.ImportAttribute is not null)
+                context.DiscoveredOperators.ImportAttribute = project.DiscoveredOperators.ImportAttribute;
 
             foreach (var fn in project.FunctionSymbols)
             {
@@ -338,7 +340,8 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 attr.Name.Text != KnownIntrinsics.IntrinsicConstFuncAttribute &&
                 attr.Name.Text != KnownIntrinsics.IntrinsicConstPropertyAttribute &&
                 attr.Name.Text != KnownIntrinsics.CallingConventionAttribute &&
-                attr.Name.Text != KnownIntrinsics.ExportAttribute)
+                attr.Name.Text != KnownIntrinsics.ExportAttribute &&
+                attr.Name.Text != KnownIntrinsics.ImportAttribute)
             {
                 var span = attr.Syntax?.Name.GetSpan() ?? default;
                 context.Diagnostics.ReportUnknownIntrinsicAttribute(span, attr.Name.Text, attr.Syntax?.GetSource());
@@ -404,19 +407,24 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             }
             else if (attr.Name.Text == KnownIntrinsics.ExportAttribute)
             {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.ExportAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.ExportAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.ImportAttribute)
+            {
                 int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
-                if (paramCount > 0 && isMarkedIntrinsic)
+                if (paramCount != 2 && isMarkedIntrinsic)
                 {
                     var span = attr.Syntax?.GetSpan() ?? default;
                     context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
                         span,
-                        "must not declare parameters",
+                        "must accept exactly two parameters (library and symbol)",
                         attr.Syntax?.GetSource(),
-                        KnownIntrinsics.ExportAttribute);
+                        KnownIntrinsics.ImportAttribute);
                 }
                 else
                 {
-                    context.DiscoveredOperators.ExportAttribute = attr;
+                    context.DiscoveredOperators.ImportAttribute = attr;
                 }
             }
             else if (attr.Name.Text == KnownIntrinsics.IntrinsicTypeAttribute)

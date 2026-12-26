@@ -1,0 +1,75 @@
+using Std.Memory;
+
+namespace Std.Async;
+
+// Bounded thread-safe ring-buffer channel protected by an atomic spin lock.
+public struct Channel<T> : Destructor where T : Struct, Sized
+{
+    internal lock: Mutex<Bool>;
+    internal buffer: T[] mut&;
+    internal head: NUInt;
+    internal tail: NUInt;
+    internal count: NUInt;
+
+    public func Bounded(capacity: NUInt) -> Channel<T>
+    {
+        let cap: NUInt = if (capacity == 0) { 1 } else { capacity };
+        return new Channel<T>
+        {
+            lock = Mutex<Bool>.New(false),
+            buffer = AllocCheckedSlice::<T>(cap),
+            head = 0,
+            tail = 0,
+            count = 0
+        };
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        let mut i: NUInt = 0;
+        while (i < this->count)
+        {
+            let idx: NUInt = (this->head + i) % this->buffer->Length;
+            SliceDropAt::<T>(this->buffer, idx);
+            i = i + 1;
+        }
+        FreeCheckedSlice::<T>(this->buffer);
+        this->buffer = EmptyMutSlice::<T>();
+        this->head = 0;
+        this->tail = 0;
+        this->count = 0;
+    }
+
+    public func Capacity(this&) -> NUInt => this->buffer->Length;
+
+    public func TrySend(this mut&, item: T) -> Result<(), T>
+    {
+        this->lock.Acquire();
+        if (this->count >= this->buffer->Length)
+        {
+            this->lock.Release();
+            return Result<(), T>.Err(item);
+        };
+        SliceWriteUninit::<T>(this->buffer, this->tail, item);
+        this->tail = (this->tail + 1) % this->buffer->Length;
+        this->count = this->count + 1;
+        this->lock.Release();
+        return Result<(), T>.Ok(());
+    }
+
+    public func TryRecv(this mut&) -> Optional<T>
+    {
+        this->lock.Acquire();
+        if (this->count == 0)
+        {
+            this->lock.Release();
+            return Optional<T>.None;
+        };
+        let item: T = SliceReadMove::<T>(this->buffer, this->head);
+        this->head = (this->head + 1) % this->buffer->Length;
+        this->count = this->count - 1;
+        this->lock.Release();
+        return Optional<T>.Some(item);
+    }
+}
+

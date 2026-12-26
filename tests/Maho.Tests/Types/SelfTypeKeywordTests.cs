@@ -1,5 +1,3 @@
-using Maho.Resolution;
-
 namespace Maho.Tests;
 
 public sealed class SelfTypeKeywordTests

@@ -1,0 +1,68 @@
+using Std.Runtime;
+
+namespace Std.Memory;
+
+// Hosted OS allocator backed by platform libc allocation routines (thread-safe, Valgrind-friendly).
+// Fast path (alignment <= 16) uses malloc/calloc/realloc/free directly.
+// Over-aligned requests use posix_memalign on POSIX and _aligned_* on Windows.
+public struct MallocAllocator : Constructor<>, Allocator
+{
+    func Constructor.Init(this mut&) -> () { }
+
+    [Inline(InlineMode.Always)]
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let mut reqSize: NUInt = size;
+        if (reqSize == 0)
+            reqSize = 1;
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 1;
+        unsafe
+        {
+            return SysHeapAlloc(reqSize, align);
+        }
+    }
+
+    [Inline(InlineMode.Always)]
+    public func AllocateZeroed(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let mut reqSize: NUInt = size;
+        if (reqSize == 0)
+            reqSize = 1;
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 1;
+        unsafe
+        {
+            return SysHeapAllocZeroed(reqSize, align);
+        }
+    }
+
+    [Inline(InlineMode.Always)]
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        if (ptr.address == 0)
+            return;
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 1;
+        unsafe
+        {
+            SysHeapFree(ptr, size, align);
+        }
+    }
+
+    [Inline(InlineMode.Always)]
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 1;
+        unsafe
+        {
+            return SysHeapRealloc(ptr, oldSize, newSize, align);
+        }
+    }
+}
+

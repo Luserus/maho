@@ -884,7 +884,8 @@ internal sealed partial class ResolutionContext
     /// <param name="isConformanceOrConstraintContext">Whether validation occurs inside a conformance or constraint header where generic parameters may defer checks.</param>
     /// <param name="fallbackSyntax">Fallback syntax node used for diagnostics when per-argument syntax is unavailable.</param>
     /// <param name="initialSubst">Optional initial generic parameter substitution map.</param>
-    internal void ValidateGenericTypeArgumentConformances(
+    /// <returns><see langword="true"/> if all checked constraints are satisfied; otherwise <see langword="false"/>.</returns>
+    internal bool ValidateGenericTypeArgumentConformances(
         SymbolHandle targetHandle,
         IReadOnlyList<TypeSyntax> argSyntaxes,
         IReadOnlyList<TypeRef> resolvedArgs,
@@ -922,6 +923,7 @@ internal sealed partial class ResolutionContext
         SyntaxNode? GetArgSite(int index) => index < argSyntaxes.Count ? argSyntaxes[index] : fallbackSyntax;
         TextSpan GetArgSpan(int index) => GetArgSite(index)?.GetSpan() ?? default;
         SourceText? GetArgSource(int index) => GetArgSite(index)?.GetSource();
+        bool allSatisfied = true;
 
         for (int i = 0; i < count; i++)
         {
@@ -947,14 +949,17 @@ internal sealed partial class ResolutionContext
                     }
 
                     if (effLt.Kind is LifetimeKind.Static or LifetimeKind.Param &&
-                        !LifetimeOutlives(argLt, effLt) &&
-                        reportDiagnostics)
+                        !LifetimeOutlives(argLt, effLt))
                     {
-                        Diagnostics.ReportLifetimeMismatch(
-                            GetArgSpan(i),
-                            $"lifetime '{argLt.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
-                            $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
-                            source: GetArgSource(i));
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportLifetimeMismatch(
+                                GetArgSpan(i),
+                                $"lifetime '{argLt.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                                $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                                source: GetArgSource(i));
+                        }
                     }
                 }
                 continue;
@@ -982,6 +987,7 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresSized(this) && !argType.IsSized(this))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintNotSized(
@@ -997,6 +1003,7 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresUnsized(this) && !argType.IsKnownUnsized(this))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintNotSized(
@@ -1012,6 +1019,7 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresUnmanaged(this) && DeclarationResolutionPass.IsManagedType(this, argType))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintTypeCategoryViolation(
@@ -1027,6 +1035,7 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresStruct(this) && !DeclarationResolutionPass.IsStructTypeArgument(this, argType))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintTypeCategoryViolation(
@@ -1044,6 +1053,7 @@ internal sealed partial class ResolutionContext
             {
                 if (DeclarationResolutionPass.ContainsManagedReference(this, argType))
                 {
+                    allSatisfied = false;
                     if (reportDiagnostics)
                     {
                         Diagnostics.ReportByRefTypeCannotBeStoredInField(
@@ -1057,6 +1067,7 @@ internal sealed partial class ResolutionContext
 
                 if (!DeclarationResolutionPass.IsManagedType(this, argType))
                 {
+                    allSatisfied = false;
                     if (reportDiagnostics)
                     {
                         Diagnostics.ReportGenericConstraintTypeCategoryViolation(
@@ -1073,6 +1084,7 @@ internal sealed partial class ResolutionContext
 
             if (gp.HasExplicitClass && !DeclarationResolutionPass.IsClassTypeArgument(this, argType))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintTypeCategoryViolation(
@@ -1100,13 +1112,17 @@ internal sealed partial class ResolutionContext
                     effLt = mlt.Lifetime;
                 }
 
-                if (!TypeOutlives(argType, effLt) && reportDiagnostics)
+                if (!TypeOutlives(argType, effLt))
                 {
-                    Diagnostics.ReportLifetimeMismatch(
-                        GetArgSpan(i),
-                        $"type '{argType.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
-                        $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
-                        source: GetArgSource(i));
+                    allSatisfied = false;
+                    if (reportDiagnostics)
+                    {
+                        Diagnostics.ReportLifetimeMismatch(
+                            GetArgSpan(i),
+                            $"type '{argType.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                            $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                            source: GetArgSource(i));
+                    }
                 }
             }
 
@@ -1129,51 +1145,66 @@ internal sealed partial class ResolutionContext
                 switch (check.Status)
                 {
                     case GenericConstraintCheckStatus.Satisfied:
-                        if (check.Conformance is not null && GetArgSite(i) is { } siteNode)
+                        if (reportDiagnostics && check.Conformance is not null && GetArgSite(i) is { } siteNode)
                             ResolvedTree.AddConformance(siteNode, check.Conformance);
                         break;
 
-                    case GenericConstraintCheckStatus.Inaccessible when reportDiagnostics:
-                        Diagnostics.ReportInaccessibleTraitConformance(
-                            GetArgSpan(i),
-                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            check.Conformance!.TraitType.ToDisplayString(this),
-                            check.Conformance.Accessibility.ToString().ToLowerInvariant(),
-                            GetArgSource(i));
+                    case GenericConstraintCheckStatus.Inaccessible:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportInaccessibleTraitConformance(
+                                GetArgSpan(i),
+                                TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                                check.Conformance!.TraitType.ToDisplayString(this),
+                                check.Conformance.Accessibility.ToString().ToLowerInvariant(),
+                                GetArgSource(i));
+                        }
                         break;
 
-                    case GenericConstraintCheckStatus.Ambiguous when reportDiagnostics:
-                    {
-                        var mods = check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
-                        Diagnostics.ReportAmbiguousTraitConformance(
-                            GetArgSpan(i),
-                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            effectiveConstraint.ToDisplayString(this),
-                            mods,
-                            GetArgSource(i));
-                        break;
-                    }
-
-                    case GenericConstraintCheckStatus.AmbiguousModule when reportDiagnostics:
-                        Diagnostics.ReportAmbiguousModuleMember(
-                            GetArgSpan(i),
-                            check.AmbiguousModuleName!,
-                            effectiveConstraint.ToDisplayString(this),
-                            GetArgSource(i));
+                    case GenericConstraintCheckStatus.Ambiguous:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            var mods = check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
+                            Diagnostics.ReportAmbiguousTraitConformance(
+                                GetArgSpan(i),
+                                TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                                effectiveConstraint.ToDisplayString(this),
+                                mods,
+                                GetArgSource(i));
+                        }
                         break;
 
-                    case GenericConstraintCheckStatus.Unsatisfied when reportDiagnostics:
-                        Diagnostics.ReportGenericConstraintViolation(
-                            GetArgSpan(i),
-                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            gp.Name.Text,
-                            targetName,
-                            effectiveConstraint.ToDisplayString(this),
-                            GetArgSource(i));
+                    case GenericConstraintCheckStatus.AmbiguousModule:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportAmbiguousModuleMember(
+                                GetArgSpan(i),
+                                check.AmbiguousModuleName!,
+                                effectiveConstraint.ToDisplayString(this),
+                                GetArgSource(i));
+                        }
+                        break;
+
+                    case GenericConstraintCheckStatus.Unsatisfied:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportGenericConstraintViolation(
+                                GetArgSpan(i),
+                                TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                                gp.Name.Text,
+                                targetName,
+                                effectiveConstraint.ToDisplayString(this),
+                                GetArgSource(i));
+                        }
                         break;
                 }
             }
         }
+        return allSatisfied;
     }
 
     /// <summary> Returns <see langword="true"/> if <paramref name="node"/> or any descendant namespace contains a symbol owned by <paramref name="projectId"/>. </summary>
@@ -1578,7 +1609,33 @@ internal sealed partial class ResolutionContext
         return sym.Name.Text;
     }
 
-    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive in <paramref name="scope"/> or any ancestor scope. </summary>
+    /// <summary>Tracks a non-global <c>using</c> directive for unnecessary-using hint analysis (<c>MH4004</c>).</summary>
+    internal sealed record UsingDirectiveRecord(UsingDirective Syntax, Scope Scope, NamespaceTrieNode? Namespace, bool IsDuplicate);
+
+    /// <summary>All non-global <c>using</c> directives discovered in source files during this compilation.</summary>
+    internal List<UsingDirectiveRecord> RecordedUsings { get; } = [];
+
+    private readonly HashSet<(Scope Scope, NamespaceTrieNode Namespace)> usedUsingNamespaces = [];
+
+    /// <summary>Records that a name lookup resolved a symbol or child namespace via <paramref name="ns"/> in <paramref name="scope"/>.</summary>
+    internal void MarkUsingNamespaceUsed(Scope scope, NamespaceTrieNode ns)
+    {
+        lock (usedUsingNamespaces)
+        {
+            usedUsingNamespaces.Add((scope, ns));
+        }
+    }
+
+    /// <summary>Returns whether any name lookup resolved via <paramref name="ns"/> in <paramref name="scope"/>.</summary>
+    internal bool WasUsingNamespaceUsed(Scope scope, NamespaceTrieNode ns)
+    {
+        lock (usedUsingNamespaces)
+        {
+            return usedUsingNamespaces.Contains((scope, ns));
+        }
+    }
+
+    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive or enclosing namespace in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, NamespaceTrieNode targetNs)
     {
         if (targetNs.Parent == null)
@@ -1586,6 +1643,11 @@ internal sealed partial class ResolutionContext
 
         for (var current = scope; current != null; current = current.Parent)
         {
+            foreach (var encNs in current.EnclosingNamespaces)
+            {
+                if (encNs == targetNs || (encNs.Parent != null && encNs.Name.Text == targetNs.Name.Text))
+                    return true;
+            }
             foreach (var usingNs in current.UsingNamespaces)
             {
                 if (usingNs == targetNs || (usingNs.Parent != null && usingNs.Name.Text == targetNs.Name.Text))
@@ -1595,11 +1657,16 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
-    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> in <paramref name="scope"/> or any ancestor scope. </summary>
+    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> or enclosing namespace in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, string nsName)
     {
         for (var current = scope; current != null; current = current.Parent)
         {
+            foreach (var encNs in current.EnclosingNamespaces)
+            {
+                if (encNs.Parent != null && encNs.Name.Text == nsName)
+                    return true;
+            }
             foreach (var usingNs in current.UsingNamespaces)
             {
                 if (usingNs.Parent != null && usingNs.Name.Text == nsName)

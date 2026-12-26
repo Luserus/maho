@@ -1,76 +1,64 @@
 // Verification application exercising the modular TestStd standard library workspace.
 using Std;
-using Std.Meta;
-using Std.Runtime;
-using Std.Memory;
 using Std.Collections;
-using Std.Text;
 using Std.IO;
-using Std.Macros;
+using Std.Runtime;
+using Std.Text;
 
-public trait Measurable
+func BuildSampleSource() -> String
 {
-    func Metric(this&) -> Int32;
+    let mut src = new String();
+    src.Reserve(512);
+    src.PushStr("// Sample Maho module\n");
+    src.PushStr("using Std.IO;\n");
+    src.PushStr("public struct Vector2 {\n");
+    src.PushStr("    public x: Float64;\n");
+    src.PushStr("    public y: Float64;\n");
+    src.PushStr("}\n");
+    src.PushStr("internal func LengthSq(v: Vector2) -> Float64 => v.x * v.x + v.y * v.y;\n");
+    src.PushStr("func Main() {\n");
+    src.PushStr("    let mut p = new Vector2 { x = 3.5, y = 4.25 };\n");
+    src.PushStr("    let count: Int32 = 1_024;\n");
+    src.PushStr("    if (count >= 100 && p.x != 0.0) {\n");
+    src.PushStr("        Console.WriteLine(\"Hello, \\\"Maho\\\"!\");\n");
+    src.PushStr("    }\n");
+    src.PushStr("    return LengthSq(p);\n");
+    src.PushStr("}\n");
+    return src;
 }
 
-public struct Rect : Measurable
+func RunLexerDemo()
 {
-    public width: Int32;
-    public height: Int32;
+    let sample = BuildSampleSource();
+    let sourceBytes: UInt8[]& = (&sample) as UInt8[]&;
 
-    public func Area(this&) -> Int32
+    let start = Instant.Now();
+    let mut lexer = Lexer.NewBytes(sourceBytes);
+    let tokens: List<Token> = lexer.TokenizeAll();
+
+    let mut output = new String();
+    output.Reserve(tokens.Len * 40);
+
+    let mut i: NUInt = 0;
+    while (i < tokens.Len)
     {
-        return this->width * this->height;
+        FormatToken(sourceBytes, tokens[i], &mut output);
+        i = i + 1;
     }
+    let elapsed = start.Elapsed();
 
-    func Measurable.Metric(this&) -> Int32
-    {
-        return this->Area();
-    }
+    Console.Write(&output);
+
+    let mut summary = new String();
+    summary.Reserve(64);
+    summary.PushStr("\nTokens: ");
+    AppendUInt(&mut summary, tokens.Len as UInt64);
+    summary.PushStr(" | Output: ");
+    AppendUInt(&mut summary, output.Len as UInt64);
+    summary.PushStr(" bytes | Lex+Format: ");
+    AppendUInt(&mut summary, elapsed.AsMicros());
+    summary.PushStr(" us\n");
+    Console.Write(&summary);
 }
 
-public func RunDemo() -> Int32
-{
-    let mut scores: Dict<String, Int32> = new Dict<String, Int32>();
-    let keyAlpha: String = String.FromStr("alpha");
-    let keyBeta: String = String.FromStr("beta");
-    scores.Insert(String.FromStr("alpha"), 10);
-    scores.Insert(String.FromStr("beta"), 20);
-
-    let mut nums: List<Int32> = new List<Int32>();
-    let v1: Int32 = match (scores.TryGet(&keyAlpha))
-    {
-        Some(valPtr) => *valPtr,
-        None => 0
-    };
-    let v2: Int32 = match (scores.TryGet(&keyBeta))
-    {
-        Some(valPtr) => *valPtr,
-        None => 0
-    };
-    nums.Push(v1);
-    nums.Push(v2);
-
-    let boxedRect: Box<Rect> = new Box<Rect>(new Rect { width = 6, height = 7 });
-    let pair: (Int32, Str&) = (boxedRect->Area(), "area");
-
-    let mut arena: FreeListAllocator = new FreeListAllocator();
-    let customBox: Box<Int32, FreeListAllocator> = new Box<Int32, FreeListAllocator>(pair<0>, arena);
-    let areaVal: Int32 = *customBox;
-
-    let mut sb: String = String.FromStr("TestStd metric=");
-    let formatted: String = areaVal.ToString();
-    sb.PushBytes(formatted.AsBytes());
-    Console.Out->Write(sb.AsBytes());
-    Console.WriteLine();
-
-    let sum: Int32 = *(nums[0]) + *(nums[1]) + areaVal;
-    return sum;
-}
-
-let exprText: Str& = $Stringify(RunDemo());
-let filePath: Str& = $File();
-let lineNum: Int32 = $Line();
-Std.IO.Console.WriteLine(filePath);
-IO.Console.WriteLine(exprText);
-let finalResult: Int32 = RunDemo();
+RunLexerDemo();

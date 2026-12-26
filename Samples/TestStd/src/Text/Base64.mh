@@ -1,0 +1,131 @@
+using Std.Collections;
+
+namespace Std.Text;
+
+func Base64EncodeChar(idx: UInt8) -> UInt8
+{
+    let v: UInt8 = idx & 0x3F;
+    if (v < 26)
+        return 65 + v;      // 'A'..'Z'
+    if (v < 52)
+        return 97 + (v - 26); // 'a'..'z'
+    if (v < 62)
+        return 48 + (v - 52); // '0'..'9'
+    if (v == 62)
+        return 43;          // '+'
+    return 47;              // '/'
+}
+
+func Base64DecodeChar(b: UInt8) -> Optional<UInt8>
+{
+    if (b >= 65 && b <= 90)
+        return Optional<UInt8>.Some(b - 65);
+    if (b >= 97 && b <= 122)
+        return Optional<UInt8>.Some((b - 97) + 26);
+    if (b >= 48 && b <= 57)
+        return Optional<UInt8>.Some((b - 48) + 52);
+    if (b == 43)
+        return Optional<UInt8>.Some(62);
+    if (b == 47)
+        return Optional<UInt8>.Some(63);
+    return Optional<UInt8>.None;
+}
+
+/// <summary>Standard RFC 4648 Base64 encoding and decoding.</summary>
+public struct Base64
+{
+    public func Encode(bytes: UInt8[]&) -> String
+    {
+        let len: NUInt = bytes->Length;
+        let mut out: String = new String();
+        out.Reserve(((len + 2) / 3) * 4);
+
+        let mut i: NUInt = 0;
+        while (i < len)
+        {
+            let b0: UInt32 = bytes[i] as UInt32;
+            let has1: Bool = (i + 1) < len;
+            let has2: Bool = (i + 2) < len;
+            let b1: UInt32 = if (has1) { bytes[i + 1] as UInt32 } else { 0 };
+            let b2: UInt32 = if (has2) { bytes[i + 2] as UInt32 } else { 0 };
+            let triple: UInt32 = (b0 << 16) | (b1 << 8) | b2;
+
+            out.PushByte(Base64EncodeChar(((triple >> 18) & 0x3F) as UInt8));
+            out.PushByte(Base64EncodeChar(((triple >> 12) & 0x3F) as UInt8));
+            out.PushByte(if (has1) { Base64EncodeChar(((triple >> 6) & 0x3F) as UInt8) } else { 61 });
+            out.PushByte(if (has2) { Base64EncodeChar((triple & 0x3F) as UInt8) } else { 61 });
+            i = i + 3;
+        }
+        return out;
+    }
+
+    public func Decode(text: Str&) -> Result<List<UInt8>, ParseError>
+    {
+        let bytes: UInt8[]& = text as UInt8[]&;
+        let len: NUInt = bytes->Length;
+        if ((len % 4) != 0)
+            return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidFormat);
+
+        let mut out: List<UInt8> = List<UInt8>.WithCapacity((len / 4) * 3);
+        let mut i: NUInt = 0;
+        while (i < len)
+        {
+            let c0: UInt8 = bytes[i];
+            let c1: UInt8 = bytes[i + 1];
+            let c2: UInt8 = bytes[i + 2];
+            let c3: UInt8 = bytes[i + 3];
+
+            let v0Opt: Optional<UInt8> = Base64DecodeChar(c0);
+            let v1Opt: Optional<UInt8> = Base64DecodeChar(c1);
+            let v0: UInt32 = match (v0Opt)
+            {
+                Some(v) => v as UInt32,
+                None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+            };
+            let v1: UInt32 = match (v1Opt)
+            {
+                Some(v) => v as UInt32,
+                None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+            };
+
+            let pad2: Bool = c2 == 61;
+            let pad3: Bool = c3 == 61;
+            let v2: UInt32 = if (pad2)
+            {
+                0
+            }
+            else
+            {
+                let v2Opt: Optional<UInt8> = Base64DecodeChar(c2);
+                match (v2Opt)
+                {
+                    Some(v) => v as UInt32,
+                    None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+                }
+            };
+            let v3: UInt32 = if (pad3)
+            {
+                0
+            }
+            else
+            {
+                let v3Opt: Optional<UInt8> = Base64DecodeChar(c3);
+                match (v3Opt)
+                {
+                    Some(v) => v as UInt32,
+                    None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+                }
+            };
+
+            let triple: UInt32 = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+            out.Add(((triple >> 16) & 0xFF) as UInt8);
+            if (!pad2)
+                out.Add(((triple >> 8) & 0xFF) as UInt8);
+            if (!pad3)
+                out.Add((triple & 0xFF) as UInt8);
+            i = i + 4;
+        }
+        return Result<List<UInt8>, ParseError>.Ok(out);
+    }
+}
+

@@ -1,0 +1,9 @@
+namespace Std.IO;
+
+// Byte order for binary readers and writers.
+public enum Endian with UInt32
+{
+    Little = 0,
+    Big = 1
+}
+

@@ -13,3 +13,35 @@ Currently, `LoadedModule.GetIdentitySegment()` (`src/Eil2LlvmIr/Graph/ModuleGrap
 - Consider widening the identity hash in `GetIdentitySegment()` from 64-bit to 128-bit for global-ecosystem margin.
 - Optionally add `EilMangler.Demangle(string)` (for `eisho-dump`, linker errors, stack traces) and emit `; demangled: ...` comments / DWARF `DISubprogram` names in `eil2llvmir`.
 
+## Self-Hosted General-Purpose Allocator (Global Allocator Phase 4)
+
+Currently, `GlobalAllocator` (`Samples/TestStd/src/Memory/GlobalAllocator.mh`) defaults to `MallocAllocator` (libc `malloc`/`calloc`/`realloc`/`free`, Valgrind-friendly) on hosted OS targets, and uses stateless `PageHeapAllocator` (`SysVirtualAlloc`/`SysVirtualFree`) when `ALLOCATOR_SELF_HOSTED` is defined.
+
+### Todo after other fixes are done
+- Implement a thread-safe, size-classed general-purpose allocator (`mimalloc`-style) to back `ALLOCATOR_SELF_HOSTED` and freestanding builds without depending on libc heap functions:
+  - Size-classed slab bins for small objects (avoiding per-allocation heap headers where alignment/slab metadata allows).
+  - Direct `PageHeapAllocator` pass-through for large allocations (and over-aligned requests).
+  - Thread-local free caches with atomic remote-free queues for cross-thread deallocations.
+  - Preserve `AllocateZeroed` skipping redundant `memset(0)` on freshly mapped OS pages.
+- Optionally add a generic `LockedAllocator<A>` wrapper (`Mutex<A>`) for sharing single-threaded allocators (`ArenaAllocator`, `SlabAllocator`) across threads.
+- Keep `MallocAllocator` available (or configurable via an optional `Allocator:` property in `.mrpr`/`.mrws`) for Valgrind Memcheck debugging.
+- Note: true zero-libc binaries also require direct OS syscall wrappers in `Std.Runtime.Platform` (separate from the allocator).
+
+## Bare-Metal / Freestanding Kernel Support
+
+`EntryMode.Freestanding` and `SysMode.Syscall` already exist in `src/Eil2LlvmIr/Emit/LlvmRuntimeEmitter.cs` and `src/Eil2LlvmIr/Target/TargetSpec.cs` (currently Linux-only `_start` using exit syscalls `231` / `94`), and `[RegisterGlobalAllocator]` already allows plugging in a static boot/bump allocator so `Std.Collections`, `String`, and `Box` work without OS calls.
+
+### Todo for bare-metal / OS kernel targets
+- **Volatile MMIO primitives:** `VolatileRead<T>` / `VolatileWrite<T>` lowering to LLVM `load volatile` / `store volatile` so hardware register accesses are never folded or reordered.
+- **Inline assembly:** Lower inline asm to LLVM inline asm for privileged/arch instructions (`cli`/`sti`/`hlt`, `in`/`out`, `lgdt`/`lidt`, `cr3`/MSRs, `wfi`/`mrs`, `eret`).
+- **Placement & ABI attributes** *(follow the existing non-intrinsic `[Inline]` / `[Linkage]` pattern)*:
+  - `[Section(".multiboot")]` / `[Section(".text.boot")]` for boot headers, entry stubs, and vector tables.
+  - `[Used]` to prevent LLVM DCE / linker GC from stripping unreferenced boot/vector metadata.
+  - `[Align(N)]` for page tables (4096), GDT/IDT, and SIMD alignment.
+  - `[Naked]` and interrupt/no-red-zone/soft-float codegen options (e.g. `x86_interrupt`, `-mno-red-zone`).
+- **Explicit struct layout (`[Packed]` / C-layout):** Required for GDT/IDT descriptors, page-table entries, ACPI/multiboot headers, and MMIO blocks.
+- **Bare-metal target & linker plumbing:**
+  - Add `*-unknown-none` triples (`x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`) in `TargetSpec.cs`.
+  - Provide a non-Linux `_start` (or user-defined entry point) and a pluggable panic/abort hook (no libc `abort()`).
+  - Support linker-script, `-nostdlib`, and `-ffreestanding` flags in `Miryo`.
+- **Direct stack allocation (`StackAlloc`):** Lower call-site `alloca <T>, i64 %count` returning a slice/pointer in `LlvmFunctionEmitter.cs`. Guard dynamic `alloca` inside loops with `@llvm.stacksave`/`@llvm.stackrestore` (and prefer fixed-size stack arrays on small kernel stacks).

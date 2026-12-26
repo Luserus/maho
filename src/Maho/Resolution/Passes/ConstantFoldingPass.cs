@@ -227,6 +227,10 @@ internal sealed class ConstantFoldingPass : ResolutionPass
                     if (retStmt.Statement.Expression is { } retExpr)
                         Evaluate(retExpr, context);
                     break;
+                case LocalConditionalDirectiveStatement condStmt:
+                    foreach (var br in condStmt.Branches)
+                        EvaluateLocals(br.Statements, context);
+                    break;
             }
         }
     }

@@ -1,0 +1,92 @@
+using Std.Runtime;
+using Std.IO;
+
+namespace Std.Net;
+
+// Listening TCP socket accepting incoming TcpStream connections.
+public struct TcpListener : Destructor
+{
+    internal handle: NUInt;
+    internal isOpen: Bool;
+
+    public func RawHandle(this&) -> NUInt => this->handle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->isOpen)
+        {
+            unsafe { let _e: SysError = SysSocketClose(this->handle); }
+            this->isOpen = false;
+        }
+    }
+
+    public func Bind(addr: Str&, port: UInt16, backlog: Int32) -> Result<TcpListener, IoError>
+    {
+        unsafe
+        {
+            let mut h: NUInt = 0;
+            let cErr: SysError = SysSocketCreate(SocketDomain.IPv4, SocketType.Stream, (&h) as NUInt mut*);
+            match (cErr)
+            {
+                Ok => { },
+                _ => { return Result<TcpListener, IoError>.Err(new IoError { kind = cErr }); }
+            };
+            let bytes: UInt8[]& = addr as UInt8[]&;
+            let bErr: SysError = SysSocketBind(h, bytes as UInt8*, bytes->Length, port);
+            match (bErr)
+            {
+                Ok => { },
+                _ =>
+                {
+                    let _cl: SysError = SysSocketClose(h);
+                    return Result<TcpListener, IoError>.Err(new IoError { kind = bErr });
+                }
+            };
+            let lErr: SysError = SysSocketListen(h, backlog);
+            return match (lErr)
+            {
+                Ok => Result<TcpListener, IoError>.Ok(new TcpListener { handle = h, isOpen = true }),
+                _ =>
+                {
+                    let _cl: SysError = SysSocketClose(h);
+                    Result<TcpListener, IoError>.Err(new IoError { kind = lErr })
+                }
+            };
+        }
+    }
+
+    public func Accept(this mut&) -> Result<TcpStream, IoError>
+    {
+        if (!this->isOpen)
+            return Result<TcpStream, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut client: NUInt = 0;
+            let err: SysError = SysSocketAccept(this->handle, (&client) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<TcpStream, IoError>.Ok(TcpStream.FromRawHandle(client)),
+                _ => Result<TcpStream, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Close(this mut&) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result<(), IoError>.Ok(());
+
+        this->isOpen = false;
+        unsafe
+        {
+            let err: SysError = SysSocketClose(this->handle);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+

@@ -1,0 +1,76 @@
+using Std.Runtime;
+
+namespace Std.Memory;
+
+internal struct AsyncRefCountBox<T> where T : Struct, Sized
+{
+    public count: NUInt;
+    public value: T;
+}
+
+// Thread-safe atomically reference-counted smart pointer.
+public struct AsyncRefCount<T, A = GlobalAllocator> : Destructor, Clone, Deref<T&> where T : Struct, Sized where A : Allocator, Struct
+{
+    internal boxPtr: AsyncRefCountBox<T> mut*;
+    internal alloc: A;
+
+    public StrongCount: NUInt
+    {
+        get
+        {
+            if (this->boxPtr.address == 0)
+                return 0;
+            unsafe { return AtomicLoad::<NUInt>((&this->boxPtr->count) as NUInt*, MemoryOrder.Acquire); }
+        }
+    }
+
+    public func NewIn(val: T, alloc: A) -> AsyncRefCount<T, A>
+    {
+        let size: NUInt = Metadata<AsyncRefCountBox<T>>.SizeOf();
+        let align: NUInt = Metadata<AsyncRefCountBox<T>>.AlignOf();
+        let raw: Struct mut* = alloc.Allocate(size, align);
+        unsafe
+        {
+            let ptr: AsyncRefCountBox<T> mut* = PtrFromAddressMut::<AsyncRefCountBox<T>>(raw.address);
+            WriteUninit::<AsyncRefCountBox<T>>(ptr, new AsyncRefCountBox<T> { count = 1, value = val });
+            return new AsyncRefCount<T, A> { boxPtr = ptr, alloc = alloc };
+        }
+    }
+
+    func Deref.Deref(this&) -> T&
+    {
+        unsafe { return &this->boxPtr->value; }
+    }
+
+    func Clone.Clone(this&) -> AsyncRefCount<T, A>
+    {
+        if (this->boxPtr.address != 0)
+        {
+            unsafe
+            {
+                let _prev: NUInt = AtomicFetchAdd::<NUInt>((&this->boxPtr->count) as NUInt mut*, 1, MemoryOrder.Relaxed);
+            }
+        }
+        return new AsyncRefCount<T, A> { boxPtr = this->boxPtr, alloc = this->alloc };
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->boxPtr.address == 0)
+            return;
+
+        unsafe
+        {
+            let prev: NUInt = AtomicFetchSub::<NUInt>((&this->boxPtr->count) as NUInt mut*, 1, MemoryOrder.AcqRel);
+            if (prev == 1)
+            {
+                AtomicFence(MemoryOrder.Acquire);
+                DropInPlace::<T>((&this->boxPtr->value) as T mut*);
+                let size: NUInt = Metadata<AsyncRefCountBox<T>>.SizeOf();
+                let align: NUInt = Metadata<AsyncRefCountBox<T>>.AlignOf();
+                this->alloc.Deallocate(this->boxPtr as Struct*, size, align);
+            }
+            this->boxPtr = PtrFromAddressMut::<AsyncRefCountBox<T>>(0);
+        }
+    }
+}

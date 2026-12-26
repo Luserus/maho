@@ -67,7 +67,7 @@ public sealed class ConstTests
 
                 public const func New(x: int32, y: int32) -> Vec2
                 {
-                    let mut v: Vec2 = Vec2 { X = 0i32, Y = 0i32 };
+                    let mut v: Vec2 = new Vec2 { X = 0i32, Y = 0i32 };
                     v.X = x;
                     v.Y = y;
                     return v;
@@ -106,7 +106,7 @@ public sealed class ConstTests
 
             public const func WrapInt(x: int, s: str) -> int
             {
-                return int { Raw = x.Raw + s.Len };
+                return new int { Raw = x.Raw + s.Len };
             }
 
             public const func GenericLit<N : int, S : str, C : char, P : const int32 = const { 1 + 2 }>() -> int32
@@ -174,7 +174,7 @@ public sealed class ConstTests
             [CompileMeta("user")]
             public struct RuntimeUser
             {
-                public const INFO: MetaInfo = MetaInfo { Value = 9i32 };
+                public const INFO: MetaInfo = new MetaInfo { Value = 9i32 };
 
                 public func Get() -> int32
                 {
@@ -204,7 +204,7 @@ public sealed class ConstTests
 
             public struct Host
             {
-                public const META: MetaInfo = MetaInfo { Tag = 5i32 };
+                public const META: MetaInfo = new MetaInfo { Tag = 5i32 };
                 public BadInstance: MetaInfo;
             }
             """);
@@ -236,7 +236,7 @@ public sealed class ConstTests
             public func Main() -> int32
             {
                 let a: int32 = const { OnlyRuntime() };
-                let b: int32 = CompileOnly(MetaInfo { Value = 1i32 });
+                let b: int32 = CompileOnly(new MetaInfo { Value = 1i32 });
                 return a + b;
             }
             """);
@@ -265,7 +265,7 @@ public sealed class ConstTests
 
             public const func TakeMeta(m: MetaInfo) -> int32 { return m.Value; }
             public func BadParam(m: MetaInfo) -> int32 { return 0; }
-            public func BadReturn() -> MetaInfo { return MetaInfo { Value = 1i32 }; }
+            public func BadReturn() -> MetaInfo { return new MetaInfo { Value = 1i32 }; }
 
             public func BadFnRef() -> ()
             {
@@ -303,12 +303,12 @@ public sealed class ConstTests
                 const func Destructor.Drop(this mut&) -> () { }
             }
 
-            public const BAD_REUSABLE: PureToken = PureToken { Id = 1i32 };
+            public const BAD_REUSABLE: PureToken = new PureToken { Id = 1i32 };
 
             public func RunTest() -> ()
             {
-                let w: Wrapper = const { Wrapper { Inner = Handle { Fd = 3i32 } } };
-                let owned: PureToken = const { PureToken { Id = 7i32 } };
+                let w: Wrapper = const { new Wrapper { Inner = new Handle { Fd = 3i32 } } };
+                let owned: PureToken = const { new PureToken { Id = 7i32 } };
             }
             """);
 
@@ -352,7 +352,7 @@ public sealed class ConstTests
             public struct RuntimeConsts
             {
                 public const ANY_WIDTH = 999999999999999999999;
-                public const TYPED_RUNTIME_INT: int = int { Val = 5i32 };
+                public const TYPED_RUNTIME_INT: int = new int { Val = 5i32 };
             }
 
             public const func Answer() -> const int

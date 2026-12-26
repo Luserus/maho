@@ -27,6 +27,7 @@ public sealed class EilInstruction
     public uint DebugFileRow { get; init; }
     public uint DebugLine { get; init; }
     public uint DebugCol { get; init; }
+    public uint UserStringOffset { get; init; }
 }
 
 /// <summary>Decoded EIL basic block.</summary>
@@ -397,6 +398,15 @@ public static class EilReader
                     Dst = ReadPlace(data, ref pos),
                     Flags = ReadU8(data, ref pos),
                     Token = ReadToken(data, ref pos)
+                };
+
+            case EilOpCode.TargetDefined:
+                return new EilInstruction
+                {
+                    OpCode = op,
+                    Offset = start,
+                    Dst = ReadPlace(data, ref pos),
+                    UserStringOffset = VarInt.ReadUInt32(data, ref pos)
                 };
 
             case EilOpCode.CastBit:

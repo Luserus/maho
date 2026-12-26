@@ -19,14 +19,14 @@ public sealed class SysIntrinsicTests
             compilation.HasErrors,
             string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.Exit");
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.Write");
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.VirtualAlloc");
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.StatPath");
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.ProcessSpawn");
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.ThreadSpawn");
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.SocketConnect");
-        Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Sys.Poll");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysExit");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysWrite");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysVirtualAlloc");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysStatPath");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysProcessSpawn");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysThreadSpawn");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysSocketConnect");
+        Assert.Contains(compilation.Context.FunctionSymbols, f => f.Name.Text == "SysPoll");
         Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Memory.Copy");
         Assert.Contains(compilation.Context.FunctionSymbols, f => f.IntrinsicSignature == "Atomic.CompareExchange");
     }
@@ -47,44 +47,30 @@ public sealed class SysIntrinsicTests
     }
 
     [Fact]
-    public void SysIntrinsic_WrongContractOrMissingUnsafeOnly_ReportsDiagnostics()
+    public void ImportAndExport_RequireExplicitSymbolName()
     {
-        string prelude = CompilerTestBed.FullPrelude + """
-
-            [IntrinsicType("UInt32")]
-            public struct uint32
-            {
-                [IntrinsicFunction("UInt32.<u32>")]
-                public literal u32(v: int);
-            }
-            """;
-
-        var unknownSig = Compilation.FromSource($$"""
-            {{prelude}}
-
-            [IntrinsicFunction("Sys.DoesNotExist")]
-            public unsafeonly func Nope() -> ();
+        var missingSym = CompilerTestBed.CompileWithStdCore("""
+            [Import("c")]
+            [CallingConvention(CallingAbi.C)]
+            public extern unsafeonly func c_strlen(s: UInt8*) -> NUInt;
             """);
-        Assert.Contains(unknownSig.Diagnostics, d => d.Code == "MH0541");
+        Assert.True(missingSym.HasErrors);
 
-        var missingUnsafeOnly = Compilation.FromSource($$"""
-            {{prelude}}
-
-            [IntrinsicFunction("Sys.PageSize")]
-            public func BadPageSize() -> nuint;
+        var missingExportSym = CompilerTestBed.CompileWithStdCore("""
+            [Export]
+            [CallingConvention(CallingAbi.C)]
+            func MyEntry() -> Int32 { return 0; }
             """);
-        Assert.Contains(missingUnsafeOnly.Diagnostics, d => d.Code == "MH0020" && d.Message.Contains("unsafeonly"));
+        Assert.True(missingExportSym.HasErrors);
+        Assert.Contains(missingExportSym.Diagnostics, d => d.Code == "MH0629");
 
-        var wrongParam = Compilation.FromSource($$"""
-            {{prelude}}
-
-            public enum FakeErr with uint32 { Ok = 0 }
-
-            [IntrinsicFunction("Sys.Write")]
-            public unsafeonly func BadWrite(handle: nuint, buf: uint8*, len: nuint, outWritten: nuint*) -> FakeErr;
+        var emptyExportSym = CompilerTestBed.CompileWithStdCore("""
+            [Export("")]
+            [CallingConvention(CallingAbi.C)]
+            func MyEntry2() -> Int32 { return 0; }
             """);
-        Assert.True(wrongParam.HasErrors);
-        Assert.Contains(wrongParam.Diagnostics, d => d.Code == "MH0020");
+        Assert.True(emptyExportSym.HasErrors);
+        Assert.Contains(emptyExportSym.Diagnostics, d => d.Code == "MH0629");
     }
 
     [Fact]
@@ -257,17 +243,17 @@ public sealed class SysIntrinsicTests
     public void Extern_Modifier_WithLinkAndCallingConvention_And_BodyValidation()
     {
         var valid = CompilerTestBed.CompileWithStdCore("""
-            [Import("c")]
+            [Import("c", "strlen")]
             [CallingConvention(CallingAbi.C)]
             public extern unsafeonly func c_strlen(s: UInt8*) -> NUInt;
 
-            [Import("m")]
+            [Import("m", "sin")]
             [CallingConvention(CallingAbi.C)]
             public extern func c_sin(x: Float64) -> Float64;
 
             public struct NativeApi
             {
-                [Import("LLVM")]
+                [Import("LLVM", "LLVMContextCreate")]
                 [CallingConvention(CallingAbi.C)]
                 public extern unsafeonly func LLVMContextCreate() -> Struct mut*;
             }
@@ -293,7 +279,7 @@ public sealed class SysIntrinsicTests
         Assert.True(cStrlen.Flags.HasFlag(FunctionFlags.UnsafeOnly));
 
         var badExternWithBody = CompilerTestBed.CompileWithStdCore("""
-            [Import("c")]
+            [Import("c", "BadExtern")]
             public extern func BadExtern() -> Int32
             {
                 return 0;

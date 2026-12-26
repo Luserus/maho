@@ -1,0 +1,153 @@
+using Std.Text;
+
+namespace Std.IO;
+
+// Cross-platform path manipulation helpers operating on UTF-8 path slices and Strings.
+public struct Path
+{
+    public const Separator: UInt8 = 47; // '/'
+
+    public func IsSeparator(b: UInt8) -> Bool => b == 47 || b == 92; // '/' or '\'
+
+    public func IsAbsolute(path: Str&) -> Bool
+    {
+        let bytes: UInt8[]& = path as UInt8[]&;
+        if (bytes->Length == 0)
+            return false;
+        if (Path.IsSeparator(bytes[0]))
+            return true;
+        if (bytes->Length >= 3 && bytes[1] == 58 && Path.IsSeparator(bytes[2]))
+            return true;
+        return false;
+    }
+
+    public func IsRelative(path: Str&) -> Bool => !Path.IsAbsolute(path);
+
+    public func Join(left: Str&, right: Str&) -> String
+    {
+        if (Path.IsAbsolute(right))
+        {
+            let mut out: String = new String();
+            out.PushStr(right);
+            return out;
+        }
+        let lb: UInt8[]& = left as UInt8[]&;
+        let rb: UInt8[]& = right as UInt8[]&;
+        let mut out: String = new String();
+        out.PushStr(left);
+        if (lb->Length > 0 && rb->Length > 0 && !Path.IsSeparator(lb[lb->Length - 1]))
+        {
+            out.PushByte(Path.Separator);
+        }
+        out.PushStr(right);
+        return out;
+    }
+
+    public func Parent(path: Str&) -> String
+    {
+        let bytes: UInt8[]& = path as UInt8[]&;
+        let mut end: NUInt = bytes->Length;
+        while (end > 1 && Path.IsSeparator(bytes[end - 1]))
+            end = end - 1;
+        let mut idx: NUInt = end;
+        while (idx > 0 && !Path.IsSeparator(bytes[idx - 1]))
+            idx = idx - 1;
+        if (idx == 0)
+            return new String();
+        if (idx == 1 && Path.IsSeparator(bytes[0]))
+        {
+            let mut root: String = new String();
+            root.PushByte(bytes[0]);
+            return root;
+        }
+        let mut out: String = new String();
+        let mut i: NUInt = 0;
+        while (i + 1 < idx)
+        {
+            out.PushByte(bytes[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    public func FileName(path: Str&) -> String
+    {
+        let bytes: UInt8[]& = path as UInt8[]&;
+        let mut end: NUInt = bytes->Length;
+        while (end > 0 && Path.IsSeparator(bytes[end - 1]))
+            end = end - 1;
+        let mut start: NUInt = end;
+        while (start > 0 && !Path.IsSeparator(bytes[start - 1]))
+            start = start - 1;
+        let mut out: String = new String();
+        let mut i: NUInt = start;
+        while (i < end)
+        {
+            out.PushByte(bytes[i]);
+            i = i + 1;
+        }
+        return out;
+    }
+
+    public func Extension(path: Str&) -> String
+    {
+        let name: String = Path.FileName(path);
+        let bytes: UInt8[]& = name as UInt8[]&;
+        let len: NUInt = bytes->Length;
+        if (len <= 1)
+            return new String();
+        let mut i: NUInt = len;
+        let mut dotPos: NUInt = len;
+        while (i > 0)
+        {
+            i = i - 1;
+            if (bytes[i] == 46)
+            {
+                dotPos = i;
+                i = 0;
+            }
+            else
+                i = i;
+        }
+        if (dotPos == len || dotPos == 0)
+            return new String();
+        let mut out: String = new String();
+        let mut j: NUInt = dotPos + 1;
+        while (j < len)
+        {
+            out.PushByte(bytes[j]);
+            j = j + 1;
+        }
+        return out;
+    }
+
+    public func Stem(path: Str&) -> String
+    {
+        let name: String = Path.FileName(path);
+        let bytes: UInt8[]& = name as UInt8[]&;
+        let len: NUInt = bytes->Length;
+        let mut i: NUInt = len;
+        let mut dotPos: NUInt = len;
+        while (i > 0)
+        {
+            i = i - 1;
+            if (bytes[i] == 46)
+            {
+                dotPos = i;
+                i = 0;
+            }
+            else
+                i = i;
+        }
+        let end: NUInt = if (dotPos == len || dotPos == 0) { len } else { dotPos };
+        let mut out: String = new String();
+        let mut j: NUInt = 0;
+        while (j < end)
+        {
+            out.PushByte(bytes[j]);
+            j = j + 1;
+        }
+        return out;
+    }
+}
+

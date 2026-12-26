@@ -1,0 +1,29 @@
+namespace Std;
+
+public intrinsic attribute IntrinsicType(name: Str&);
+
+public intrinsic attribute IntrinsicFunction(name: Str&);
+
+public intrinsic attribute IntrinsicProperty(name: Str&);
+
+public intrinsic attribute OperatorFunction(name: Str&);
+
+
+public intrinsic attribute IntrinsicMacro(name: Str&);
+
+
+public enum CallingAbi with UInt32 {
+    Maho = 0,
+    C = 1,
+    StdCall = 2,
+    FastCall = 3,
+    SysV64 = 4,
+    Win64 = 5,
+    VectorCall = 6
+}
+
+public intrinsic attribute Import(library: Str&, symbol: Str&);
+
+public intrinsic attribute Export(symbol: Str&);
+
+public intrinsic attribute CallingConvention(abi: CallingAbi);

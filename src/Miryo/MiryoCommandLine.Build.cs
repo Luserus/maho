@@ -46,6 +46,7 @@ public static partial class MiryoCommandLine
         bool emitLl = false;
         bool showTimings = false;
         bool? explicitRelease = null;
+        string? explicitOptimize = null;
         MiryoVerbosity? explicitVerbosity = invocation?.Verbosity;
         string? outputDir = null;
         string? colorMode = null;
@@ -61,9 +62,17 @@ public static partial class MiryoCommandLine
 
             switch (arg)
             {
-                case "--config" or "--profile" or "--verbosity" or "--project" or "--workspace" or "--exclude" or "--output":
+                case "--config" or "--profile" or "--verbosity" or "--project" or "--workspace" or "--exclude" or "--output" or "--optimize":
                     stderr.WriteLine($"{FormatError("error", useColors)}: option '{arg}' requires '=' syntax (use {arg}=<value>).");
                     return 1;
+                case string opt when opt.StartsWith("--optimize=", StringComparison.OrdinalIgnoreCase):
+                    explicitOptimize = opt[(opt.IndexOf('=') + 1)..];
+                    if (!MiryoOptimization.TryResolveFlag(explicitOptimize, isRelease: true, out _, out string? optErr))
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: {optErr}");
+                        return 1;
+                    }
+                    break;
                 case string cfg when cfg.StartsWith("--config=", StringComparison.OrdinalIgnoreCase):
                     configPath = cfg[(cfg.IndexOf('=') + 1)..];
                     break;
@@ -275,6 +284,7 @@ public static partial class MiryoCommandLine
                         emitLlOnly: emitLl,
                         runNativeLink: wantsNativeBuild && !emitLl,
                         isRelease: isRelease,
+                        explicitOptimize: explicitOptimize,
                         progress: progress);
                 }
             }
@@ -285,7 +295,7 @@ public static partial class MiryoCommandLine
                 emitMetaPath, emitIlPath, keepLlDir,
                 showTimings, outputDir, colorMode, targetProjects, targetWorkspaces, excludedProjects, buildAll,
                 useColors, invocation?.RelativePaths ?? true, effectiveToolchain, config, invocation, buildOut, stderr,
-                buildTimer, miryoConfigLoadTicks, isRelease, progress);
+                buildTimer, miryoConfigLoadTicks, isRelease, explicitOptimize, progress);
         }
         finally
         {
@@ -344,6 +354,7 @@ public static partial class MiryoCommandLine
         Stopwatch buildTimer,
         long miryoConfigLoadTicks,
         bool isRelease = false,
+        string? explicitOptimize = null,
         MiryoBuildProgress? progress = null)
     {
         if (!noProject)
@@ -400,13 +411,17 @@ public static partial class MiryoCommandLine
             mahocArgs.Add(effectiveMahocOutDir);
         }
 
+        bool isStageTty = progress is { IsVerbose: true, IsInteractive: true };
+
         stdout.WriteLine($"Building '{displayProjectName}'");
         stdout.WriteLine($"From: {FormatDisplayPath(fullTargetPath, useRelativePaths)}");
         stdout.WriteLine();
-        StartPipelineStage(stdout, "Analyzing project configuration...");
+        using var configStage = BeginPipelineStage(stdout, "Loading project...", "Loaded project", useColors, isStageTty);
         var configurationTimer = Stopwatch.StartNew();
 
         string effectiveVersion = baseVersion;
+        List<MahoProject>? depProjectsToBuild = null;
+        MahoProject? rootProjectForDeps = null;
 
         if (noProject)
         {
@@ -415,7 +430,7 @@ public static partial class MiryoCommandLine
             else
             {
                 configurationTimer.Stop();
-                CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                configStage.Complete(success: false, configurationTimer.Elapsed);
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
@@ -442,7 +457,7 @@ public static partial class MiryoCommandLine
                 if (found is null)
                 {
                     configurationTimer.Stop();
-                    CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                    configStage.Complete(success: false, configurationTimer.Elapsed);
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
@@ -461,7 +476,7 @@ public static partial class MiryoCommandLine
             else
             {
                 configurationTimer.Stop();
-                CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                configStage.Complete(success: false, configurationTimer.Elapsed);
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
@@ -481,11 +496,12 @@ public static partial class MiryoCommandLine
             {
                 project = MiryoBuildSystem.LoadProject(projectFilePath);
                 loadedSingleProject = project;
+                rootProjectForDeps = project;
             }
             catch (Exception ex)
             {
                 configurationTimer.Stop();
-                CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                configStage.Complete(success: false, configurationTimer.Elapsed);
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("project:");
@@ -503,12 +519,7 @@ public static partial class MiryoCommandLine
             if (!hasExplicitCliVersion && !string.IsNullOrWhiteSpace(project.ToolchainVersion))
                 effectiveVersion = MahoPaths.NormalizeVersion(project.ToolchainVersion);
 
-            var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.Ordinal);
-            var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.Ordinal);
-            if (!string.IsNullOrWhiteSpace(project.ProjectFilePath))
-                knownProjectsByFile[Path.GetFullPath(project.ProjectFilePath)] = project;
-
-            // Build upstream dependencies in topological order and collect maho-server CompilationKeys
+            // Collect upstream dependencies during configuration, but compile them in their own timed stage.
             if (project.References.Count > 0 || project.ProjectsReferenced.Count > 0)
             {
                 ProjectDependencyGraph graph;
@@ -519,7 +530,7 @@ public static partial class MiryoCommandLine
                 catch (Exception ex)
                 {
                     configurationTimer.Stop();
-                    CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                    configStage.Complete(success: false, configurationTimer.Elapsed);
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
@@ -534,13 +545,65 @@ public static partial class MiryoCommandLine
                 }
 
                 string canonicalRootPath = Path.GetFullPath(project.ProjectFilePath);
+                depProjectsToBuild = [];
                 foreach (var tier in graph.Tiers)
                 {
                     foreach (var depProj in tier)
                     {
                         string canonicalDepPath = Path.GetFullPath(depProj.ProjectFilePath);
-                        if (string.Equals(canonicalDepPath, canonicalRootPath, StringComparison.Ordinal))
-                            continue;
+                        if (!string.Equals(canonicalDepPath, canonicalRootPath, StringComparison.Ordinal))
+                            depProjectsToBuild.Add(depProj);
+                    }
+                }
+            }
+        }
+
+        var (mahocPath, serverPath, compilerPackagePath) = ResolveCompilerToolchain(effectiveVersion, config, effectiveToolchain);
+
+        if (mahocPath is null)
+        {
+            configurationTimer.Stop();
+            configStage.Complete(success: false, configurationTimer.Elapsed);
+            stderr.WriteLine($"{FormatError("error", useColors)}: Could not locate 'mahoc' compiler executable for toolchain v{effectiveVersion}.");
+            stderr.WriteLine($"searched candidates: {string.Join(", ", config.GetToolCandidates("mahoc"))}");
+            stderr.WriteLine("configure its path in miryo.config or install it with 'miryo sdk install'.");
+            return 1;
+        }
+
+        if (serverPath is not null)
+            mahocArgs.Add($"--server-path={serverPath}");
+
+        if (compilerPackagePath is not null)
+            mahocArgs.Add($"--compiler-package={compilerPackagePath}");
+
+        configurationTimer.Stop();
+        configStage.Complete(success: true, configurationTimer.Elapsed);
+
+        if (rootProjectForDeps is not null)
+        {
+            var compiledKeysByProjectFile = new Dictionary<string, string>(StringComparer.Ordinal);
+            var knownProjectsByFile = new Dictionary<string, MahoProject>(StringComparer.Ordinal);
+            if (!string.IsNullOrWhiteSpace(rootProjectForDeps.ProjectFilePath))
+                knownProjectsByFile[Path.GetFullPath(rootProjectForDeps.ProjectFilePath)] = rootProjectForDeps;
+
+            if (depProjectsToBuild is { Count: > 0 })
+            {
+                string depsActive = $"Resolving dependencies ({depProjectsToBuild.Count})...";
+                string depsCompleted = $"Resolved dependencies ({depProjectsToBuild.Count})";
+                PipelineStageScope? depsStage = null;
+                if (showTimings)
+                    stdout.WriteLine(depsActive);
+                else
+                    depsStage = BeginPipelineStage(stdout, depsActive, depsCompleted, useColors, isStageTty);
+
+                try
+                {
+                    foreach (var depProj in depProjectsToBuild)
+                    {
+                        string canonicalDepPath = Path.GetFullPath(depProj.ProjectFilePath);
+                        using var perDepStage = showTimings
+                            ? BeginPipelineStage(stdout, $"  {depProj.ProjectName}...", $"  {depProj.ProjectName}", useColors, isStageTty)
+                            : null;
 
                         string depVersion = hasExplicitCliVersion
                             ? invocation!.TargetVersion
@@ -548,8 +611,8 @@ public static partial class MiryoCommandLine
                         var (depMahoc, depServer, depPackage) = ResolveCompilerToolchain(depVersion, config, effectiveToolchain);
                         if (depMahoc is null)
                         {
-                            configurationTimer.Stop();
-                            CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                            perDepStage?.Complete(success: false);
+                            depsStage?.Complete(success: false);
                             stdout.Flush();
                             stderr.WriteLine($"{FormatError("error", useColors)}: could not locate 'mahoc' compiler executable for dependency '{depProj.ProjectName}' (toolchain v{depVersion}).");
                             stderr.Flush();
@@ -578,8 +641,8 @@ public static partial class MiryoCommandLine
 
                         if (!depResult.Success)
                         {
-                            configurationTimer.Stop();
-                            CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
+                            perDepStage?.Complete(success: false);
+                            depsStage?.Complete(success: false);
                             stdout.Flush();
                             if (!string.IsNullOrWhiteSpace(depResult.Diagnostics))
                             {
@@ -596,40 +659,26 @@ public static partial class MiryoCommandLine
                             return 1;
                         }
 
+                        perDepStage?.Complete(success: true);
                         compiledKeysByProjectFile[canonicalDepPath] = depResult.CompilationKey ?? canonicalDepPath;
                         knownProjectsByFile[canonicalDepPath] = depProj;
                     }
+
+                    depsStage?.Complete(success: true);
+                }
+                finally
+                {
+                    depsStage?.Dispose();
                 }
             }
 
-            AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile, knownProjectsByFile);
+            AppendProjectCompilerArgs(mahocArgs, rootProjectForDeps, compiledKeysByProjectFile, knownProjectsByFile);
 
             mahocArgs.Add("--source-paths-stdin");
-            explicitSourcePaths = [.. project.SourceFiles];
+            explicitSourcePaths = [.. rootProjectForDeps.SourceFiles];
         }
 
-        var (mahocPath, serverPath, compilerPackagePath) = ResolveCompilerToolchain(effectiveVersion, config, effectiveToolchain);
-
-        if (mahocPath is null)
-        {
-            configurationTimer.Stop();
-            CompletePipelineStage(stdout, success: false, configurationTimer.Elapsed, useColors);
-            stderr.WriteLine($"{FormatError("error", useColors)}: Could not locate 'mahoc' compiler executable for toolchain v{effectiveVersion}.");
-            stderr.WriteLine($"searched candidates: {string.Join(", ", config.GetToolCandidates("mahoc"))}");
-            stderr.WriteLine("configure its path in miryo.config or install it with 'miryo sdk install'.");
-            return 1;
-        }
-
-        if (serverPath is not null)
-            mahocArgs.Add($"--server-path={serverPath}");
-
-        if (compilerPackagePath is not null)
-            mahocArgs.Add($"--compiler-package={compilerPackagePath}");
-
-        configurationTimer.Stop();
-        CompletePipelineStage(stdout, success: true, configurationTimer.Elapsed, useColors);
-
-        StartPipelineStage(stdout, "Compiling project...");
+        using var compileStage = BeginPipelineStage(stdout, "Compiling project...", "Compiled project", useColors, isStageTty);
         var compileTimer = Stopwatch.StartNew();
 
         try
@@ -651,7 +700,7 @@ public static partial class MiryoCommandLine
             if (process is null)
             {
                 compileTimer.Stop();
-                CompletePipelineStage(stdout, success: false, compileTimer.Elapsed, useColors);
+                compileStage.Complete(success: false, compileTimer.Elapsed);
                 stdout.Flush();
                 stderr.WriteLine();
                 stderr.WriteLine("compiler:");
@@ -747,7 +796,7 @@ public static partial class MiryoCommandLine
             compileTimer.Stop();
 
             TimeSpan compileElapsed = TimeSpan.FromTicks(elapsedTicks);
-            CompletePipelineStage(stdout, success: !hasErrors, compileElapsed, useColors);
+            compileStage.Complete(success: !hasErrors, compileElapsed);
 
             if (showTimings && (depProfiles is { Count: > 0 } || profileReport is not null))
             {
@@ -814,9 +863,20 @@ public static partial class MiryoCommandLine
                     string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
                     string workDir = keepLlDir is not null ? Path.GetFullPath(keepLlDir) : Path.GetFullPath(emitMetaPath);
                     bool keepLl = keepLlDir is not null;
+                    string? rawOpt = explicitOptimize ?? loadedSingleProject?.Configuration.Optimization;
+                    if (!MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out string? optErr))
+                    {
+                        progress?.Clear();
+                        stdout.Flush();
+                        stderr.WriteLine($"{FormatError("error", useColors)}: {optErr}");
+                        stderr.Flush();
+                        buildSuccessful = false;
+                        errorCount++;
+                        optFlag = isRelease ? "-O2" : "-O0";
+                    }
                     bool linkCacheHit = !emitLl && !keepLl && MiryoNativeLinker.IsLinkCacheValid(
                         rootModule, emitMetaPath, finalOutDir, projName, loadedSingleProject?.Configuration.ArtifactName,
-                        projDir, loadedSingleProject?.Configuration.Link, config, cacheDir, configSubdir);
+                        projDir, loadedSingleProject?.Configuration.Link, config, cacheDir, configSubdir, optFlag, loadedSingleProject?.Defines);
 
                     var depModulePaths = new List<string>();
                     if (Directory.Exists(emitMetaPath))
@@ -828,7 +888,12 @@ public static partial class MiryoCommandLine
                         }
                     }
 
-                    StartPipelineStage(stdout, emitLl ? "Emitting LLVM IR..." : "Lowering...");
+                    using var lowerStage = BeginPipelineStage(
+                        stdout,
+                        emitLl ? "Emitting LLVM IR..." : "Lowering...",
+                        emitLl ? "Emitted LLVM IR" : "Lowered",
+                        useColors,
+                        isStageTty);
                     var lowerTimer = Stopwatch.StartNew();
                     var lowerResult = MiryoNativeLinker.LowerBundle(
                         rootModule,
@@ -842,9 +907,10 @@ public static partial class MiryoCommandLine
                         keepLlFiles: keepLl,
                         cacheDir: cacheDir,
                         cacheConfigTag: configSubdir,
-                        forceRun: !emitLl && !linkCacheHit);
+                        forceRun: !emitLl && !linkCacheHit,
+                        defines: loadedSingleProject?.Defines);
                     lowerTimer.Stop();
-                    CompletePipelineStage(stdout, lowerResult.Success, lowerTimer.Elapsed, useColors, lowerResult.WasCached);
+                    lowerStage.Complete(lowerResult.Success, lowerTimer.Elapsed);
 
                     if (!string.IsNullOrWhiteSpace(lowerResult.Diagnostics))
                     {
@@ -861,7 +927,7 @@ public static partial class MiryoCommandLine
                     }
                     else if (!emitLl)
                     {
-                        StartPipelineStage(stdout, "Linking modules...");
+                        using var linkStage = BeginPipelineStage(stdout, "Linking modules...", "Linked modules", useColors, isStageTty);
                         var linkResult = MiryoNativeLinker.LinkExecutable(
                             lowerResult.ModuleLlPath,
                             lowerResult.RtLlPath,
@@ -876,7 +942,9 @@ public static partial class MiryoCommandLine
                             keepLl,
                             cacheDir: cacheDir,
                             cacheConfigTag: configSubdir,
-                            onComplete: (ok, elapsed, cached) => CompletePipelineStage(stdout, ok, elapsed, useColors, cached));
+                            onComplete: (ok, elapsed, _) => linkStage.Complete(ok, elapsed),
+                            optimizationFlag: optFlag,
+                            defines: loadedSingleProject?.Defines);
                         if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
                         {
                             progress?.Clear();
@@ -904,7 +972,7 @@ public static partial class MiryoCommandLine
         catch (Exception ex)
         {
             compileTimer.Stop();
-            CompletePipelineStage(stdout, success: false, compileTimer.Elapsed, useColors);
+            compileStage.Complete(success: false, compileTimer.Elapsed);
             stdout.Flush();
             stderr.WriteLine();
             stderr.WriteLine("compiler:");
@@ -1027,6 +1095,7 @@ public static partial class MiryoCommandLine
         bool emitLlOnly = false,
         bool runNativeLink = false,
         bool isRelease = false,
+        string? explicitOptimize = null,
         MiryoBuildProgress? progress = null)
     {
         bool useColors = ShouldUseColors(colorMode);
@@ -1218,8 +1287,9 @@ public static partial class MiryoCommandLine
                 continue;
             }
 
+            bool isStageTty = progress is { IsVerbose: true, IsInteractive: true };
             stdout.WriteLine($"[{step}/{totalPlanCount}] {wsPrefix}Building '{project.ProjectName}' (Tier {tierIdx})...");
-            StartPipelineStage(stdout, "Analyzing project configuration...");
+            using var configStage = BeginPipelineStage(stdout, "Loading project...", "Loaded project", useColors, isStageTty);
             var configTimer = Stopwatch.StartNew();
             bool configValid = true;
             string? configError = null;
@@ -1243,7 +1313,7 @@ public static partial class MiryoCommandLine
             }
 
             configTimer.Stop();
-            CompletePipelineStage(stdout, success: configValid, configTimer.Elapsed, useColors);
+            configStage.Complete(success: configValid, configTimer.Elapsed);
 
             if (!configValid)
             {
@@ -1276,7 +1346,7 @@ public static partial class MiryoCommandLine
                 continue;
             }
 
-            StartPipelineStage(stdout, "Compiling project...");
+            using var compileStage = BeginPipelineStage(stdout, "Compiling project...", "Compiled project", useColors, isStageTty);
             var compileResult = CompileProject(
                 projMahoc,
                 project,
@@ -1293,7 +1363,7 @@ public static partial class MiryoCommandLine
                 emitMetaPath,
                 emitIlPath);
 
-            CompletePipelineStage(stdout, success: compileResult.Success, compileResult.CompileElapsed, useColors);
+            compileStage.Complete(success: compileResult.Success, compileResult.CompileElapsed);
 
             bool lowerFailed = false;
             int lowerErrorCount = 0;
@@ -1324,15 +1394,28 @@ public static partial class MiryoCommandLine
                     string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
                     string workDir = keepLl ? Path.GetFullPath(keepLlDir!) : Path.GetFullPath(emitMetaPath);
 
+                    string? rawOpt = explicitOptimize ?? project.Configuration.Optimization;
+                    if (!MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out string? optErr))
+                    {
+                        lowerFailed = true;
+                        lowerErrorCount = 1;
+                        lowerDiag = $"{FormatError("error", useColors)}: {optErr}";
+                        optFlag = isRelease ? "-O2" : "-O0";
+                    }
                     bool forceRun = false;
                     if (isBin && !emitLlOnly && !keepLl)
                     {
                         forceRun = !MiryoNativeLinker.IsLinkCacheValid(
                             rootModule, emitMetaPath, finalOutDir, project.ProjectName, project.Configuration.ArtifactName,
-                            project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir);
+                            project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir, optFlag, project.Defines);
                     }
 
-                    StartPipelineStage(stdout, emitLlOnly ? "Emitting LLVM IR..." : "Lowering...");
+                    using var lowerStage = BeginPipelineStage(
+                        stdout,
+                        emitLlOnly ? "Emitting LLVM IR..." : "Lowering...",
+                        emitLlOnly ? "Emitted LLVM IR" : "Lowered",
+                        useColors,
+                        isStageTty);
                     var lowerTimer = Stopwatch.StartNew();
                     var lowerResult = MiryoNativeLinker.LowerBundle(
                         rootModule,
@@ -1346,9 +1429,10 @@ public static partial class MiryoCommandLine
                         keepLlFiles: keepLl,
                         cacheDir: cacheDir,
                         cacheConfigTag: configSubdir,
-                        forceRun: forceRun);
+                        forceRun: forceRun,
+                        defines: project.Defines);
                     lowerTimer.Stop();
-                    CompletePipelineStage(stdout, lowerResult.Success, lowerTimer.Elapsed, useColors, lowerResult.WasCached);
+                    lowerStage.Complete(lowerResult.Success, lowerTimer.Elapsed);
 
                     if (!lowerResult.Success)
                     {
@@ -1455,14 +1539,18 @@ public static partial class MiryoCommandLine
 
         if (allSuccess && runNativeLink && emitMetaPath is not null)
         {
+            bool isLinkStageTty = progress is { IsVerbose: true, IsInteractive: true };
             int binCount = loweredBins.Count;
             foreach (var (project, _) in plan)
             {
                 if (!loweredBins.TryGetValue(project, out var entry))
                     continue;
 
-                string linkLabel = binCount > 1 ? $"Linking modules ({project.ProjectName})..." : "Linking modules...";
-                StartPipelineStage(stdout, linkLabel);
+                string? rawOpt = explicitOptimize ?? project.Configuration.Optimization;
+                MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out _);
+                string linkActive = binCount > 1 ? $"Linking modules ({project.ProjectName})..." : "Linking modules...";
+                string linkCompleted = binCount > 1 ? $"Linked modules ({project.ProjectName})" : "Linked modules";
+                using var linkStage = BeginPipelineStage(stdout, linkActive, linkCompleted, useColors, isLinkStageTty);
                 var linkResult = MiryoNativeLinker.LinkExecutable(
                     entry.ModuleLlPath,
                     entry.RtLlPath,
@@ -1477,7 +1565,9 @@ public static partial class MiryoCommandLine
                     keepLlFiles: keepLlDir is not null,
                     cacheDir: entry.CacheDir,
                     cacheConfigTag: entry.ConfigSubdir,
-                    onComplete: (ok, elapsed, cached) => CompletePipelineStage(stdout, ok, elapsed, useColors, cached));
+                    onComplete: (ok, elapsed, _) => linkStage.Complete(ok, elapsed),
+                    optimizationFlag: optFlag,
+                    defines: project.Defines);
                 if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
                 {
                     progress?.Clear();

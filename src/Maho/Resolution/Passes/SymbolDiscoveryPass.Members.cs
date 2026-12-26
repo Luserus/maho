@@ -438,6 +438,15 @@ internal sealed partial class SymbolDiscoveryPass
             case LocalExpressionStatement exprStmt:
                 DiscoverBlockExpressions(exprStmt.Expression, scope, containingSymbol, containingMethod);
                 break;
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                {
+                    Scope branchScope = context.CreateScope(scope);
+                    context.RegisterSyntaxScope(br, branchScope);
+                    foreach (var inner in br.Statements)
+                        ResolveLocal(inner, branchScope, containingSymbol, containingMethod);
+                }
+                break;
         }
     }
 

@@ -1,0 +1,44 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Lock-free atomic boolean backed by Std.Runtime atomic intrinsics.
+public struct AtomicBool
+{
+    internal value: UInt8;
+
+    public func New(initial: Bool) -> AtomicBool
+    {
+        return new AtomicBool { value = if (initial) { 1 } else { 0 } };
+    }
+
+    public func Load(this&, order: MemoryOrder) -> Bool
+    {
+        unsafe { return AtomicLoad::<UInt8>((&this->value) as UInt8*, order) != 0; }
+    }
+
+    public func Store(this mut&, value: Bool, order: MemoryOrder) -> ()
+    {
+        unsafe { AtomicStore::<UInt8>(PtrFromAddressMut::<UInt8>(((&this->value) as Struct*).address), if (value) { 1 } else { 0 }, order); }
+    }
+
+    public func Swap(this mut&, value: Bool, order: MemoryOrder) -> Bool
+    {
+        unsafe { return AtomicExchange::<UInt8>(PtrFromAddressMut::<UInt8>(((&this->value) as Struct*).address), if (value) { 1 } else { 0 }, order) != 0; }
+    }
+
+    public func CompareExchange(this mut&, expected: Bool, desired: Bool, successOrder: MemoryOrder, failureOrder: MemoryOrder) -> Bool
+    {
+        let mut expByte: UInt8 = if (expected) { 1 } else { 0 };
+        let desByte: UInt8 = if (desired) { 1 } else { 0 };
+        unsafe
+        {
+            return AtomicCompareExchange::<UInt8>(
+                PtrFromAddressMut::<UInt8>(((&this->value) as Struct*).address),
+                PtrFromAddressMut::<UInt8>(((&expByte) as Struct*).address),
+                desByte,
+                successOrder,
+                failureOrder);
+        }
+    }
+}

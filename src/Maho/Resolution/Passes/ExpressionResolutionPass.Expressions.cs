@@ -172,7 +172,7 @@ internal sealed partial class ExpressionResolutionPass
                 break;
 
             case VariantCreationExpression variantCreation:
-                result = ResolveExpression(variantCreation.Target, scope, containingFunction);
+                result = ResolveVariantCreation(variantCreation, scope, containingFunction);
                 break;
 
             case NameofExpression nameofExpr:
@@ -194,6 +194,159 @@ internal sealed partial class ExpressionResolutionPass
 
         context.SetExpressionType(expr, result);
         return result;
+    }
+
+    /// <summary>
+    /// Validates a variant-creation expression (<c>Enum.Variant { field = value }</c>), rejecting non-variant
+    /// and non-struct-variant targets (<c>MH0630</c>) while type-checking initializer fields.
+    /// </summary>
+    private TypeRef ResolveVariantCreation(VariantCreationExpression variantCreation, Scope scope, SymbolHandle containingFunction)
+    {
+        var targetType = ResolveExpression(variantCreation.Target, scope, containingFunction);
+        bool hasRef = context.ResolvedTree.TryGetReference(variantCreation.Target, out var targetHandle);
+        Symbol? targetSym = hasRef ? context.GetSymbol(targetHandle) : null;
+
+        if (targetSym is not EnumVariantSymbol ev || ev.VariantKind != EnumVariantKind.Struct)
+        {
+            if (targetSym is EnumVariantSymbol nonStructEv && (targetType.IsError || targetType.IsUnresolved))
+                targetType = TypeRef.Resolved(nonStructEv.ContainingType);
+
+            if (!targetType.IsError && !targetType.IsUnresolved)
+            {
+                bool isTypeTarget = targetSym is TypeSymbol or NestedTypeSymbol;
+                bool isNonStructVariant = targetSym is EnumVariantSymbol;
+                string display = isNonStructVariant
+                    ? targetSym!.Name.Text
+                    : targetType.ToDisplayString(context);
+                var span = variantCreation.Target.GetSpan() ?? variantCreation.GetSpan() ?? default;
+                context.Diagnostics.ReportInvalidVariantCreationTarget(
+                    span,
+                    display,
+                    isTypeTarget,
+                    isNonStructVariant,
+                    variantCreation.GetSource());
+            }
+
+            foreach (var entry in variantCreation.Initializer.Expressions)
+            {
+                var exprToResolve = entry is AssignmentExpression assign && assign.EqualsOperator.Kind == TokenKind.Equals
+                    ? assign.RhsExpression
+                    : entry;
+                ResolveExpression(exprToResolve, scope, containingFunction);
+            }
+
+            return TypeRef.Error;
+        }
+
+        if (targetType.IsError || targetType.IsUnresolved)
+            targetType = TypeRef.Resolved(ev.ContainingType);
+
+        var variantFields = new List<FieldSymbol>(ev.Fields.Count);
+        foreach (var fh in ev.Fields)
+        {
+            if (context.GetFieldSymbol(fh) is { } fs)
+                variantFields.Add(fs);
+        }
+
+        Dictionary<SymbolHandle, TypeRef> genericSubs = BuildGenericSubstitutionMap(targetType);
+        var initializedFields = new HashSet<SymbolHandle>();
+        string variantDisplay = $"{targetType.ToDisplayString(context)}.{ev.Name.Text}";
+
+        foreach (var entry in variantCreation.Initializer.Expressions)
+        {
+            if (entry is not AssignmentExpression assign || assign.EqualsOperator.Kind != TokenKind.Equals)
+            {
+                ResolveExpression(entry, scope, containingFunction);
+                continue;
+            }
+
+            if (assign.LhsExpression is not IdentifierNameExpression fieldIdent)
+            {
+                ResolveExpression(assign.RhsExpression, scope, containingFunction);
+                continue;
+            }
+
+            string fieldName = fieldIdent.Identifier.Value;
+            FieldSymbol? matchedField = variantFields.FirstOrDefault(f => f.Name.Text == fieldName);
+            if (matchedField is null)
+            {
+                context.Diagnostics.ReportMemberNotFound(
+                    fieldIdent.Identifier.Span,
+                    fieldName,
+                    variantDisplay,
+                    labelTypeName: variantDisplay,
+                    source: variantCreation.GetSource());
+                ResolveExpression(assign.RhsExpression, scope, containingFunction);
+                continue;
+            }
+
+            var fieldHandle = ResolutionContext.GetHandle(matchedField);
+            context.ResolvedTree.AddReference(fieldIdent, fieldHandle);
+
+            if (!initializedFields.Add(fieldHandle))
+            {
+                context.Diagnostics.ReportDuplicateInitializerField(
+                    fieldIdent.Identifier.Span,
+                    variantDisplay,
+                    fieldName,
+                    variantCreation.GetSource());
+            }
+
+            var fieldType = genericSubs.Count > 0 ? matchedField.Type.Substitute(genericSubs) : matchedField.Type;
+            if (!fieldType.IsInferred && !fieldType.IsUnresolved && !fieldType.IsError && !fieldType.IsLiteral)
+                expectedExpressionTypes[assign.RhsExpression] = fieldType;
+
+            var rhsType = ResolveExpression(assign.RhsExpression, scope, containingFunction);
+            context.SetExpressionType(assign.LhsExpression, fieldType);
+            context.SetExpressionType(assign, fieldType);
+
+            if (rhsType.IsLiteral && !fieldType.IsError && !fieldType.IsUnresolved)
+            {
+                var collapsed = CollapseExpression(assign.RhsExpression, fieldType, scope, containingFunction);
+                if (collapsed.IsError)
+                {
+                    context.Diagnostics.ReportAssignmentTypeMismatch(
+                        assign.RhsExpression.GetSpan() ?? default,
+                        rhsType.ToQualifiedString(context),
+                        fieldType.ToQualifiedString(context),
+                        rhsLabel: rhsType.ToLabelString(context, scope),
+                        lhsLabel: fieldType.ToLabelString(context, scope),
+                        source: variantCreation.GetSource());
+                }
+            }
+            else if (!rhsType.IsError && !rhsType.IsUnresolved && !rhsType.IsInferred &&
+                     !fieldType.IsError && !fieldType.IsUnresolved && !fieldType.IsInferred &&
+                     !IsAssignableOrImplicitCast(fieldType, rhsType, assign.RhsExpression))
+            {
+                context.Diagnostics.ReportAssignmentTypeMismatch(
+                    assign.RhsExpression.GetSpan() ?? default,
+                    rhsType.ToQualifiedString(context),
+                    fieldType.ToQualifiedString(context),
+                    rhsLabel: rhsType.ToLabelString(context, scope),
+                    lhsLabel: fieldType.ToLabelString(context, scope),
+                    source: variantCreation.GetSource());
+            }
+            else if (!rhsType.IsError && !rhsType.IsUnresolved && !rhsType.IsInferred &&
+                     !fieldType.IsError && !fieldType.IsUnresolved && !fieldType.IsInferred)
+            {
+                ValidateConformanceConversion(rhsType, fieldType, assign.RhsExpression, scope, containingFunction);
+            }
+        }
+
+        foreach (var field in variantFields)
+        {
+            var fh = ResolutionContext.GetHandle(field);
+            if (!initializedFields.Contains(fh))
+            {
+                context.Diagnostics.ReportDirectInitializerMissingField(
+                    variantCreation.Initializer.RightBrace.Span,
+                    variantDisplay,
+                    field.Name.Text,
+                    variantCreation.GetSource());
+            }
+        }
+
+        return targetType;
     }
 
     /// <summary>
@@ -649,8 +802,32 @@ internal sealed partial class ExpressionResolutionPass
             : new SymbolPart(named.Identifier, 0, syntaxContext);
 
         var syms = scope[new SymbolName(part)];
-        if (syms.Count == 0 && named is not GenericNameExpression)
-            syms = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, syntaxContext);
+        if (named is not GenericNameExpression)
+        {
+            if (syms.Count == 0)
+            {
+                syms = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, syntaxContext);
+            }
+            else if (syms.Any(static s => s is FunctionSymbol or MethodSymbol))
+            {
+                var anyArityCallables = scope.GetCallableSymbolsAnyArity(named.Identifier.Value, syntaxContext);
+                if (anyArityCallables.Count > 0)
+                {
+                    List<Symbol>? merged = null;
+                    for (int i = 0; i < anyArityCallables.Count; i++)
+                    {
+                        var cand = anyArityCallables[i];
+                        if (!syms.Contains(cand))
+                        {
+                            merged ??= [.. syms];
+                            merged.Add(cand);
+                        }
+                    }
+                    if (merged is not null)
+                        syms = merged;
+                }
+            }
+        }
 
         // Generic indexer fallback on values (e.g. `tup<0>`, `ob<10, "hello">`):
         // if `name<args>` did not resolve as a generic symbol of matching arity, look up a 0-arity value symbol

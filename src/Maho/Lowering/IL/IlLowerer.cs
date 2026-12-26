@@ -170,6 +170,7 @@ internal sealed partial class IlLowerer
         var body = new EilBodyBuilder((ushort)parameters.Count, (ushort)(parameters.Count + locals.Count), bodyFlags);
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
         var varTypes = new Dictionary<uint, TypeRef>();
         var constGenericIndices = new Dictionary<string, (uint Index, MetaToken TypeTok)>(StringComparer.Ordinal);
 
@@ -203,6 +204,8 @@ internal sealed partial class IlLowerer
             var localSym = locals[i];
             varSlots[localSym.Name.Text] = slot;
             varByHandle[ResolutionContext.GetHandle(localSym)] = slot;
+            if (localSym.Syntax is { } lDecl)
+                varSlotsBySyntax[lDecl] = slot;
             varTypes[slot] = localSym.Type;
 
             uint typeBlob = localSym.Type.IsResolved
@@ -216,7 +219,11 @@ internal sealed partial class IlLowerer
 
         uint entryBb = body.DefineBlock();
         uint curBb = entryBb;
-        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric);
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric)
+        {
+            LocalDefines = BuildLocalDefines(ctx, fnBody),
+            LocalVarSlotsBySyntax = varSlotsBySyntax
+        };
 
         if (callModuleInitAtEntry)
         {
@@ -265,6 +272,7 @@ internal sealed partial class IlLowerer
         var body = new EilBodyBuilder(paramCount, (ushort)(paramCount + locals.Count), isOpenGeneric ? EilBodyFlags.IsOpenGeneric : EilBodyFlags.None);
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
         var varTypes = new Dictionary<uint, TypeRef>();
 
         uint pIdx = 0;
@@ -303,7 +311,10 @@ internal sealed partial class IlLowerer
         }
 
         uint curBb = body.DefineBlock();
-        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric);
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric)
+        {
+            LocalDefines = BuildLocalDefines(ctx, accessor.Body)
+        };
         for (int i = 0; i < locals.Count; i++)
             body.EmitVarLive(curBb, (uint)(paramCount + i));
 
@@ -340,6 +351,7 @@ internal sealed partial class IlLowerer
         var body = new EilBodyBuilder(0, (ushort)locals.Count, EilBodyFlags.None);
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
         var varTypes = new Dictionary<uint, TypeRef>();
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
@@ -545,6 +557,25 @@ internal sealed partial class IlLowerer
         uint HandlerEndBb,
         MetaToken CatchTypeToken);
 
+    private static Dictionary<string, bool>? BuildLocalDefines(LoweringContext ctx, SyntaxNode node)
+    {
+        var source = node.GetSource();
+        if (source is null)
+            return null;
+        foreach (var tree in ctx.Resolution.SyntaxTrees)
+        {
+            if (tree.Root is not CompilationUnit unit || unit.Defines.Count == 0)
+                continue;
+            if (!ReferenceEquals(tree.Root.GetSource(), source))
+                continue;
+            var map = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var def in unit.Defines)
+                map[def.Name.Value] = !def.IsUndef;
+            return map;
+        }
+        return null;
+    }
+
     /// <summary>Per-function mutable lowering state tracking variable slots, temps, scopes, labels, and unwind drops.</summary>
     internal sealed class LowerState(
         LoweringContext ctx,
@@ -572,6 +603,8 @@ internal sealed partial class IlLowerer
         public DropUnwindBuilder DropUnwind { get; } = new();
         public List<ScopeFrame> Scopes { get; } = [];
         public int LambdaCounter { get; set; }
+        public Dictionary<string, bool>? LocalDefines { get; init; }
+        public Dictionary<VariableDeclaration, uint>? LocalVarSlotsBySyntax { get; init; }
 
         /// <summary>Allocates a declared/persistent local variable slot (<c>$N</c>) and emits <c>var.live</c>.</summary>
         public uint AllocLocal(uint bb, TypeRef? type = null)

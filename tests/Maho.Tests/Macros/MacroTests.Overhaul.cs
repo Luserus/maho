@@ -125,7 +125,7 @@ public sealed partial class MacroTests
 
             public func Test() -> int32
             {
-                let g = GeneratedBox { Count = 5i32 };
+                let g = new GeneratedBox { Count = 5i32 };
                 return g.Count + $usePathAndMatch(Id, 7i32, { 7i32 });
             }
             """);

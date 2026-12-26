@@ -342,8 +342,8 @@ public sealed class WorkspaceBuildTests
             // Verify tier indexed building
             Assert.Contains("[1/2] Building 'Lib' (Tier 0)...", output);
             Assert.Contains("[2/2] Building 'App' (Tier 1)...", output);
-            Assert.Contains("Analyzing project configuration...", output);
-            Assert.Contains("Compiling project...", output);
+            Assert.Contains("Loaded project", output);
+            Assert.Contains("Compiled project", output);
             Assert.Contains("Errors: 0, Warnings: 0", output);
 
             // Verify final summary
@@ -870,5 +870,72 @@ public sealed class WorkspaceBuildTests
             Directory.SetCurrentDirectory(originalCwd);
             Directory.Delete(tempDir, true);
         }
+    }
+
+    [Theory]
+    [InlineData("Blended", true, "-O2")]
+    [InlineData("blended", false, "-O2")]
+    [InlineData("Size", true, "-Oz")]
+    [InlineData("size", false, "-Oz")]
+    [InlineData("Speed", true, "-O3")]
+    [InlineData("speed", false, "-O3")]
+    [InlineData("O0", true, "-O0")]
+    [InlineData("O1", true, "-O1")]
+    [InlineData("O2", true, "-O2")]
+    [InlineData("O3", true, "-O3")]
+    [InlineData("Os", true, "-Os")]
+    [InlineData("Oz", true, "-Oz")]
+    [InlineData("-O3", false, "-O3")]
+    [InlineData("debug", true, "-O0")]
+    [InlineData(null, true, "-O2")]
+    [InlineData(null, false, "-O0")]
+    public void MiryoOptimization_ResolvesPreferencesAndLegacyFlags(string? raw, bool isRelease, string expected)
+    {
+        Assert.True(MiryoOptimization.TryResolveFlag(raw, isRelease, out string actual, out string? error));
+        Assert.Null(error);
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void MiryoOptimization_ParserAndCliRejectInvalidValues()
+    {
+        var speedCfg = MahoProjectFileParser.Parse("""
+            Name: "FastApp"
+            OutputType: bin
+            Optimization: Speed
+            """);
+        Assert.Equal("Speed", speedCfg.Optimization);
+
+        var sizeCfg = MahoProjectFileParser.Parse("""
+            Name: "SmallApp"
+            OutputType: bin
+            Optimization: "Size"
+            """);
+        Assert.Equal("Size", sizeCfg.Optimization);
+
+        var blendedWs = MahoProjectFileParser.ParseWorkspace("""
+            Name: "Ws"
+            Root: true
+            Shared: {
+                Optimization: Blended
+            }
+            """);
+        Assert.Equal("Blended", blendedWs.Shared?.Optimization);
+
+        Assert.Throws<MahoProjectParseException>(() => MahoProjectFileParser.Parse("""
+            Name: "BadApp"
+            OutputType: bin
+            Optimization: Turbo
+            """));
+
+        using var out1 = new StringWriter();
+        using var err1 = new StringWriter();
+        Assert.Equal(1, MiryoCommandLine.Run(["build", "--optimize", "speed"], out1, err1));
+        Assert.Contains("requires '=' syntax", err1.ToString());
+
+        using var out2 = new StringWriter();
+        using var err2 = new StringWriter();
+        Assert.Equal(1, MiryoCommandLine.Run(["build", "--optimize=turbo"], out2, err2));
+        Assert.Contains("Invalid optimization value 'turbo'", err2.ToString());
     }
 }

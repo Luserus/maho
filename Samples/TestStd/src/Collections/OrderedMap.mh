@@ -1,0 +1,60 @@
+using Std.Memory;
+
+namespace Std.Collections;
+
+/// <summary>Insertion-order-preserving map backed by parallel key/value lists and a hash index.</summary>
+public struct OrderedMap<K, V, A = GlobalAllocator> where K : Hashable, Equatable<K>, Clone, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
+{
+    internal keys: List<K, A>;
+    internal values: List<V, A>;
+    internal index: Dict<K, NUInt, A>;
+
+    public Len: NUInt { get { return this->keys.Len; } }
+    public IsEmpty: Bool { get { return this->keys.IsEmpty; } }
+
+    public func Insert(this mut&, key: K, value: V) -> ()
+    {
+        let existing: Optional<NUInt&> = this->index.TryGet(&key);
+        match (existing)
+        {
+            Some(posRef) =>
+            {
+                let pos: NUInt = *posRef;
+                let valSlice: V[] mut& = this->values as V[] mut&;
+                SliceDropAt::<V>(valSlice, pos);
+                SliceWriteUninit::<V>(valSlice, pos, value);
+            },
+            None =>
+            {
+                let pos: NUInt = this->keys.Len;
+                let idxKey: K = key.Clone();
+                this->keys.Add(key);
+                this->values.Add(value);
+                this->index.Insert(idxKey, pos);
+            }
+        };
+    }
+
+    public func ContainsKey(this&, key: K&) -> Bool => this->index.ContainsKey(key);
+
+    public func GetAt(this&, idx: NUInt) -> V& => this->values[idx];
+
+    public func KeyAt(this&, idx: NUInt) -> K& => this->keys[idx];
+
+    public func Clear(this mut&) -> ()
+    {
+        this->keys.Clear();
+        this->values.Clear();
+        this->index.Clear();
+    }
+}
+
+public extension<K, V, A> OrderedMap<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, Clone, Struct, Sized where V : Struct, Sized where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->keys = new List<K, A>();
+        this->values = new List<V, A>();
+        this->index = new Dict<K, NUInt, A>();
+    }
+}

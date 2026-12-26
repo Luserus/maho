@@ -876,4 +876,1149 @@ public sealed class Eil2LlvmIrTests
         proc.WaitForExit();
         return (proc.ExitCode, stdout, stderr);
     }
+
+    [Fact]
+    public void TargetDefined_PrunesDeadBranch_AndStubsNonTargetPlatformStruct()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("PlatformCondTest");
+        uint nsStr = b.Strings.Add("Std.Runtime.Platform");
+        var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, OpOrSysId = EilIntrinsicOps.TypeI32 });
+        uint fnRetI32Sig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [], e => e.Nominal(i32Tok)).ToBytes());
+        var nsTok = MetaToken.Make(TableId.Namespace, 0);
+        b.Namespaces.Add(new NamespaceRow { NameStr = nsStr });
+        b.Namespaces.SetSentinel(default);
+
+        // TypeDef 1: Std.Runtime.Platform.Windows (non-target on Linux)
+        var winTypeTok = MetaToken.Make(TableId.TypeDef, 1);
+        b.TypeDefs.Add(new TypeDefRow
+        {
+            NameStr = b.Strings.Add("Windows"),
+            Owner = nsTok,
+            PackedFlags = TypeDefRow.Pack(TypeFlags.None, EishoCodec.TypeKind.Struct),
+            FirstMethod = 0
+        });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstMethod = 2 });
+
+        // FuncDef 0: Windows.CreateFileW (extern inside non-target OS struct)
+        var createFileTok = MetaToken.Make(TableId.FuncDef, 0);
+        b.FuncDefs.Add(new FuncDefRow
+        {
+            NameStr = b.Strings.Add("CreateFileW"),
+            Owner = winTypeTok,
+            PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.Extern),
+            SignatureBlob = fnRetI32Sig,
+            BodyRow = EishoFormat.NoneIndex
+        });
+
+        // FuncDef 1: Windows.Helper (body inside non-target OS struct -> must emit abort stub on Linux)
+        var winHelperBody = new EilBodyBuilder(0);
+        uint wbb = winHelperBody.DefineBlock();
+        winHelperBody.EmitRet(wbb, EilOperand.Constant(EilConst.Int(i32Tok, 7)));
+        var (wOff, wLen) = b.Il.AppendConcrete(winHelperBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = wOff, IlLength = wLen, MaxStackOrRegs = winHelperBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow
+        {
+            NameStr = b.Strings.Add("Helper"),
+            Owner = winTypeTok,
+            PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody),
+            SignatureBlob = fnRetI32Sig,
+            BodyRow = 0
+        });
+
+        // FuncDef 2: Main — branches on target.defined "WINDOWS" (dead on Linux)
+        var mainTok = MetaToken.Make(TableId.FuncDef, 2);
+        var mainBody = new EilBodyBuilder(0);
+        uint b0 = mainBody.DefineBlock();
+        uint b1 = mainBody.DefineBlock();
+        uint b2 = mainBody.DefineBlock();
+        uint cond = mainBody.AddTemp();
+        uint deadRet = mainBody.AddTemp();
+        uint winUs = b.UserStrings.Add("WINDOWS");
+        mainBody.EmitTargetDefined(b0, EilPlace.Var(cond), winUs);
+        mainBody.EmitBrIf(b0, EilOperand.CopyVar(cond), b1, b2);
+        mainBody.EmitCall(b1, EilPlace.Var(deadRet), createFileTok, []);
+        mainBody.EmitRet(b1, EilOperand.CopyVar(deadRet));
+        mainBody.EmitRet(b2, EilOperand.Constant(EilConst.Int(i32Tok, 42)));
+
+        var (mOff, mLen) = b.Il.AppendConcrete(mainBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = mOff, IlLength = mLen, MaxStackOrRegs = mainBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow
+        {
+            NameStr = b.Strings.Add("Main"),
+            PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody),
+            SignatureBlob = fnRetI32Sig,
+            BodyRow = 1
+        });
+
+        // Custom EIL check (TargetDefined round-trips cleanly)
+        var decodedMain = EilReader.Decode(mainBody.ToBytes());
+        Assert.Contains($"target.defined ustr#{winUs}", EilTextFormatter.FormatBody(decodedMain, "Main"));
+
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, EntryPointFunc = mainTok, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_cond_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "PlatformCondTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+
+            // On Linux: WINDOWS is undefined -> CreateFileW is pruned, Windows.Helper emits abort stub.
+            var linuxDiags = new List<Eil2LlvmIrDiagnostic>();
+            string linuxIr = new LlvmModuleEmitter().Emit(
+                graph.Root,
+                TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, linuxDiags, graph);
+            Assert.DoesNotContain(linuxDiags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.DoesNotContain("CreateFileW", linuxIr);
+            Assert.Contains("call void @__eisho_rt_abort()", linuxIr);
+            Assert.Contains("ret i32 42", linuxIr);
+
+            // On Windows: WINDOWS is defined -> CreateFileW IS called and Windows.Helper returns 7.
+            var winDiags = new List<Eil2LlvmIrDiagnostic>();
+            string winIr = new LlvmModuleEmitter().Emit(
+                graph.Root,
+                TargetSpec.Parse("x86_64-pc-windows-msvc"),
+                SysMode.Win32, EhMode.Abort, GcMode.None, winDiags, graph);
+            Assert.DoesNotContain(winDiags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Contains("CreateFileW", winIr);
+            Assert.Contains("ret i32 7", winIr);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TransmuteAndReinterpAs_EmitDirectBitcast_ForFloat64AndFloat128()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("BitcastTest");
+        var u64Tok = MetaToken.Make(TableId.TypeDef, 0);
+        var f64Tok = MetaToken.Make(TableId.TypeDef, 1);
+        var u128Tok = MetaToken.Make(TableId.TypeDef, 2);
+        var f128Tok = MetaToken.Make(TableId.TypeDef, 3);
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Float64"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt128"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Float128"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstMethod = 0 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, OpOrSysId = EilIntrinsicOps.TypeU64 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = f64Tok, OpOrSysId = EilIntrinsicOps.TypeF64 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u128Tok, OpOrSysId = EilIntrinsicOps.TypeU128 });
+
+        uint sigU64ToF64 = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [e => e.Nominal(u64Tok)], e => e.Nominal(f64Tok)).ToBytes());
+        uint sigU128ToF128 = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [e => e.Nominal(u128Tok)], e => e.Nominal(f128Tok)).ToBytes());
+
+        var transmuteTok = MetaToken.Make(TableId.FuncDef, 0);
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("Transmute"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.Intrinsic), SignatureBlob = sigU64ToF64, BodyRow = EishoFormat.NoneIndex });
+        var reinterpTok = MetaToken.Make(TableId.FuncDef, 1);
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("ReinterpAs"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.Intrinsic), SignatureBlob = sigU128ToF128, BodyRow = EishoFormat.NoneIndex });
+
+        var f64Body = new EilBodyBuilder(1);
+        uint bb0 = f64Body.DefineBlock();
+        uint r0 = f64Body.AddTemp();
+        f64Body.EmitCall(bb0, EilPlace.Var(r0), transmuteTok, [EilOperand.CopyVar(0)]);
+        f64Body.EmitRet(bb0, EilOperand.CopyVar(r0));
+        var (off0, len0) = b.Il.AppendConcrete(f64Body.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off0, IlLength = len0, MaxStackOrRegs = f64Body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("BitsToF64"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = sigU64ToF64, BodyRow = 0 });
+
+        var f128Body = new EilBodyBuilder(1);
+        uint bb1 = f128Body.DefineBlock();
+        uint r1 = f128Body.AddTemp();
+        f128Body.EmitCall(bb1, EilPlace.Var(r1), reinterpTok, [EilOperand.CopyVar(0)]);
+        f128Body.EmitRet(bb1, EilOperand.CopyVar(r1));
+        var (off1, len1) = b.Il.AppendConcrete(f128Body.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off1, IlLength = len1, MaxStackOrRegs = f128Body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("BitsToF128"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = sigU128ToF128, BodyRow = 1 });
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_bitcast_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "BitcastTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root,
+                TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Contains("bitcast i64 ", ir);
+            Assert.Contains(" to double", ir);
+            Assert.Contains("bitcast i128 ", ir);
+            Assert.Contains(" to fp128", ir);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void InlineCustomAttribute_EmitsLlvmInlineHints_WithoutCompilerIntrinsic()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("InlineAttrTest");
+        var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstMethod = 0 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, OpOrSysId = EilIntrinsicOps.TypeI32 });
+
+        var inlineAttrRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("Inline"), TargetKind = (ushort)TableId.AttrDef });
+        var inlineModeRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("InlineMode"), TargetKind = (ushort)TableId.TypeDef });
+        uint sig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [], e => e.Nominal(i32Tok)).ToBytes());
+
+        (string Name, uint Mode)[] cases =
+        [
+            ("FnDefault", 0u),
+            ("FnAggressive", 1u),
+            ("FnAlways", 2u),
+            ("FnNever", 3u)
+        ];
+
+        for (int i = 0; i < cases.Length; i++)
+        {
+            var body = new EilBodyBuilder(0);
+            uint bb = body.DefineBlock();
+            body.EmitRet(bb, EilOperand.Constant(EilConst.Int(i32Tok, i)));
+            var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+            b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+
+            var fnTok = MetaToken.Make(TableId.FuncDef, (uint)i);
+            b.FuncDefs.Add(new FuncDefRow
+            {
+                NameStr = b.Strings.Add(cases[i].Name),
+                PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody),
+                SignatureBlob = sig,
+                BodyRow = (uint)i
+            });
+
+            var payload = CustomAttributeCodec.Encode(new CustomAttributeValue(
+                CustomAttributeCodec.CurrentVersion,
+                [AttrTypedValue.FromEnum(inlineModeRef, AttrTypedValue.FromU32(cases[i].Mode))],
+                []));
+            b.CustomAttributes.Add(new CustomAttributeRow
+            {
+                Target = fnTok,
+                AttrToken = inlineAttrRef,
+                ValueBlob = b.Blobs.Add(payload)
+            });
+        }
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_inline_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "InlineAttrTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root,
+                TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Matches(@"define i32 @.*FnDefault\(\) \{", ir);
+            Assert.Matches(@"define i32 @.*FnAggressive\(\) inlinehint \{", ir);
+            Assert.Matches(@"define i32 @.*FnAlways\(\) alwaysinline \{", ir);
+            Assert.Matches(@"define i32 @.*FnNever\(\) noinline \{", ir);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GenericEnv_PreservesPointerAndRefWrappers_ForReinterpAsSizeOfManglingAndDrop()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("GenericWrapperTest");
+        var u64Tok = MetaToken.Make(TableId.TypeDef, 0);
+        var i32Tok = MetaToken.Make(TableId.TypeDef, 1);
+        var structTok = MetaToken.Make(TableId.TypeDef, 2);
+        var droppableTok = MetaToken.Make(TableId.TypeDef, 3);
+
+        // TypeDefs
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Struct"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 }); // ZST marker
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Droppable"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstField = 1, FirstMethod = 0 });
+
+        b.FieldDefs.Add(new FieldDefRow
+        {
+            NameStr = b.Strings.Add("x"),
+            TypeBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(i32Tok).ToBytes())
+        });
+        b.FieldDefs.SetSentinel(default);
+
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, OpOrSysId = EilIntrinsicOps.TypeU64 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, OpOrSysId = EilIntrinsicOps.TypeI32 });
+
+        // Open-generic ReinterpAs<TSrc, TDst>(TSrc) -> TDst
+        uint reinterpSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.MethodVar(0)],
+            e => e.MethodVar(1)).ToBytes());
+        var reinterpDefTok = MetaToken.Make(TableId.FuncDef, 0);
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("ReinterpAs"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.Intrinsic), SignatureBlob = reinterpSig, BodyRow = EishoFormat.NoneIndex });
+
+        // Open-generic DropInPlace<T>(T mut*) -> void
+        uint dropInPlaceSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.Pointer(true, p => p.MethodVar(0))],
+            e => e.Tuple([])).ToBytes());
+        var dropInPlaceDefTok = MetaToken.Make(TableId.FuncDef, 1);
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("DropInPlace"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.Intrinsic), SignatureBlob = dropInPlaceSig, BodyRow = EishoFormat.NoneIndex });
+
+        // Droppable.Drop(self: Droppable mut*)
+        uint dropMethodSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.Pointer(true, p => p.Nominal(droppableTok))],
+            e => e.Tuple([])).ToBytes());
+        var dropBody = new EilBodyBuilder(1);
+        dropBody.EmitRet(dropBody.DefineBlock(), EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (dOff, dLen) = b.Il.AppendConcrete(dropBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = dOff, IlLength = dLen, MaxStackOrRegs = dropBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { Owner = droppableTok, NameStr = b.Strings.Add("Drop"), PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), SignatureBlob = dropMethodSig, BodyRow = 0 });
+
+        // MethodSpecs:
+        // 0: ReinterpAs<UInt64, Struct*>
+        var specStructPtr = MetaToken.Make(TableId.MethodSpec, 0);
+        var enc0 = new TypeSignatureEncoder();
+        enc0.Nominal(u64Tok).Pointer(false, p => p.Nominal(structTok));
+        b.MethodSpecs.Add(new MethodSpecRow { MethodToken = reinterpDefTok, InstantiationBlob = b.Blobs.Add(enc0.ToBytes()) });
+
+        // 1: ReinterpAs<UInt64, Int32*>
+        var specI32Ptr = MetaToken.Make(TableId.MethodSpec, 1);
+        var enc1 = new TypeSignatureEncoder();
+        enc1.Nominal(u64Tok).Pointer(false, p => p.Nominal(i32Tok));
+        b.MethodSpecs.Add(new MethodSpecRow { MethodToken = reinterpDefTok, InstantiationBlob = b.Blobs.Add(enc1.ToBytes()) });
+
+        // 2: DropInPlace<Droppable*>
+        var specDropPtr = MetaToken.Make(TableId.MethodSpec, 2);
+        var enc2 = new TypeSignatureEncoder();
+        enc2.Pointer(false, p => p.Nominal(droppableTok));
+        b.MethodSpecs.Add(new MethodSpecRow { MethodToken = dropInPlaceDefTok, InstantiationBlob = b.Blobs.Add(enc2.ToBytes()) });
+
+        // 3: DropInPlace<Droppable>
+        var specDropVal = MetaToken.Make(TableId.MethodSpec, 3);
+        var enc3 = new TypeSignatureEncoder();
+        enc3.Nominal(droppableTok);
+        b.MethodSpecs.Add(new MethodSpecRow { MethodToken = dropInPlaceDefTok, InstantiationBlob = b.Blobs.Add(enc3.ToBytes()) });
+
+        // Funcs exercising ReinterpAs into untyped temp slots (no LocalVarDef!) and DropInPlace<Droppable*> vs <Droppable>.
+        uint u64ToPtrSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.Nominal(u64Tok)],
+            e => e.Pointer(false, p => p.Nominal(structTok))).ToBytes());
+        var fn1 = new EilBodyBuilder(1);
+        uint bb1 = fn1.DefineBlock();
+        uint t1 = fn1.AddTemp();
+        fn1.EmitCall(bb1, EilPlace.Var(t1), specStructPtr, [EilOperand.CopyVar(0)]);
+        fn1.EmitRet(bb1, EilOperand.CopyVar(t1));
+        var (o1, l1) = b.Il.AppendConcrete(fn1.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = o1, IlLength = l1, MaxStackOrRegs = fn1.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("AddrToStructPtr"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = u64ToPtrSig, BodyRow = 1 });
+
+        var fn2 = new EilBodyBuilder(1);
+        uint bb2 = fn2.DefineBlock();
+        uint t2 = fn2.AddTemp();
+        fn2.EmitCall(bb2, EilPlace.Var(t2), specI32Ptr, [EilOperand.CopyVar(0)]);
+        fn2.EmitRet(bb2, EilOperand.CopyVar(t2));
+        var (o2, l2) = b.Il.AppendConcrete(fn2.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = o2, IlLength = l2, MaxStackOrRegs = fn2.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("AddrToI32Ptr"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = u64ToPtrSig, BodyRow = 2 });
+
+        uint ptrVoidSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.Pointer(true, p => p.Nominal(structTok))],
+            e => e.Tuple([])).ToBytes());
+        var fn3 = new EilBodyBuilder(1);
+        uint bb3 = fn3.DefineBlock();
+        uint t3 = fn3.AddTemp();
+        fn3.EmitCall(bb3, EilPlace.Var(t3), specDropPtr, [EilOperand.CopyVar(0)]);
+        fn3.EmitRet(bb3, EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (o3, l3) = b.Il.AppendConcrete(fn3.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = o3, IlLength = l3, MaxStackOrRegs = fn3.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("DropRawPtrNoOp"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = ptrVoidSig, BodyRow = 3 });
+
+        var fn4 = new EilBodyBuilder(1);
+        uint bb4 = fn4.DefineBlock();
+        uint t4 = fn4.AddTemp();
+        fn4.EmitCall(bb4, EilPlace.Var(t4), specDropVal, [EilOperand.CopyVar(0)]);
+        fn4.EmitRet(bb4, EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (o4, l4) = b.Il.AppendConcrete(fn4.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = o4, IlLength = l4, MaxStackOrRegs = fn4.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("DropValueCallsDrop"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = ptrVoidSig, BodyRow = 4 });
+
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_generic_wrap_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "GenericWrapperTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            int p1 = ir.IndexOf("AddrToStructPtr", StringComparison.Ordinal);
+            int p2 = ir.IndexOf("AddrToI32Ptr", StringComparison.Ordinal);
+            int p3 = ir.IndexOf("DropRawPtrNoOp", StringComparison.Ordinal);
+            int p4 = ir.IndexOf("DropValueCallsDrop", StringComparison.Ordinal);
+            Assert.True(p1 >= 0 && p2 > p1 && p3 > p2 && p4 > p3);
+            Assert.Matches(@"inttoptr i64 %\S+ to ptr", ir[p1..p2]);
+            Assert.Matches(@"inttoptr i64 %\S+ to ptr", ir[p2..p3]);
+
+            // DropRawPtrNoOp must NOT call Droppable.Drop; DropValueCallsDrop MUST call it.
+            string fn3Ir = ir[p3..p4];
+            string fn4Ir = ir[p4..];
+            Assert.DoesNotContain("call void @", fn3Ir);
+            Assert.Contains("call void @", fn4Ir);
+            Assert.Contains("Droppable", fn4Ir);
+
+            // Check GenericEnv SizeOf/AlignOf and mangling distinctness directly.
+            Assert.True(graph.TryResolveType(graph.Root, i32Tok, out var i32Rt));
+            Assert.True(graph.TryResolveType(graph.Root, structTok, out var structRt));
+            Assert.True(graph.TryResolveType(graph.Root, droppableTok, out var dropRt));
+
+            var envI32 = new GenericEnv([ResolvedTypeArg.Nominal(i32Rt)]);
+            var envI32Ptr = new GenericEnv([ResolvedTypeArg.Pointer(ResolvedTypeArg.Nominal(i32Rt), isMutable: false)]);
+            var envI32MutPtr = new GenericEnv([ResolvedTypeArg.Pointer(ResolvedTypeArg.Nominal(i32Rt), isMutable: true)]);
+            var envStruct = new GenericEnv([ResolvedTypeArg.Nominal(structRt)]);
+            var envStructPtr = new GenericEnv([ResolvedTypeArg.Pointer(ResolvedTypeArg.Nominal(structRt), isMutable: false)]);
+            var envDropPtr = new GenericEnv([ResolvedTypeArg.Pointer(ResolvedTypeArg.Nominal(dropRt), isMutable: false)]);
+
+            Assert.Equal(5, new HashSet<string>([envI32.LlvmSuffix, envI32Ptr.LlvmSuffix, envI32MutPtr.LlvmSuffix, envStruct.LlvmSuffix, envStructPtr.LlvmSuffix]).Count);
+
+            Assert.True(envStruct.TryGetMetadataSizeAlign(target, graph, out int sSize, out _));
+            Assert.Equal(0, sSize);
+            Assert.True(envStructPtr.TryGetMetadataSizeAlign(target, graph, out int spSize, out int spAlign));
+            Assert.Equal(8, spSize);
+            Assert.Equal(8, spAlign);
+            Assert.True(envI32Ptr.TryGetMetadataSizeAlign(target, graph, out int ipSize, out int ipAlign));
+            Assert.Equal(8, ipSize);
+            Assert.Equal(8, ipAlign);
+
+            // Pointer to Droppable must NOT resolve Droppable.Drop as a trait method.
+            var dropMethodRf = new ResolvedFunc(graph.Root, 2);
+            Assert.False(envDropPtr.TryResolveTraitMethod(dropMethodRf, graph, out _));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DropBlob_GenericContainerWithPointerArg_ResolvesDistinctDropEnv()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("GenericDropWrapTest");
+        var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+        var structTok = MetaToken.Make(TableId.TypeDef, 1);
+        var wrapTok = MetaToken.Make(TableId.TypeDef, 2);
+
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Struct"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Wrapper"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstField = 1, FirstMethod = 1 });
+
+        b.FieldDefs.Add(new FieldDefRow
+        {
+            NameStr = b.Strings.Add("value"),
+            TypeBlob = b.Blobs.Add(new TypeSignatureEncoder().TypeVar(0).ToBytes())
+        });
+        b.FieldDefs.SetSentinel(default);
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, OpOrSysId = EilIntrinsicOps.TypeI32 });
+
+        // Wrapper<T>.Drop(self: Wrapper<T> mut*) marked open generic
+        uint dropSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.Pointer(true, p => p.Generic(wrapTok, [a => a.TypeVar(0)]))],
+            e => e.Tuple([])).ToBytes());
+        var dropBody = new EilBodyBuilder(1, 1, EilBodyFlags.IsOpenGeneric);
+        dropBody.EmitRet(dropBody.DefineBlock(), EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (dOff, dLen) = b.Il.AppendConcrete(dropBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = dOff, IlLength = dLen, MaxStackOrRegs = dropBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { Owner = wrapTok, NameStr = b.Strings.Add("Drop"), PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody | FuncFlags.IsOpenGenericBody), SignatureBlob = dropSig, BodyRow = 0 });
+
+        uint wrapI32PtrBlob = b.Blobs.Add(new TypeSignatureEncoder().Generic(wrapTok, [a => a.Pointer(false, p => p.Nominal(i32Tok))]).ToBytes());
+        uint wrapI32Blob = b.Blobs.Add(new TypeSignatureEncoder().Generic(wrapTok, [a => a.Nominal(i32Tok)]).ToBytes());
+        b.LocalVarDefs.Add(new LocalVarDefRow { TypeBlob = wrapI32PtrBlob });
+        b.LocalVarDefs.Add(new LocalVarDefRow { TypeBlob = wrapI32Blob });
+
+        uint voidSig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [], e => e.Tuple([])).ToBytes());
+
+        var fnPtrBody = new EilBodyBuilder(0, 1);
+        uint bbPtr = fnPtrBody.DefineBlock();
+        fnPtrBody.EmitDrop(bbPtr, EilPlace.Var(0));
+        fnPtrBody.EmitRet(bbPtr, EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (o1, l1) = b.Il.AppendConcrete(fnPtrBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = o1, IlLength = l1, MaxStackOrRegs = fnPtrBody.TotalVarCount, FirstLocalVar = 0, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("DropWrapperPtr"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = voidSig, BodyRow = 1 });
+
+        var fnValBody = new EilBodyBuilder(0, 1);
+        uint bbVal = fnValBody.DefineBlock();
+        fnValBody.EmitDrop(bbVal, EilPlace.Var(0));
+        fnValBody.EmitRet(bbVal, EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (o2, l2) = b.Il.AppendConcrete(fnValBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = o2, IlLength = l2, MaxStackOrRegs = fnValBody.TotalVarCount, FirstLocalVar = 1, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("DropWrapperVal"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = voidSig, BodyRow = 2 });
+
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_generic_drop_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "GenericDropWrapTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            int p1 = ir.IndexOf("DropWrapperPtr", StringComparison.Ordinal);
+            int p2 = ir.IndexOf("DropWrapperVal", StringComparison.Ordinal);
+            Assert.True(p1 >= 0 && p2 > p1);
+            var mPtr = System.Text.RegularExpressions.Regex.Match(ir[p1..p2], @"call void (@[^\s(]+)\(");
+            var mVal = System.Text.RegularExpressions.Regex.Match(ir[p2..], @"call void (@[^\s(]+)\(");
+            Assert.True(mPtr.Success, "DropWrapperPtr should call specialized Wrapper<Int32*>.Drop");
+            Assert.True(mVal.Success, "DropWrapperVal should call specialized Wrapper<Int32>.Drop");
+            Assert.NotEqual(mPtr.Groups[1].Value, mVal.Groups[1].Value);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void LlvmIrVerifier_IgnoresBracesAndSemicolonsInsideStringLiterals()
+    {
+        const string ir = """
+            @.str.0 = private unnamed_addr constant [24 x i8] c"func f() { return 1; }\0A\00", align 1
+            @.str.1 = private unnamed_addr constant [10 x i8] c"unclosed{\00", align 1
+            define i32 @main() {
+            entry:
+              ret i32 0
+            }
+            """;
+        var diags = LlvmIrVerifier.Verify(ir, "StringLiteralTest");
+        Assert.Empty(diags);
+    }
+
+    [Fact]
+    public void SliceFieldIndexing_LoadsSliceHeaderAndUsesElementType()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("SliceFieldIndexTest");
+        var u8Tok = MetaToken.Make(TableId.TypeDef, 0);
+        var u64Tok = MetaToken.Make(TableId.TypeDef, 1);
+        var readerTok = MetaToken.Make(TableId.TypeDef, 2);
+
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt8"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Reader"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstField = 2, FirstMethod = 1 });
+
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u8Tok, OpOrSysId = EilIntrinsicOps.TypeU8 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, OpOrSysId = EilIntrinsicOps.TypeU64 });
+
+        var bytesFieldTok = MetaToken.Make(TableId.FieldDef, 0);
+        var posFieldTok = MetaToken.Make(TableId.FieldDef, 1);
+        uint bytesSliceBlob = b.Blobs.Add(new TypeSignatureEncoder().Reference(false, LifetimeKind.None, 0, e => e.Slice(s => s.Nominal(u8Tok))).ToBytes());
+        uint u64Blob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(u64Tok).ToBytes());
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("bytes"), TypeBlob = bytesSliceBlob });
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("pos"), TypeBlob = u64Blob });
+        b.FieldDefs.SetSentinel(default);
+
+        // func ReadByte(self: Reader&) -> UInt8 => self->bytes[self->pos]
+        uint fnSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.Reference(false, LifetimeKind.None, 0, inner => inner.Nominal(readerTok))],
+            e => e.Nominal(u8Tok)).ToBytes());
+        var body = new EilBodyBuilder(1);
+        uint bb = body.DefineBlock();
+        var posPlace = EilPlace.Var(0, EilPlaceProj.DerefRef(), EilPlaceProj.Field(posFieldTok));
+        var bytePlace = EilPlace.Var(0, EilPlaceProj.DerefRef(), EilPlaceProj.Field(bytesFieldTok), EilPlaceProj.ArrayIndex(EilOperand.Copy(posPlace)));
+        body.EmitRet(bb, EilOperand.Copy(bytePlace));
+        var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { Owner = readerTok, NameStr = b.Strings.Add("ReadByte"), PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), SignatureBlob = fnSig, BodyRow = 0 });
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_slice_field_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "SliceFieldIndexTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Contains("load { ptr, i64 }, ptr", ir);
+            Assert.Contains("extractvalue { ptr, i64 }", ir);
+            Assert.Contains("getelementptr inbounds i8, ptr", ir);
+            Assert.Contains("load i8, ptr", ir);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TaggedEnumReturn_PreservesPayloadWhenWideningResultType()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("EnumWidenRetTest");
+        var u64Tok = MetaToken.Make(TableId.TypeDef, 0);
+        var resTok = MetaToken.Make(TableId.TypeDef, 1);
+        var bigPayloadTok = MetaToken.Make(TableId.TypeDef, 2);
+
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Result"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Enum), FirstMethod = 0, FirstVariant = 0 });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("BigPayload"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0, FirstVariant = 2 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstField = 2, FirstMethod = 1, FirstVariant = 2 });
+
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, OpOrSysId = EilIntrinsicOps.TypeU64 });
+        uint u64Blob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(u64Tok).ToBytes());
+        uint bigBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(bigPayloadTok).ToBytes());
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("a"), TypeBlob = u64Blob });
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("b"), TypeBlob = u64Blob });
+        b.FieldDefs.SetSentinel(default);
+
+        var okVariantTok = MetaToken.Make(TableId.VariantDef, 0);
+        b.VariantDefs.Add(new VariantDefRow { NameStr = b.Strings.Add("Ok"), DiscriminantOrIndex = 0, PayloadRef = u64Blob });
+        b.VariantDefs.Add(new VariantDefRow { NameStr = b.Strings.Add("Err"), DiscriminantOrIndex = 1, PayloadRef = bigBlob });
+
+        uint fnSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [e => e.Nominal(u64Tok)],
+            e => e.Nominal(resTok)).ToBytes());
+        var body = new EilBodyBuilder(1);
+        uint bb = body.DefineBlock();
+        uint t0 = body.AddTemp();
+        body.EmitAggVariant(bb, EilPlace.Var(t0), okVariantTok, [EilOperand.CopyVar(0)]);
+        body.EmitRet(bb, EilOperand.CopyVar(t0));
+        var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("WrapOk"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = fnSig, BodyRow = 0 });
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_enum_widen_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "EnumWidenRetTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Contains("store { i32, [8 x i8] }", ir);
+            Assert.Contains("load { i32, [16 x i8] }", ir);
+            Assert.DoesNotContain("ret { i32, [16 x i8] } zeroinitializer", ir);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void LinkageCustomAttribute_EmitsLlvmLinkageModifiers()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("LinkageAttrTest");
+        var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstMethod = 0 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, OpOrSysId = EilIntrinsicOps.TypeI32 });
+
+        var linkageAttrRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("Linkage"), TargetKind = (ushort)TableId.AttrDef });
+        var linkageKindRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("LinkageKind"), TargetKind = (ushort)TableId.TypeDef });
+        uint sig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [], e => e.Nominal(i32Tok)).ToBytes());
+
+        (string Name, uint Kind)[] cases =
+        [
+            ("FnDefault", 0u),
+            ("FnInternal", 1u),
+            ("FnWeak", 2u),
+            ("FnLinkOnceOdr", 3u)
+        ];
+
+        for (int i = 0; i < cases.Length; i++)
+        {
+            var body = new EilBodyBuilder(0);
+            uint bb = body.DefineBlock();
+            body.EmitRet(bb, EilOperand.Constant(EilConst.Int(i32Tok, i)));
+            var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+            b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+
+            var fnTok = MetaToken.Make(TableId.FuncDef, (uint)i);
+            b.FuncDefs.Add(new FuncDefRow
+            {
+                NameStr = b.Strings.Add(cases[i].Name),
+                PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody),
+                SignatureBlob = sig,
+                BodyRow = (uint)i
+            });
+
+            var payload = CustomAttributeCodec.Encode(new CustomAttributeValue(
+                CustomAttributeCodec.CurrentVersion,
+                [AttrTypedValue.FromEnum(linkageKindRef, AttrTypedValue.FromU32(cases[i].Kind))],
+                []));
+            b.CustomAttributes.Add(new CustomAttributeRow
+            {
+                Target = fnTok,
+                AttrToken = linkageAttrRef,
+                ValueBlob = b.Blobs.Add(payload)
+            });
+        }
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_linkage_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "LinkageAttrTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root,
+                TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Matches(@"define i32 @.*FnDefault\(\) \{", ir);
+            Assert.Matches(@"define internal i32 @.*FnInternal\(\) \{", ir);
+            Assert.Matches(@"define weak i32 @.*FnWeak\(\) \{", ir);
+            Assert.Matches(@"define linkonce_odr i32 @.*FnLinkOnceOdr\(\) \{", ir);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void EishoAllocHook_PromotesWeakDefaultInExe_PreservesWeakInLib_AndHandlesOverrides()
+    {
+        static void AddAllocHook(
+            EishoBuilder b,
+            MetaToken i32Tok,
+            uint sig,
+            MetaToken linkageAttrRef,
+            MetaToken linkageKindRef,
+            MetaToken exportAttrRef,
+            string mahoName,
+            int returnVal,
+            uint linkageKind,
+            int funcIdx)
+        {
+            var body = new EilBodyBuilder(0);
+            uint bb = body.DefineBlock();
+            body.EmitRet(bb, EilOperand.Constant(EilConst.Int(i32Tok, returnVal)));
+            var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+            b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+
+            var fnTok = MetaToken.Make(TableId.FuncDef, (uint)funcIdx);
+            b.FuncDefs.Add(new FuncDefRow
+            {
+                NameStr = b.Strings.Add(mahoName),
+                PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody | FuncFlags.Exported),
+                SignatureBlob = sig,
+                BodyRow = (uint)funcIdx
+            });
+
+            uint symUs = b.UserStrings.Add("__eisho_alloc");
+            var exportPayload = CustomAttributeCodec.Encode(new CustomAttributeValue(
+                CustomAttributeCodec.CurrentVersion,
+                [AttrTypedValue.FromStr(symUs)],
+                []));
+            b.CustomAttributes.Add(new CustomAttributeRow
+            {
+                Target = fnTok,
+                AttrToken = exportAttrRef,
+                ValueBlob = b.Blobs.Add(exportPayload)
+            });
+
+            if (linkageKind != 0)
+            {
+                var linkPayload = CustomAttributeCodec.Encode(new CustomAttributeValue(
+                    CustomAttributeCodec.CurrentVersion,
+                    [AttrTypedValue.FromEnum(linkageKindRef, AttrTypedValue.FromU32(linkageKind))],
+                    []));
+                b.CustomAttributes.Add(new CustomAttributeRow
+                {
+                    Target = fnTok,
+                    AttrToken = linkageAttrRef,
+                    ValueBlob = b.Blobs.Add(linkPayload)
+                });
+            }
+        }
+
+        static (string Ir, List<Eil2LlvmIrDiagnostic> Diags) EmitScenario(string name, (string MahoName, int Ret, uint Linkage)[] hooks, bool isLib)
+        {
+            var b = new EishoBuilder();
+            uint modName = b.Strings.Add(name);
+            var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+            b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+            b.TypeDefs.SetSentinel(new TypeDefRow { FirstMethod = 0 });
+            b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, OpOrSysId = EilIntrinsicOps.TypeI32 });
+
+            var linkageAttrRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("Linkage"), TargetKind = (ushort)TableId.AttrDef });
+            var linkageKindRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("LinkageKind"), TargetKind = (ushort)TableId.TypeDef });
+            var exportAttrRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("Export"), TargetKind = (ushort)TableId.AttrDef });
+            uint sig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [], e => e.Nominal(i32Tok)).ToBytes());
+
+            for (int i = 0; i < hooks.Length; i++)
+                AddAllocHook(b, i32Tok, sig, linkageAttrRef, linkageKindRef, exportAttrRef, hooks[i].MahoName, hooks[i].Ret, hooks[i].Linkage, i);
+
+            b.FuncDefs.SetSentinel(default);
+            b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_hook_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string bundlePath = Path.Combine(tempDir, $"{name}.eim");
+                File.WriteAllBytes(bundlePath, b.BuildMetadata());
+                var graph = ModuleGraph.Load(bundlePath, []);
+                var diags = new List<Eil2LlvmIrDiagnostic>();
+                string ir = new LlvmModuleEmitter().Emit(
+                    graph.Root,
+                    TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                    SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph,
+                    isLibraryBuild: isLib);
+                return (ir, diags);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 1. Weak default in executable build is promoted to internal for inlining.
+        var (exeIr, exeDiags) = EmitScenario("WeakExe", [("DefaultAlloc", 11, 2u)], isLib: false);
+        Assert.DoesNotContain(exeDiags, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains("define internal i32 @__eisho_alloc()", exeIr);
+        Assert.Contains("ret i32 11", exeIr);
+
+        // 2. Weak default in library build stays weak for downstream linker override.
+        var (libIr, libDiags) = EmitScenario("WeakLib", [("DefaultAlloc", 11, 2u)], isLib: true);
+        Assert.DoesNotContain(libDiags, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains("define weak i32 @__eisho_alloc()", libIr);
+
+        // 3. Single strong override suppresses weak default and is promoted to internal in exe build.
+        var (ovrIr, ovrDiags) = EmitScenario("StrongOverride", [("DefaultAlloc", 11, 2u), ("CustomAlloc", 99, 0u)], isLib: false);
+        Assert.DoesNotContain(ovrDiags, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains("define internal i32 @__eisho_alloc()", ovrIr);
+        Assert.Contains("ret i32 99", ovrIr);
+        Assert.DoesNotContain("ret i32 11", ovrIr);
+
+        // 4. Multiple strong overrides report EI1009.
+        var (_, dupDiags) = EmitScenario("DupStrong", [("CustomA", 1, 0u), ("CustomB", 2, 0u)], isLib: false);
+        Assert.Contains(dupDiags, d => d.Code == DiagnosticCodes.IrVerificationFailed && d.Message.Contains("__eisho_alloc"));
+    }
+
+    [Fact]
+    public void RegisterGlobalAllocator_SynthesizesTrampolinesWithLlvmAllocAttrs_AndDetectsConflicts()
+    {
+        static (string Ir, List<Eil2LlvmIrDiagnostic> Diags) BuildScenario(
+            string name,
+            int globalCount,
+            bool addStrongHook,
+            bool isLib)
+        {
+            var b = new EishoBuilder();
+            uint modName = b.Strings.Add(name);
+            var u64Tok = MetaToken.Make(TableId.TypeDef, 0);
+            var structTok = MetaToken.Make(TableId.TypeDef, 1);
+            var myAllocTok = MetaToken.Make(TableId.TypeDef, 2);
+
+            b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+            b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Struct"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+            b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("MyAlloc"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+            b.TypeDefs.SetSentinel(new TypeDefRow { FirstField = 1, FirstMethod = 0 });
+
+            b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, OpOrSysId = EilIntrinsicOps.TypeU64 });
+
+            // Non-ZST field so trampolines pass `ptr @<mod>.<global>` as `this`.
+            uint u64Blob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(u64Tok).ToBytes());
+            b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("calls"), TypeBlob = u64Blob });
+            b.FieldDefs.SetSentinel(default);
+
+            uint ptrBlob = b.Blobs.Add(new TypeSignatureEncoder().Pointer(true, p => p.Nominal(structTok)).ToBytes());
+            uint allocSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+                CallingConventionKind.Default,
+                [e => e.Pointer(false, p => p.Nominal(myAllocTok)), e => e.Nominal(u64Tok), e => e.Nominal(u64Tok)],
+                e => e.Pointer(true, p => p.Nominal(structTok))).ToBytes());
+            uint deallocSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+                CallingConventionKind.Default,
+                [e => e.Pointer(false, p => p.Nominal(myAllocTok)), e => e.Pointer(false, p => p.Nominal(structTok)), e => e.Nominal(u64Tok), e => e.Nominal(u64Tok)],
+                e => e.Tuple([])).ToBytes());
+
+            // MyAlloc.Allocate (returns null)
+            var aBody = new EilBodyBuilder(3);
+            aBody.EmitRet(aBody.DefineBlock(), EilOperand.Constant(EilConst.Int(u64Tok, 0)));
+            var (aOff, aLen) = b.Il.AppendConcrete(aBody.ToBytes());
+            b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = aOff, IlLength = aLen, MaxStackOrRegs = aBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+            b.FuncDefs.Add(new FuncDefRow { Owner = myAllocTok, NameStr = b.Strings.Add("Allocate"), PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), SignatureBlob = allocSig, BodyRow = 0 });
+
+            // MyAlloc.Deallocate (no-op)
+            var dBody = new EilBodyBuilder(4);
+            dBody.EmitRet(dBody.DefineBlock(), EilOperand.Constant(EilConst.Int(structTok, 0)));
+            var (dOff, dLen) = b.Il.AppendConcrete(dBody.ToBytes());
+            b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = dOff, IlLength = dLen, MaxStackOrRegs = dBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+            b.FuncDefs.Add(new FuncDefRow { Owner = myAllocTok, NameStr = b.Strings.Add("Deallocate"), PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), SignatureBlob = deallocSig, BodyRow = 1 });
+
+            var regAttrRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("RegisterGlobalAllocator"), TargetKind = (ushort)TableId.AttrDef });
+            var myAllocBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(myAllocTok).ToBytes());
+            var emptyPayload = b.Blobs.Add(CustomAttributeCodec.Encode(new CustomAttributeValue(CustomAttributeCodec.CurrentVersion, [], [])));
+
+            for (int g = 0; g < globalCount; g++)
+            {
+                var gTok = MetaToken.Make(TableId.GlobalDef, (uint)g);
+                b.GlobalDefs.Add(new GlobalDefRow
+                {
+                    NameStr = b.Strings.Add($"Alloc{g}"),
+                    Flags = VarFlags.Static | VarFlags.HasCustomAttrs,
+                    TypeBlob = myAllocBlob,
+                    FirstGenericParam = EishoFormat.NoneIndex,
+                    InitOrConstRef = EishoFormat.NoneIndex
+                });
+                b.CustomAttributes.Add(new CustomAttributeRow { Target = gTok, AttrToken = regAttrRef, ValueBlob = emptyPayload });
+            }
+            b.GlobalDefs.SetSentinel(default);
+
+            if (addStrongHook)
+            {
+                var exportAttrRef = b.MemberRefs.Add(new MemberRefRow { Parent = MetaToken.Null, NameStr = b.Strings.Add("Export"), TargetKind = (ushort)TableId.AttrDef });
+                uint hookSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+                    CallingConventionKind.Default,
+                    [e => e.Nominal(u64Tok), e => e.Nominal(u64Tok)],
+                    e => e.Pointer(true, p => p.Nominal(structTok))).ToBytes());
+                var hBody = new EilBodyBuilder(2);
+                hBody.EmitRet(hBody.DefineBlock(), EilOperand.Constant(EilConst.Int(u64Tok, 0)));
+                var (hOff, hLen) = b.Il.AppendConcrete(hBody.ToBytes());
+                b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = hOff, IlLength = hLen, MaxStackOrRegs = hBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+                var fnTok = MetaToken.Make(TableId.FuncDef, 2);
+                b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add("StrongAlloc"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody | FuncFlags.Exported), SignatureBlob = hookSig, BodyRow = 2 });
+                uint symUs = b.UserStrings.Add("__eisho_alloc");
+                var expPayload = b.Blobs.Add(CustomAttributeCodec.Encode(new CustomAttributeValue(CustomAttributeCodec.CurrentVersion, [AttrTypedValue.FromStr(symUs)], [])));
+                b.CustomAttributes.Add(new CustomAttributeRow { Target = fnTok, AttrToken = exportAttrRef, ValueBlob = expPayload });
+            }
+
+            b.FuncDefs.SetSentinel(default);
+            b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_regalloc_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string bundlePath = Path.Combine(tempDir, $"{name}.eim");
+                File.WriteAllBytes(bundlePath, b.BuildMetadata());
+                var graph = ModuleGraph.Load(bundlePath, []);
+                var diags = new List<Eil2LlvmIrDiagnostic>();
+                string ir = new LlvmModuleEmitter().Emit(
+                    graph.Root,
+                    TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                    SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph,
+                    isLibraryBuild: isLib);
+                return (ir, diags);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        // 1. Single [RegisterGlobalAllocator] synthesizes all 4 trampolines with LLVM allocator attributes.
+        var (exeIr, exeDiags) = BuildScenario("RegAllocExe", 1, addStrongHook: false, isLib: false);
+        Assert.DoesNotContain(exeDiags, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains("define internal noalias ptr @__eisho_alloc(i64 %size, i64 %align) alwaysinline allockind(\"alloc,uninitialized,aligned\") allocsize(0) nounwind", exeIr);
+        Assert.Contains("define internal noalias ptr @__eisho_alloc_zeroed(i64 %size, i64 %align) alwaysinline allockind(\"alloc,zeroed,aligned\") allocsize(0) nounwind", exeIr);
+        Assert.Contains("define internal void @__eisho_dealloc(ptr %p, i64 %size, i64 %align) alwaysinline allockind(\"free\") nounwind", exeIr);
+        Assert.Contains("define internal ptr @__eisho_realloc(ptr %p, i64 %oldSize, i64 %newSize, i64 %align) alwaysinline allockind(\"realloc,aligned\") allocsize(2) nounwind", exeIr);
+        Assert.Contains("Allocate(ptr @RegAllocExe.Alloc0, i64 %size, i64 %align)", exeIr);
+        Assert.Contains("@RegAllocExe.Alloc0", exeIr);
+        Assert.Contains("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)", exeIr);
+        Assert.Contains("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)", exeIr);
+
+        // 2. In library builds, synthesized trampolines have strong external linkage.
+        var (libIr, libDiags) = BuildScenario("RegAllocLib", 1, addStrongHook: false, isLib: true);
+        Assert.DoesNotContain(libDiags, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains("define noalias ptr @__eisho_alloc(i64 %size, i64 %align) alwaysinline allockind(\"alloc,uninitialized,aligned\") allocsize(0) nounwind", libIr);
+
+        // 3. Duplicate [RegisterGlobalAllocator] reports EI1009.
+        var (_, dupDiags) = BuildScenario("RegAllocDup", 2, addStrongHook: false, isLib: false);
+        Assert.Contains(dupDiags, d => d.Code == DiagnosticCodes.IrVerificationFailed && d.Message.Contains("RegisterGlobalAllocator"));
+
+        // 4. Combining [RegisterGlobalAllocator] with strong __eisho_alloc reports EI1009.
+        var (_, conflictDiags) = BuildScenario("RegAllocConflict", 1, addStrongHook: true, isLib: false);
+        Assert.Contains(conflictDiags, d => d.Code == DiagnosticCodes.IrVerificationFailed && d.Message.Contains("Cannot combine"));
+    }
+
+    [Fact]
+    public void RecursiveStructFieldDropGlue_DropsFieldsWithoutOwnDestructor_InReverseOrder_AndSkipsRefs()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("FieldDropTest");
+        var u64Tok = MetaToken.Make(TableId.TypeDef, 0);
+        var innerTok = MetaToken.Make(TableId.TypeDef, 1);
+        var wrapperTok = MetaToken.Make(TableId.TypeDef, 2);
+        var customOuterTok = MetaToken.Make(TableId.TypeDef, 3);
+        var refHolderTok = MetaToken.Make(TableId.TypeDef, 4);
+        var structTok = MetaToken.Make(TableId.TypeDef, 5);
+
+        uint u64Blob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(u64Tok).ToBytes());
+        uint innerBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(innerTok).ToBytes());
+        uint innerRefBlob = b.Blobs.Add(new TypeSignatureEncoder().Reference(false, LifetimeKind.None, 0, e => e.Nominal(innerTok)).ToBytes());
+        uint wrapperBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(wrapperTok).ToBytes());
+        uint customOuterBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(customOuterTok).ToBytes());
+        uint refHolderBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(refHolderTok).ToBytes());
+
+        // TypeDefs + field ranges
+        // UInt64: [0..0)
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+        // Inner: { val: UInt64 } [0..1)
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Inner"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 0, FirstMethod = 0 });
+        // Wrapper (no Drop): { tag: UInt64, inner: Inner } [1..3)
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Wrapper"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 1, FirstMethod = 0 });
+        // CustomOuter (has Drop): { a: Inner, b: Inner } [3..5)
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("CustomOuter"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 3, FirstMethod = 0 });
+        // RefHolder (no Drop): { r: Inner& } [5..6)
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("RefHolder"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 5, FirstMethod = 0 });
+        // Struct ZST: [6..6)
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Struct"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstField = 6, FirstMethod = 0 });
+        b.TypeDefs.SetSentinel(new TypeDefRow { FirstField = 6, FirstMethod = 0 });
+
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("val"), TypeBlob = u64Blob });      // 0: Inner.val
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("tag"), TypeBlob = u64Blob });      // 1: Wrapper.tag (off 0)
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("inner"), TypeBlob = innerBlob });  // 2: Wrapper.inner (off 8)
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("a"), TypeBlob = innerBlob });      // 3: CustomOuter.a (off 0)
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("b"), TypeBlob = innerBlob });      // 4: CustomOuter.b (off 8)
+        b.FieldDefs.Add(new FieldDefRow { NameStr = b.Strings.Add("r"), TypeBlob = innerRefBlob });   // 5: RefHolder.r (ref -> no drop)
+        b.FieldDefs.SetSentinel(default);
+
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, OpOrSysId = EilIntrinsicOps.TypeU64 });
+
+        // Func 0: Inner.Drop(ptr)
+        uint innerDropSig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [e => e.Pointer(true, p => p.Nominal(innerTok))], e => e.Tuple([])).ToBytes());
+        var idBody = new EilBodyBuilder(1);
+        idBody.EmitRet(idBody.DefineBlock(), EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (idOff, idLen) = b.Il.AppendConcrete(idBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = idOff, IlLength = idLen, MaxStackOrRegs = idBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { Owner = innerTok, NameStr = b.Strings.Add("Drop"), PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), SignatureBlob = innerDropSig, BodyRow = 0 });
+
+        // Func 1: CustomOuter.Drop(ptr)
+        uint outerDropSig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [e => e.Pointer(true, p => p.Nominal(customOuterTok))], e => e.Tuple([])).ToBytes());
+        var odBody = new EilBodyBuilder(1);
+        odBody.EmitRet(odBody.DefineBlock(), EilOperand.Constant(EilConst.Int(structTok, 0)));
+        var (odOff, odLen) = b.Il.AppendConcrete(odBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = odOff, IlLength = odLen, MaxStackOrRegs = odBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        b.FuncDefs.Add(new FuncDefRow { Owner = customOuterTok, NameStr = b.Strings.Add("Drop"), PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), SignatureBlob = outerDropSig, BodyRow = 1 });
+
+        // LocalVarDefs: 0=Wrapper, 1=CustomOuter, 2=RefHolder
+        uint fnSig = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [], e => e.Tuple([])).ToBytes());
+        void AddDropFn(string fnName, uint localTypeBlob, uint bodyIdx)
+        {
+            uint firstLocal = (uint)b.LocalVarDefs.Count;
+            b.LocalVarDefs.Add(new LocalVarDefRow { TypeBlob = localTypeBlob, Flags = VarFlags.None });
+            var fb = new EilBodyBuilder(0, 1);
+            uint bb = fb.DefineBlock();
+            fb.EmitDrop(bb, EilPlace.Var(0));
+            fb.EmitRet(bb, EilOperand.Constant(EilConst.Int(structTok, 0)));
+            var (off, len) = b.Il.AppendConcrete(fb.ToBytes());
+            b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = fb.TotalVarCount, FirstLocalVar = firstLocal, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+            b.FuncDefs.Add(new FuncDefRow { NameStr = b.Strings.Add(fnName), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = fnSig, BodyRow = bodyIdx });
+        }
+
+        AddDropFn("DropWrapper", wrapperBlob, 2);
+        AddDropFn("DropCustomOuter", customOuterBlob, 3);
+        AddDropFn("DropRefHolder", refHolderBlob, 4);
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_fielddrop_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "FieldDropTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+
+            // 1. Wrapper (no own Drop) drops Wrapper.inner at offset +8.
+            int wrapStart = ir.IndexOf("DropWrapper()", StringComparison.Ordinal);
+            Assert.True(wrapStart >= 0, ir);
+            int wrapEnd = ir.IndexOf("\n}", wrapStart, StringComparison.Ordinal);
+            string wrapBody = ir[wrapStart..wrapEnd];
+            Assert.True(wrapBody.Contains("getelementptr inbounds i8, ptr %var_0, i64 8", StringComparison.Ordinal), wrapBody);
+            Assert.Contains("Inner4Drop(ptr %t0)", wrapBody);
+
+            // 2. CustomOuter calls CustomOuter.Drop first, then drops b (off 8), then a (off 0).
+            int outerStart = ir.IndexOf("DropCustomOuter()", StringComparison.Ordinal);
+            int outerEnd = ir.IndexOf("\n}", outerStart, StringComparison.Ordinal);
+            string outerBody = ir[outerStart..outerEnd];
+            int idxSelf = outerBody.IndexOf("CustomOuter4Drop(ptr %var_0)", StringComparison.Ordinal);
+            int idxB = outerBody.IndexOf("i64 8", StringComparison.Ordinal);
+            int idxA = outerBody.IndexOf("Inner4Drop(ptr %var_0)", StringComparison.Ordinal);
+            Assert.True(idxSelf > 0 && idxB > idxSelf && idxA > idxB, $"Expected Drop -> b (off 8) -> a (off 0), got:\n{outerBody}");
+
+            // 3. RefHolder (holds Inner&) emits NO Drop call.
+            int refStart = ir.IndexOf("DropRefHolder()", StringComparison.Ordinal);
+            int refEnd = ir.IndexOf("\n}", refStart, StringComparison.Ordinal);
+            string refBody = ir[refStart..refEnd];
+            Assert.DoesNotContain("Drop(", refBody);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
 }

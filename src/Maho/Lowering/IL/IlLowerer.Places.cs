@@ -46,7 +46,8 @@ internal sealed partial class IlLowerer
                         if (s.VarByHandle.TryGetValue(handle, out uint slotByH))
                         {
                             place = EilPlace.Var(slotByH);
-                            s.VarTypes.TryGetValue(slotByH, out placeType);
+                            if (!s.VarTypes.TryGetValue(slotByH, out placeType) || !placeType.IsResolved)
+                                placeType = res.GetExpressionType(id) ?? TypeRef.Unresolved;
                             return true;
                         }
                         if (handle.Kind == SymbolKind.GlobalVariable && s.Ctx.SymbolTokens.TryGetValue(handle, out var gTok))
@@ -59,7 +60,8 @@ internal sealed partial class IlLowerer
                     if (s.VarSlots.TryGetValue(name, out uint slot))
                     {
                         place = EilPlace.Var(slot);
-                        s.VarTypes.TryGetValue(slot, out placeType);
+                        if (!s.VarTypes.TryGetValue(slot, out placeType) || !placeType.IsResolved)
+                            placeType = res.GetExpressionType(id) ?? TypeRef.Unresolved;
                         return true;
                     }
                     place = default;
@@ -233,7 +235,8 @@ internal sealed partial class IlLowerer
             return p;
 
         var val = LowerExpr(s, ref bb, expr);
-        uint tmp = s.AllocTemp(bb);
+        type = s.Ctx.Resolution.GetExpressionType(expr) ?? TypeRef.Unresolved;
+        uint tmp = s.AllocTemp(bb, type);
         s.Body.EmitAssignInit(bb, EilPlace.Var(tmp), val);
         return EilPlace.Var(tmp);
     }
@@ -395,6 +398,10 @@ internal sealed partial class IlLowerer
         }
         if (lit.Literal.Kind is TokenKind.String or TokenKind.SuffixedString)
             return EilOperand.Constant(EilConst.Str(ctx.StrTypeToken, ctx.Builder.UserStrings.Add(UnquoteLiteral(lit.ValueWithoutSuffix, '"'))));
+        if (lit.Literal.MatchingKind == MatchingKeywordKind.True)
+            return EilOperand.Constant(EilConst.Int(ctx.BoolTypeToken, 1));
+        if (lit.Literal.MatchingKind == MatchingKeywordKind.False)
+            return EilOperand.Constant(EilConst.Int(ctx.BoolTypeToken, 0));
         return EilOperand.Constant(EilConst.Null(ctx.I32TypeToken));
     }
 

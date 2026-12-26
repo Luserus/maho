@@ -1,0 +1,35 @@
+using Std.Runtime;
+using Std.IO;
+
+namespace Std.Diagnostics;
+
+public func Panic(message: Str&) -> Never
+{
+    let _r1: Result<(), IoError> = Console.ErrorWrite("panic: ");
+    let _r2: Result<(), IoError> = Console.ErrorWriteLine(message);
+    let _r3: Result<(), IoError> = Console.FlushError();
+    unsafe { SysAbort(); }
+}
+
+public func Assert(condition: Bool, message: Str&) -> ()
+{
+    if (!condition)
+        Panic(message);
+}
+
+public func Unreachable(message: Str&) -> Never
+{
+    let _r1: Result<(), IoError> = Console.ErrorWrite("unreachable: ");
+    let _r2: Result<(), IoError> = Console.ErrorWriteLine(message);
+    let _r3: Result<(), IoError> = Console.FlushError();
+    unsafe { SysAbort(); }
+}
+
+public func Todo(message: Str&) -> Never
+{
+    let _r1: Result<(), IoError> = Console.ErrorWrite("not yet implemented: ");
+    let _r2: Result<(), IoError> = Console.ErrorWriteLine(message);
+    let _r3: Result<(), IoError> = Console.FlushError();
+    unsafe { SysAbort(); }
+}
+

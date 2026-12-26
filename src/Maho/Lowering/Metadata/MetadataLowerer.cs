@@ -734,14 +734,19 @@ internal sealed class MetadataLowerer
                 ctx.ModuleInitSymbol = modInitSym;
             }
 
+            if (opts.Attributes != EishoAttributeScope.None)
+            {
+                EmitCallableCustomAttributes(res, ctx, funcTok, fn);
+            }
+
             if (eishoFlags.HasFlag(EishoCodec.FuncFlags.Extern))
             {
-                string? importLib = TryExtractImportLibrary(fn);
+                var (importLib, importSymbol) = TryExtractImportInfo(fn);
                 b.ExternImports.Add(new ExternImportRow
                 {
                     FuncToken = funcTok,
                     LibraryNameStr = importLib is not null ? b.Strings.Add(importLib) : 0,
-                    ExportNameStr = b.Strings.Add(fn.Name.Text),
+                    ExportNameStr = importSymbol is not null ? b.Strings.Add(importSymbol) : 0,
                     CallingConvention = callingConv,
                     Flags = 0
                 });
@@ -1102,7 +1107,9 @@ internal sealed class MetadataLowerer
             var acc = AccessibilityExtensions.FromVariableFlags(g.Flags, isTopLevel: true);
             var vFlags = MapVarFlags(g.Flags, acc);
             if (g.GenericParameters.Count > 0) vFlags |= VarFlags.IsGenericDef;
+            if (g.Attributes.Count > 0 || g.Syntax?.Attributes is { Count: > 0 }) vFlags |= VarFlags.HasCustomAttrs;
 
+            var globalTok = MetaToken.Make(TableId.GlobalDef, (uint)b.GlobalDefs.Count);
             b.GlobalDefs.Add(new GlobalDefRow
             {
                 NameStr = b.Strings.Add(g.Name.Text),
@@ -1112,6 +1119,7 @@ internal sealed class MetadataLowerer
                 FirstGenericParam = firstGp,
                 InitOrConstRef = EishoFormat.NoneIndex
             });
+            EmitCustomAttributes(res, ctx, globalTok, g.Syntax?.Attributes);
         }
         b.GlobalDefs.SetSentinel(new GlobalDefRow { FirstGenericParam = (uint)b.GenericParamDefs.Count });
 
@@ -1263,8 +1271,9 @@ internal sealed class MetadataLowerer
         vFlags = FlagHelpers.WithExtAccessibility(vFlags, MapAccessibility(f.ExtensionAccessibility));
         if (f.IsVariadicPack) vFlags |= VarFlags.IsVariadicPack;
         if (f.GenericParameters.Count > 0) vFlags |= VarFlags.IsGenericDef;
-        if (f.Attributes.Count > 0) vFlags |= VarFlags.HasCustomAttrs;
+        if (f.Attributes.Count > 0 || f.Syntax?.Attributes is { Count: > 0 }) vFlags |= VarFlags.HasCustomAttrs;
 
+        var fieldTok = MetaToken.Make(TableId.FieldDef, (uint)b.FieldDefs.Count);
         b.FieldDefs.Add(new FieldDefRow
         {
             NameStr = b.Strings.Add(f.Name.Text),
@@ -1273,9 +1282,10 @@ internal sealed class MetadataLowerer
             FirstGenericParam = firstGp,
             ByteOffset = EishoFormat.NoneIndex
         });
+        EmitCustomAttributes(ctx.Resolution, ctx, fieldTok, f.Syntax?.Attributes);
     }
 
-    private static string? TryExtractImportLibrary(Symbol fn)
+    private static (string? Library, string? Symbol) TryExtractImportInfo(Symbol fn)
     {
         var attrLists = fn switch
         {
@@ -1284,7 +1294,7 @@ internal sealed class MetadataLowerer
             _ => null
         };
         if (attrLists is null)
-            return null;
+            return (null, null);
 
         for (int i = 0; i < attrLists.Count; i++)
         {
@@ -1297,21 +1307,74 @@ internal sealed class MetadataLowerer
                 if (dot >= 0) name = name[(dot + 1)..];
                 if (!string.Equals(name, "Import", StringComparison.Ordinal))
                     continue;
-                if (app.Arguments.Count > 0 && app.Arguments[0] is LiteralExpression lit)
-                {
-                    string raw = lit.ValueWithoutSuffix;
-                    if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
-                        return raw[1..^1];
-                    return raw;
-                }
+                string? lib = app.Arguments.Count > 0 ? ExtractAttrString(app.Arguments[0]) : null;
+                string? sym = app.Arguments.Count > 1 ? ExtractAttrString(app.Arguments[1]) : null;
+                return (lib, sym);
             }
         }
-        return null;
+        return (null, null);
+    }
+
+    private static string? ExtractAttrString(Expression expr)
+    {
+        if (expr is not LiteralExpression lit)
+            return null;
+        string raw = lit.ValueWithoutSuffix;
+        if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
+            return raw[1..^1];
+        return raw;
+    }
+
+    private static void EmitCallableCustomAttributes(ResolutionContext res, LoweringContext ctx, MetaToken funcTok, Symbol fn)
+    {
+        var attrLists = fn switch
+        {
+            FunctionSymbol fs => fs.Syntax?.Attributes,
+            MethodSymbol ms => ms.Syntax?.Attributes,
+            _ => null
+        };
+        EmitCustomAttributes(res, ctx, funcTok, attrLists);
+    }
+
+    private static void EmitCustomAttributes(ResolutionContext res, LoweringContext ctx, MetaToken targetTok, IReadOnlyList<AttributeListSyntax>? attrLists)
+    {
+        if (attrLists is not { Count: > 0 })
+            return;
+
+        var b = ctx.Builder;
+        for (int i = 0; i < attrLists.Count; i++)
+        {
+            var attrs = attrLists[i].Attributes;
+            for (int j = 0; j < attrs.Count; j++)
+            {
+                var app = attrs[j];
+                string attrName = ResolutionContext.GetSymbolName(app.Name).Last.Text;
+                var attrTok = FindAttrTokenByName(res, ctx, attrName);
+                if (attrTok.IsNull)
+                {
+                    attrTok = b.MemberRefs.Add(new MemberRefRow
+                    {
+                        Parent = MetaToken.Null,
+                        NameStr = b.Strings.Add(attrName),
+                        TargetKind = (ushort)TableId.AttrDef
+                    });
+                }
+
+                uint valBlob = EncodeAttributeApplication(ctx, app);
+                b.CustomAttributes.Add(new CustomAttributeRow
+                {
+                    Target = targetTok,
+                    AttrToken = attrTok,
+                    ValueBlob = valBlob
+                });
+            }
+        }
     }
 
     private static uint EncodeAttributeApplication(LoweringContext ctx, AttributeApplication app)
     {
         var b = ctx.Builder;
+        var res = ctx.Resolution;
         var posArgs = new List<AttrTypedValue>(app.Arguments.Count);
         foreach (var arg in app.Arguments)
         {
@@ -1327,12 +1390,69 @@ internal sealed class MetadataLowerer
                     _ => AttrTypedValue.FromStr(b.UserStrings.Add(lit.Literal.Value))
                 });
             }
+            else if (TryEncodeEnumVariantAttributeArg(res, ctx, arg, out var enumTv))
+            {
+                posArgs.Add(enumTv);
+            }
+            else if (res.TryGetConstantValue(arg, out var cv) && cv.Kind != MahoConstKind.None)
+            {
+                posArgs.Add(cv.Kind switch
+                {
+                    MahoConstKind.Bool => AttrTypedValue.FromBool(cv.AsBool),
+                    MahoConstKind.Int => AttrTypedValue.FromI32(unchecked((int)cv.AsInt)),
+                    MahoConstKind.Float => AttrTypedValue.FromF64(cv.AsFloat),
+                    MahoConstKind.Str => AttrTypedValue.FromStr(b.UserStrings.Add(cv.AsStr)),
+                    MahoConstKind.Char => AttrTypedValue.FromChar(unchecked((uint)cv.AsChar)),
+                    _ => AttrTypedValue.Unit
+                });
+            }
             else
             {
                 posArgs.Add(AttrTypedValue.Unit);
             }
         }
         return b.Blobs.Add(CustomAttributeCodec.Encode(new CustomAttributeValue(CustomAttributeCodec.CurrentVersion, posArgs, [])));
+    }
+
+    private static bool TryEncodeEnumVariantAttributeArg(ResolutionContext res, LoweringContext ctx, Expression arg, out AttrTypedValue value)
+    {
+        value = AttrTypedValue.Unit;
+        EnumVariantSymbol? variant = null;
+        if (res.ResolvedTree.TryGetReference(arg, out var argH) && res.GetSymbol(argH) is EnumVariantSymbol evDirect)
+        {
+            variant = evDirect;
+        }
+        else if (arg is MemberAccessExpression mae)
+        {
+            string variantName = mae.Identifier.Value;
+            string typeName = mae.Expression switch
+            {
+                IdentifierNameExpression id => id.Identifier.Value,
+                MemberAccessExpression parentMae => parentMae.Identifier.Value,
+                _ => string.Empty
+            };
+            if (!string.IsNullOrEmpty(typeName))
+            {
+                foreach (var ev in res.EnumVariantSymbols)
+                {
+                    if (!string.Equals(ev.Name.Text, variantName, StringComparison.Ordinal))
+                        continue;
+                    var owner = res.GetSymbol(ev.ContainingType);
+                    if (owner is not null && string.Equals(owner.Name.Text, typeName, StringComparison.Ordinal))
+                    {
+                        variant = ev;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (variant is null)
+            return false;
+
+        MetaToken enumTok = GetOrCreateTypeToken(ctx, variant.ContainingType);
+        value = AttrTypedValue.FromEnum(enumTok, AttrTypedValue.FromU32(unchecked((uint)variant.DiscriminantValue)));
+        return true;
     }
 
     private static MetaToken FindAttrTokenByName(ResolutionContext res, LoweringContext ctx, string name)

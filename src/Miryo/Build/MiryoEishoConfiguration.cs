@@ -3,6 +3,80 @@ using System.Collections.Generic;
 
 namespace Miryo.Build;
 
+/// <summary>Named optimization preference for native code generation via LLVM.</summary>
+public enum MiryoOptimizationPreference
+{
+    Blended,
+    Size,
+    Speed
+}
+
+/// <summary>Parses and maps build optimization preferences to Clang/LLVM optimization flags.</summary>
+public static class MiryoOptimization
+{
+    /// <summary>Parses a named optimization preference (<c>Blended</c>, <c>Size</c>, or <c>Speed</c>), case-insensitively.</summary>
+    public static bool TryParsePreference(string? raw, out MiryoOptimizationPreference preference)
+    {
+        preference = MiryoOptimizationPreference.Blended;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        switch (raw.Trim().ToLowerInvariant())
+        {
+            case "blended":
+                preference = MiryoOptimizationPreference.Blended;
+                return true;
+            case "size":
+                preference = MiryoOptimizationPreference.Size;
+                return true;
+            case "speed":
+                preference = MiryoOptimizationPreference.Speed;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Resolves an optional optimization setting to a Clang/LLVM optimization flag (<c>-O0</c>, <c>-O1</c>,
+    /// <c>-O2</c>, <c>-O3</c>, <c>-Os</c>, or <c>-Oz</c>).
+    /// Defaults to <c>-O2</c> (<see cref="MiryoOptimizationPreference.Blended"/>) for release builds and <c>-O0</c> for debug builds.
+    /// </summary>
+    public static bool TryResolveFlag(string? raw, bool isRelease, out string clangFlag, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            clangFlag = isRelease ? "-O2" : "-O0";
+            return true;
+        }
+
+        string key = raw.Trim().ToLowerInvariant();
+        if (key.StartsWith('-'))
+            key = key[1..];
+
+        clangFlag = key switch
+        {
+            "blended" => "-O2",
+            "size" => "-Oz",
+            "speed" => "-O3",
+            "debug" or "none" or "o0" => "-O0",
+            "o1" => "-O1",
+            "o2" => "-O2",
+            "o3" => "-O3",
+            "os" => "-Os",
+            "oz" => "-Oz",
+            _ => string.Empty
+        };
+
+        if (clangFlag.Length == 0)
+        {
+            error = $"Invalid optimization value '{raw}'. Expected 'Blended', 'Size', 'Speed', or an LLVM level ('O0', 'O1', 'O2', 'O3', 'Os', 'Oz').";
+            return false;
+        }
+        return true;
+    }
+}
+
 /// <summary>Output packaging mode for Eisho builds.</summary>
 public enum MiryoEmitMode
 {

@@ -1,0 +1,61 @@
+using Std.Runtime;
+using Std.Memory;
+
+namespace Std.Text;
+
+// Lightweight zero-allocation formatting sink backed by caller-provided memory.
+public struct FormatBuffer : ExplicitCast<UInt8[]&>
+{
+    internal ptr: UInt8 mut*;
+    internal len: NUInt;
+    internal cap: NUInt;
+
+    public Len: NUInt => this.len;
+    public Capacity: NUInt => this.cap;
+
+    public unsafeonly func FromRawParts(ptr: UInt8 mut*, cap: NUInt) -> FormatBuffer
+    {
+        return new FormatBuffer { ptr = ptr, len = 0, cap = cap };
+    }
+
+    public func WriteByte(this mut&, b: UInt8) -> ()
+    {
+        if (this->len >= this->cap)
+            return;
+
+        unsafe
+        {
+            let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut(this->ptr, this->cap);
+            SliceWriteUninit::<UInt8>(slice, this->len, b);
+        }
+        this->len = this->len + 1;
+    }
+
+    public func WriteBytes(this mut&, bytes: UInt8[]&) -> ()
+    {
+        let avail: NUInt = this->cap - this->len;
+        let mut count: NUInt = bytes->Length;
+        if (count > avail)
+            count = avail;
+        if (count == 0)
+            return;
+
+        unsafe
+        {
+            let dst: Struct mut* = PtrFromAddressMut::<Struct>(this->ptr.address + this->len);
+            let src: Struct* = (bytes as UInt8*) as Struct*;
+            MemoryCopy(dst, src, count);
+        }
+        this->len = this->len + count;
+    }
+
+    public func WriteStr(this mut&, text: Str&) -> ()
+    {
+        this->WriteBytes(text as UInt8[]&);
+    }
+
+    func ExplicitCast.Cast(this&) -> UInt8[]&
+    {
+        unsafe { return Slice<UInt8>.FromRawParts(this->ptr as UInt8*, this->len); }
+    }
+}

@@ -1,0 +1,73 @@
+namespace Std.Text;
+
+/// <summary>Structured JSON value representation for LSP, index.json, and config files.</summary>
+public enum JsonValue
+{
+    Null,
+    Bool(value: Bool),
+    Number(value: Float64),
+    Str(value: String);
+}
+
+/// <summary>JSON string escaping and primitive serialization helpers.</summary>
+public struct Json
+{
+    public func WriteEscapedBytes(bytes: UInt8[]&, out: String mut&) -> ()
+    {
+        out->PushByte(34); // '"'
+        let mut i: NUInt = 0;
+        while (i < bytes->Length)
+        {
+            let b: UInt8 = bytes[i];
+            if (b == 34)
+            {
+                out->PushStr("\\\"");
+            }
+            else if (b == 92)
+            {
+                out->PushStr("\\\\");
+            }
+            else if (b == 10)
+            {
+                out->PushStr("\\n");
+            }
+            else if (b == 13)
+            {
+                out->PushStr("\\r");
+            }
+            else if (b == 9)
+            {
+                out->PushStr("\\t");
+            }
+            else
+            {
+                out->PushByte(b);
+            }
+            i = i + 1;
+        }
+        out->PushByte(34);
+    }
+
+    public func WriteEscapedString(text: Str&, out: String mut&) -> () =>
+        Json.WriteEscapedBytes(text as UInt8[]&, out);
+
+    public func StringifyPrimitive(val: JsonValue&, out: String mut&) -> ()
+    {
+        match (*val)
+        {
+            Null => { out->PushStr("null"); },
+            Bool(b) => { out->PushStr(if (b) { "true" } else { "false" }); },
+            Number(n) =>
+            {
+                let mut raw: StackBuf256 = StackBuf256.Zero();
+                unsafe
+                {
+                    let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
+                    FormatFloat64(n, &fb);
+                    out->PushBytes(fb as UInt8[]&);
+                }
+            },
+            Str(s) => { Json.WriteEscapedBytes((&s) as UInt8[]&, out); }
+        };
+    }
+}

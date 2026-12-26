@@ -980,6 +980,19 @@ internal sealed partial class DiagnosticsManager
         builder.Report();
     }
 
+    /// <summary> Reports a safe <c>Transmute</c> call between types that are not an equal-width integer/float scalar pair. </summary>
+    public void ReportInvalidTransmute(
+        TextSpan span,
+        string sourceTypeName,
+        string targetTypeName,
+        SourceText? source = null)
+    {
+        BuildError("MH2048", $"safe 'Transmute' does not support reinterpreting '{sourceTypeName}' as '{targetTypeName}'", span, source)
+            .WithPrimaryLabel(span, "only equal-width integer and floating-point scalar pairs are currently allowed in safe 'Transmute'", source)
+            .WithHelp("use equal-width integer/float scalar types (e.g. 'UInt64' to 'Float64'), or call 'unsafe { ReinterpAs::<TSrc, TDst>(value) }' for arbitrary same-size reinterpretation")
+            .Report();
+    }
+
     /// <summary> Reports a missing or uninferred generic/literal argument on a direct invocation or reference. </summary>
     public void ReportMissingGenericArguments(
         TextSpan span,
@@ -1186,6 +1199,26 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "invalid export declaration", source)
             .Report();
 
+    /// <summary> Reports a brace initializer without <c>new</c> targeting a non-variant or non-struct enum variant. </summary>
+    public void ReportInvalidVariantCreationTarget(
+        TextSpan span,
+        string targetDisplay,
+        bool isTypeTarget,
+        bool isNonStructVariant = false,
+        SourceText? source = null)
+    {
+        var builder = isNonStructVariant
+            ? BuildError("MH0630", $"enum variant '{targetDisplay}' is not a struct variant and cannot be constructed with '{{ ... }}'", span, source)
+                .WithPrimaryLabel(span, $"'{targetDisplay}' does not accept field initializers", source)
+            : BuildError("MH0630", $"'{targetDisplay}' is not an enum variant; brace initialization without 'new' is only valid for struct enum variants", span, source)
+                .WithPrimaryLabel(span, $"'{targetDisplay}' is not an enum variant", source);
+
+        if (isTypeTarget)
+            builder.WithHelp($"use 'new {targetDisplay} {{ ... }}' to construct a value of this type");
+
+        builder.Report();
+    }
+
     /// <summary> Reports unreachable or dead code after an unconditional control transfer. </summary>
     public void ReportUnreachableCode(TextSpan span, SourceText? source = null) =>
         BuildWarning("MH3004", "unreachable code detected", span, source)
@@ -1219,5 +1252,13 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(redundantSpan, $"can be simplified to '{simplifiedName}'", source)
             .WithHelp($"simplify to '{simplifiedName}'")
             .WithSuggestion($"simplify to '{simplifiedName}'", redundantSpan, string.Empty, source)
+            .Report();
+
+    /// <summary> Reports an unnecessary <c>using</c> directive that is unused, duplicated, or already covered by an enclosing namespace (Hint severity). </summary>
+    public void ReportUnnecessaryUsingDirective(TextSpan span, string namespaceName, SourceText? source = null) =>
+        BuildHint("MH4004", $"using directive '{namespaceName}' is unnecessary", span, source)
+            .WithPrimaryLabel(span, "using directive is unnecessary", source)
+            .WithHelp($"remove unused 'using {namespaceName};'")
+            .WithSuggestion($"remove 'using {namespaceName};'", span, string.Empty, source)
             .Report();
 }

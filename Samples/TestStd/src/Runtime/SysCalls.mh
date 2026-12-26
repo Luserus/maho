@@ -1,0 +1,2001 @@
+using Std.Runtime.Platform;
+
+namespace Std.Runtime;
+
+// Ordinary Maho wrappers over Std.Runtime.Platform.<OS> selected via deferred #if/#elif/#else.
+// Non-target OS structs lower to abort stubs and dead #if branches are pruned by eil2llvmir.
+
+func MapPosixProt(prot: MemProt) -> Int32
+{
+    return match (prot)
+    {
+        None => 0,
+        Read => 1,
+        Write => 2,
+        ReadWrite => 3,
+        Exec => 4,
+        ReadExec => 5,
+        ReadWriteExec => 7
+    };
+}
+
+func MapPosixWhence(whence: SeekWhence) -> Int32
+{
+    return match (whence)
+    {
+        Start => 0,
+        Current => 1,
+        End => 2
+    };
+}
+
+func MapWindowsProtect(prot: MemProt) -> UInt32
+{
+    return match (prot)
+    {
+        None => Windows.PAGE_NOACCESS,
+        Read => Windows.PAGE_READONLY,
+        Write => Windows.PAGE_READWRITE,
+        ReadWrite => Windows.PAGE_READWRITE,
+        Exec => Windows.PAGE_EXECUTE,
+        ReadExec => Windows.PAGE_EXECUTE_READ,
+        ReadWriteExec => Windows.PAGE_EXECUTE_READWRITE
+    };
+}
+
+// Tier 1: Execution, Standard Streams, and Virtual Memory
+public unsafeonly func SysExit(code: Int32) -> Never
+{
+    #if LINUX
+        Linux._exit(code);
+    #elif MACOS
+        MacOs._exit(code);
+    #elif WINDOWS
+        Windows.ExitProcess(code as UInt32);
+    #elif WASI
+        Wasi.proc_exit(code);
+    #else
+        Linux.abort();
+    #endif
+}
+
+public unsafeonly func SysAbort() -> Never
+{
+    #if LINUX
+        Linux.abort();
+    #elif MACOS
+        MacOs.abort();
+    #elif WINDOWS
+        Windows.ExitProcess(134);
+    #elif WASI
+        Wasi.proc_exit(134);
+    #else
+        Linux.abort();
+    #endif
+}
+
+public unsafeonly func SysStdHandle(kind: StreamKind, outHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let fd: NUInt = match (kind)
+        {
+            Stdin => 0,
+            Stdout => 1,
+            Stderr => 2
+        };
+        *outHandle = fd;
+        return SysError.Ok;
+    #elif MACOS
+        let fd: NUInt = match (kind)
+        {
+            Stdin => 0,
+            Stdout => 1,
+            Stderr => 2
+        };
+        *outHandle = fd;
+        return SysError.Ok;
+    #elif WINDOWS
+        let id: Int32 = match (kind)
+        {
+            Stdin => Windows.STD_INPUT_HANDLE,
+            Stdout => Windows.STD_OUTPUT_HANDLE,
+            Stderr => Windows.STD_ERROR_HANDLE
+        };
+        *outHandle = Windows.GetStdHandle(id);
+        return SysError.Ok;
+    #elif WASI
+        let fd: NUInt = match (kind)
+        {
+            Stdin => 0,
+            Stdout => 1,
+            Stderr => 2
+        };
+        *outHandle = fd;
+        return SysError.Ok;
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysWrite(handle: NUInt, buf: Struct*, len: NUInt, outWritten: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let written: NInt = Linux.write(handle as Int32, buf, len);
+        if (written < 0)
+        {
+            *outWritten = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outWritten = written as NUInt;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let written: NInt = MacOs.write(handle as Int32, buf, len);
+        if (written < 0)
+        {
+            *outWritten = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outWritten = written as NUInt;
+            return SysError.Ok;
+        }
+    #elif WINDOWS
+        let mut written32: UInt32 = 0;
+        let ok: Int32 = Windows.WriteFile(handle, buf, len as UInt32, (&written32) as UInt32 mut*, PtrFromAddressMut::<Struct>(0));
+        if (ok == 0)
+        {
+            *outWritten = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outWritten = written32 as NUInt;
+            return SysError.Ok;
+        }
+    #else
+        *outWritten = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysRead(handle: NUInt, buf: Struct mut*, len: NUInt, outRead: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let got: NInt = Linux.read(handle as Int32, buf, len);
+        if (got < 0)
+        {
+            *outRead = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outRead = got as NUInt;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let got: NInt = MacOs.read(handle as Int32, buf, len);
+        if (got < 0)
+        {
+            *outRead = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outRead = got as NUInt;
+            return SysError.Ok;
+        }
+    #elif WINDOWS
+        let mut got32: UInt32 = 0;
+        let ok: Int32 = Windows.ReadFile(handle, buf, len as UInt32, (&got32) as UInt32 mut*, PtrFromAddressMut::<Struct>(0));
+        if (ok == 0)
+        {
+            *outRead = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outRead = got32 as NUInt;
+            return SysError.Ok;
+        }
+    #else
+        *outRead = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysPageSize() -> NUInt
+{
+    #if LINUX
+        let p: Int32 = Linux.getpagesize();
+        return if (p > 0) { p as NUInt } else { 4096 };
+    #elif MACOS
+        let p: Int32 = MacOs.getpagesize();
+        return if (p > 0) { p as NUInt } else { 4096 };
+    #else
+        return 4096;
+    #endif
+}
+
+public unsafeonly func SysVirtualAlloc(hintAddr: Struct mut*, size: NUInt, prot: MemProt, outAddr: (Struct mut*) mut*) -> SysError
+{
+    #if LINUX
+        let zeroAddr: NUInt = 0;
+        let mapFailed: NUInt = ~zeroAddr;
+        let flags: Int32 = Linux.MAP_PRIVATE | Linux.MAP_ANONYMOUS;
+        let p: Struct mut* = Linux.mmap(hintAddr, size, MapPosixProt(prot), flags, -1, 0);
+        if (p.address == mapFailed)
+        {
+            *outAddr = PtrFromAddressMut::<Struct>(0);
+            return SysError.OutOfMemory;
+        }
+        else
+        {
+            *outAddr = p;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let zeroAddr: NUInt = 0;
+        let mapFailed: NUInt = ~zeroAddr;
+        let flags: Int32 = MacOs.MAP_PRIVATE | MacOs.MAP_ANON;
+        let p: Struct mut* = MacOs.mmap(hintAddr, size, MapPosixProt(prot), flags, -1, 0);
+        if (p.address == mapFailed)
+        {
+            *outAddr = PtrFromAddressMut::<Struct>(0);
+            return SysError.OutOfMemory;
+        }
+        else
+        {
+            *outAddr = p;
+            return SysError.Ok;
+        }
+    #elif WINDOWS
+        let allocFlags: UInt32 = Windows.MEM_COMMIT | Windows.MEM_RESERVE;
+        let p: Struct mut* = Windows.VirtualAlloc(hintAddr, size, allocFlags, MapWindowsProtect(prot));
+        if (p.address == 0)
+        {
+            *outAddr = PtrFromAddressMut::<Struct>(0);
+            return SysError.OutOfMemory;
+        }
+        else
+        {
+            *outAddr = p;
+            return SysError.Ok;
+        }
+    #else
+        *outAddr = PtrFromAddressMut::<Struct>(0);
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysVirtualFree(addr: Struct mut*, size: NUInt) -> SysError
+{
+    #if LINUX
+        let rc: Int32 = Linux.munmap(addr, size);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let rc: Int32 = MacOs.munmap(addr, size);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif WINDOWS
+        let ok: Int32 = Windows.VirtualFree(addr, 0, Windows.MEM_RELEASE);
+        return if (ok != 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysVirtualProtect(addr: Struct mut*, size: NUInt, prot: MemProt) -> SysError
+{
+    #if LINUX
+        let rc: Int32 = Linux.mprotect(addr, size, MapPosixProt(prot));
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let rc: Int32 = MacOs.mprotect(addr, size, MapPosixProt(prot));
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif WINDOWS
+        let mut oldProt: UInt32 = 0;
+        let ok: Int32 = Windows.VirtualProtect(addr, size, MapWindowsProtect(prot), (&oldProt) as UInt32 mut*);
+        return if (ok != 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+// Fixed-size 1024-byte stack scratch buffer for zero-alloc POSIX NUL-terminated paths and env names.
+struct CStrBuf256
+{
+    a0: UInt64; a1: UInt64; a2: UInt64; a3: UInt64; a4: UInt64; a5: UInt64; a6: UInt64; a7: UInt64;
+    b0: UInt64; b1: UInt64; b2: UInt64; b3: UInt64; b4: UInt64; b5: UInt64; b6: UInt64; b7: UInt64;
+    c0: UInt64; c1: UInt64; c2: UInt64; c3: UInt64; c4: UInt64; c5: UInt64; c6: UInt64; c7: UInt64;
+    d0: UInt64; d1: UInt64; d2: UInt64; d3: UInt64; d4: UInt64; d5: UInt64; d6: UInt64; d7: UInt64;
+
+    internal func Zero() -> CStrBuf256
+    {
+        return new CStrBuf256
+        {
+            a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0,
+            b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0,
+            c0 = 0, c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0, c6 = 0, c7 = 0,
+            d0 = 0, d1 = 0, d2 = 0, d3 = 0, d4 = 0, d5 = 0, d6 = 0, d7 = 0
+        };
+    }
+}
+
+struct CStrBuf1024
+{
+    p0: CStrBuf256;
+    p1: CStrBuf256;
+    p2: CStrBuf256;
+    p3: CStrBuf256;
+
+    internal func Zero() -> CStrBuf1024
+    {
+        return new CStrBuf1024
+        {
+            p0 = CStrBuf256.Zero(),
+            p1 = CStrBuf256.Zero(),
+            p2 = CStrBuf256.Zero(),
+            p3 = CStrBuf256.Zero()
+        };
+    }
+
+    internal unsafeonly func AsMutPtr(this&) -> UInt8 mut*
+    {
+        return PtrFromAddressMut::<UInt8>((this as Struct*).address);
+    }
+}
+
+struct PipeFds
+{
+    internal readFd: Int32;
+    internal writeFd: Int32;
+}
+
+unsafeonly func CopyToCStr1024(src: UInt8*, len: NUInt, dst: UInt8 mut*) -> Bool
+{
+    if (len >= 1024)
+    {
+        return false;
+    }
+    else
+    {
+        if (len > 0)
+        {
+            MemoryCopy(dst as Struct mut*, src as Struct*, len);
+        }
+        else
+        {
+        }
+        let nulPtr: UInt8 mut* = PtrFromAddressMut::<UInt8>((dst as Struct*).address + len);
+        *nulPtr = 0;
+        return true;
+    }
+}
+
+unsafeonly func CStrLen(ptr: UInt8*) -> NUInt
+{
+    let mut n: NUInt = 0;
+    while (*PtrFromAddress::<UInt8>((ptr as Struct*).address + n) != 0)
+        n = n + 1;
+    return n;
+}
+
+unsafeonly func MapPosixOpenFlagsLinux(access: OpenAccess, disp: CreateDisposition) -> Int32
+{
+    let mut flags: Int32 = match (access)
+    {
+        Read => Linux.O_RDONLY,
+        Write => Linux.O_WRONLY,
+        ReadWrite => Linux.O_RDWR,
+        Append => Linux.O_WRONLY | Linux.O_APPEND,
+        WriteAppend => Linux.O_WRONLY | Linux.O_APPEND,
+        ReadWriteAppend => Linux.O_RDWR | Linux.O_APPEND
+    };
+    let dFlags: Int32 = match (disp)
+    {
+        OpenExisting => 0,
+        CreateAlways => Linux.O_CREAT | Linux.O_TRUNC,
+        CreateNew => Linux.O_CREAT | Linux.O_EXCL,
+        OpenOrCreate => Linux.O_CREAT,
+        TruncateExisting => Linux.O_TRUNC
+    };
+    return flags | dFlags;
+}
+
+unsafeonly func MapPosixOpenFlagsMac(access: OpenAccess, disp: CreateDisposition) -> Int32
+{
+    let mut flags: Int32 = match (access)
+    {
+        Read => MacOs.O_RDONLY,
+        Write => MacOs.O_WRONLY,
+        ReadWrite => MacOs.O_RDWR,
+        Append => MacOs.O_WRONLY | MacOs.O_APPEND,
+        WriteAppend => MacOs.O_WRONLY | MacOs.O_APPEND,
+        ReadWriteAppend => MacOs.O_RDWR | MacOs.O_APPEND
+    };
+    let dFlags: Int32 = match (disp)
+    {
+        OpenExisting => 0,
+        CreateAlways => MacOs.O_CREAT | MacOs.O_TRUNC,
+        CreateNew => MacOs.O_CREAT | MacOs.O_EXCL,
+        OpenOrCreate => MacOs.O_CREAT,
+        TruncateExisting => MacOs.O_TRUNC
+    };
+    return flags | dFlags;
+}
+
+// Tier 2: Filesystem Handle and Path I/O
+public unsafeonly func SysOpen(
+    pathUtf8: UInt8*,
+    pathLen: NUInt,
+    access: OpenAccess,
+    disposition: CreateDisposition,
+    unixMode: UInt32,
+    outHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+        {
+            *outHandle = 0;
+            return SysError.NameTooLong;
+        }
+        let flags: Int32 = MapPosixOpenFlagsLinux(access, disposition);
+        let fd: Int32 = Linux.open(cstr as UInt8*, flags, unixMode);
+        if (fd < 0)
+        {
+            *outHandle = 0;
+            return SysError.IoError;
+        };
+        *outHandle = fd as NUInt;
+        return SysError.Ok;
+    #elif MACOS
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+        {
+            *outHandle = 0;
+            return SysError.NameTooLong;
+        }
+        let flags: Int32 = MapPosixOpenFlagsMac(access, disposition);
+        let fd: Int32 = MacOs.open(cstr as UInt8*, flags, unixMode);
+        if (fd < 0)
+        {
+            *outHandle = 0;
+            return SysError.IoError;
+        };
+        *outHandle = fd as NUInt;
+        return SysError.Ok;
+    #else
+        *outHandle = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysClose(handle: NUInt) -> SysError
+{
+    #if LINUX
+        let rc: Int32 = Linux.close(handle as Int32);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let rc: Int32 = MacOs.close(handle as Int32);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif WINDOWS
+        let ok: Int32 = Windows.CloseHandle(handle);
+        return if (ok != 0) { SysError.Ok } else { SysError.IoError };
+    #elif WASI
+        let rc: Int32 = Wasi.fd_close(handle as Int32);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSeek(handle: NUInt, offset: Int64, whence: SeekWhence, outPosition: UInt64 mut*) -> SysError
+{
+    #if LINUX
+        let pos: Int64 = Linux.lseek(handle as Int32, offset, MapPosixWhence(whence));
+        if (pos < 0)
+        {
+            *outPosition = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outPosition = pos as UInt64;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let pos: Int64 = MacOs.lseek(handle as Int32, offset, MapPosixWhence(whence));
+        if (pos < 0)
+        {
+            *outPosition = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outPosition = pos as UInt64;
+            return SysError.Ok;
+        }
+    #else
+        *outPosition = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysFlush(handle: NUInt) -> SysError
+{
+    #if LINUX
+        let _rc: Int32 = Linux.fsync(handle as Int32);
+        return SysError.Ok;
+    #elif MACOS
+        let _rc: Int32 = MacOs.fsync(handle as Int32);
+        return SysError.Ok;
+    #elif WASI
+        let _rc: Int32 = Wasi.fd_sync(handle as Int32);
+        return SysError.Ok;
+    #else
+        return SysError.Ok;
+    #endif
+}
+
+public unsafeonly func SysStatHandle(handle: NUInt, outInfo: SysFileInfo mut*) -> SysError => SysError.NotSupported;
+
+// Tier 3: Time, Entropy, and Process Arguments
+public unsafeonly func SysMonotonicNanos(outNanos: UInt64 mut*) -> SysError
+{
+    #if LINUX
+        let mut ts: Linux.Timespec = new Linux.Timespec { tv_sec = 0, tv_nsec = 0 };
+        let rc: Int32 = Linux.clock_gettime(Linux.CLOCK_MONOTONIC, (&ts) as Linux.Timespec mut*);
+        if (rc != 0)
+        {
+            *outNanos = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outNanos = ((ts.tv_sec as UInt64) * 1000000000) + (ts.tv_nsec as UInt64);
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let mut ts: MacOs.Timespec = new MacOs.Timespec { tv_sec = 0, tv_nsec = 0 };
+        let rc: Int32 = MacOs.clock_gettime(MacOs.CLOCK_MONOTONIC, (&ts) as MacOs.Timespec mut*);
+        if (rc != 0)
+        {
+            *outNanos = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outNanos = ((ts.tv_sec as UInt64) * 1000000000) + (ts.tv_nsec as UInt64);
+            return SysError.Ok;
+        }
+    #else
+        *outNanos = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysRealtimeEpochNanos(outSeconds: UInt64 mut*, outNanos: UInt32 mut*) -> SysError
+{
+    #if LINUX
+        let mut ts: Linux.Timespec = new Linux.Timespec { tv_sec = 0, tv_nsec = 0 };
+        let rc: Int32 = Linux.clock_gettime(Linux.CLOCK_REALTIME, (&ts) as Linux.Timespec mut*);
+        if (rc != 0)
+        {
+            *outSeconds = 0;
+            *outNanos = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outSeconds = ts.tv_sec as UInt64;
+            *outNanos = ts.tv_nsec as UInt32;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let mut ts: MacOs.Timespec = new MacOs.Timespec { tv_sec = 0, tv_nsec = 0 };
+        let rc: Int32 = MacOs.clock_gettime(MacOs.CLOCK_REALTIME, (&ts) as MacOs.Timespec mut*);
+        if (rc != 0)
+        {
+            *outSeconds = 0;
+            *outNanos = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outSeconds = ts.tv_sec as UInt64;
+            *outNanos = ts.tv_nsec as UInt32;
+            return SysError.Ok;
+        }
+    #else
+        *outSeconds = 0;
+        *outNanos = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysRandomBytes(buf: Struct mut*, len: NUInt) -> SysError
+{
+    #if LINUX
+        let mut done: NUInt = 0;
+        while (done < len)
+        {
+            let dst: Struct mut* = PtrByteOffsetMut(buf, done);
+            let rc: NInt = Linux.getrandom(dst, len - done, 0);
+            if (rc <= 0)
+                return SysError.IoError;
+            else
+                done = done + (rc as NUInt);
+        }
+        return SysError.Ok;
+    #elif MACOS
+        MacOs.arc4random_buf(buf, len);
+        return SysError.Ok;
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysArgCount() -> NUInt => 0;
+public unsafeonly func SysGetArg(index: NUInt, outPtr: (UInt8*) mut*, outLen: NUInt mut*) -> SysError => SysError.NotSupported;
+
+// Tier 4: Filesystem Path & Directory Operations
+public unsafeonly func SysStatPath(pathUtf8: UInt8*, pathLen: NUInt, followSymlinks: Bool, outInfo: SysFileInfo mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysOpenDir(pathUtf8: UInt8*, pathLen: NUInt, outDirHandle: NUInt mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysReadDir(dirHandle: NUInt, nameBuf: UInt8 mut*, nameBufLen: NUInt, outNameLen: NUInt mut*, outKind: UInt32 mut*, outHasNext: Bool mut*) -> SysError => SysError.NotSupported;
+public unsafeonly func SysCloseDir(dirHandle: NUInt) -> SysError => SysError.NotSupported;
+
+public unsafeonly func SysCreateDir(pathUtf8: UInt8*, pathLen: NUInt, unixMode: UInt32) -> SysError
+{
+    #if LINUX
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (Linux.mkdir(cstr as UInt8*, unixMode) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (MacOs.mkdir(cstr as UInt8*, unixMode) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysRemoveFile(pathUtf8: UInt8*, pathLen: NUInt) -> SysError
+{
+    #if LINUX
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (Linux.unlink(cstr as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (MacOs.unlink(cstr as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysRemoveDir(pathUtf8: UInt8*, pathLen: NUInt) -> SysError
+{
+    #if LINUX
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (Linux.rmdir(cstr as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (MacOs.rmdir(cstr as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysRename(oldPathUtf8: UInt8*, oldPathLen: NUInt, newPathUtf8: UInt8*, newPathLen: NUInt) -> SysError
+{
+    #if LINUX
+        let mut oldBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let mut newBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let oldC: UInt8 mut* = oldBuf.AsMutPtr();
+        let newC: UInt8 mut* = newBuf.AsMutPtr();
+        if (!CopyToCStr1024(oldPathUtf8, oldPathLen, oldC) || !CopyToCStr1024(newPathUtf8, newPathLen, newC))
+            return SysError.NameTooLong;
+        else
+            return if (Linux.rename(oldC as UInt8*, newC as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut oldBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let mut newBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let oldC: UInt8 mut* = oldBuf.AsMutPtr();
+        let newC: UInt8 mut* = newBuf.AsMutPtr();
+        if (!CopyToCStr1024(oldPathUtf8, oldPathLen, oldC) || !CopyToCStr1024(newPathUtf8, newPathLen, newC))
+            return SysError.NameTooLong;
+        else
+            return if (MacOs.rename(oldC as UInt8*, newC as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysCurrentDir(outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let p: UInt8 mut* = Linux.getcwd(outBuf, bufLen);
+        if ((p as Struct*).address == 0)
+        {
+            *outLen = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outLen = CStrLen(p as UInt8*);
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let p: UInt8 mut* = MacOs.getcwd(outBuf, bufLen);
+        if ((p as Struct*).address == 0)
+        {
+            *outLen = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outLen = CStrLen(p as UInt8*);
+            return SysError.Ok;
+        }
+    #else
+        *outLen = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSetCurrentDir(pathUtf8: UInt8*, pathLen: NUInt) -> SysError
+{
+    #if LINUX
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (Linux.chdir(cstr as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut buf: CStrBuf1024 = CStrBuf1024.Zero();
+        let cstr: UInt8 mut* = buf.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, cstr))
+            return SysError.NameTooLong;
+        else
+            return if (MacOs.chdir(cstr as UInt8*) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysCanonicalPath(pathUtf8: UInt8*, pathLen: NUInt, outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let mut inBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let mut tmpOut: CStrBuf1024 = CStrBuf1024.Zero();
+        let inC: UInt8 mut* = inBuf.AsMutPtr();
+        let tmpC: UInt8 mut* = tmpOut.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, inC))
+        {
+            *outLen = 0;
+            return SysError.NameTooLong;
+        }
+        let res: UInt8 mut* = Linux.realpath(inC as UInt8*, tmpC);
+        if ((res as Struct*).address == 0)
+        {
+            *outLen = 0;
+            return SysError.NotFound;
+        }
+        let n: NUInt = CStrLen(res as UInt8*);
+        if (n > bufLen)
+        {
+            *outLen = n;
+            return SysError.NoSpace;
+        }
+        if (n > 0)
+        {
+            MemoryCopy(outBuf as Struct mut*, res as Struct*, n);
+        };
+        *outLen = n;
+        return SysError.Ok;
+    #elif MACOS
+        let mut inBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let mut tmpOut: CStrBuf1024 = CStrBuf1024.Zero();
+        let inC: UInt8 mut* = inBuf.AsMutPtr();
+        let tmpC: UInt8 mut* = tmpOut.AsMutPtr();
+        if (!CopyToCStr1024(pathUtf8, pathLen, inC))
+        {
+            *outLen = 0;
+            return SysError.NameTooLong;
+        }
+        let res: UInt8 mut* = MacOs.realpath(inC as UInt8*, tmpC);
+        if ((res as Struct*).address == 0)
+        {
+            *outLen = 0;
+            return SysError.NotFound;
+        }
+        let n: NUInt = CStrLen(res as UInt8*);
+        if (n > bufLen)
+        {
+            *outLen = n;
+            return SysError.NoSpace;
+        }
+        if (n > 0)
+        {
+            MemoryCopy(outBuf as Struct mut*, res as Struct*, n);
+        };
+        *outLen = n;
+        return SysError.Ok;
+    #else
+        *outLen = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+// Tier 5: Environment & Subprocess Execution
+public unsafeonly func SysEnvGet(nameUtf8: UInt8*, nameLen: NUInt, outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let mut nameBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let nameC: UInt8 mut* = nameBuf.AsMutPtr();
+        if (!CopyToCStr1024(nameUtf8, nameLen, nameC))
+        {
+            *outLen = 0;
+            return SysError.NameTooLong;
+        }
+        let val: UInt8* = Linux.getenv(nameC as UInt8*);
+        if ((val as Struct*).address == 0)
+        {
+            *outLen = 0;
+            return SysError.NotFound;
+        }
+        let n: NUInt = CStrLen(val);
+        if (n > bufLen)
+        {
+            *outLen = n;
+            return SysError.NoSpace;
+        }
+        if (n > 0)
+        {
+            MemoryCopy(outBuf as Struct mut*, val as Struct*, n);
+        };
+        *outLen = n;
+        return SysError.Ok;
+    #elif MACOS
+        let mut nameBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let nameC: UInt8 mut* = nameBuf.AsMutPtr();
+        if (!CopyToCStr1024(nameUtf8, nameLen, nameC))
+        {
+            *outLen = 0;
+            return SysError.NameTooLong;
+        }
+        let val: UInt8* = MacOs.getenv(nameC as UInt8*);
+        if ((val as Struct*).address == 0)
+        {
+            *outLen = 0;
+            return SysError.NotFound;
+        }
+        let n: NUInt = CStrLen(val);
+        if (n > bufLen)
+        {
+            *outLen = n;
+            return SysError.NoSpace;
+        }
+        if (n > 0)
+        {
+            MemoryCopy(outBuf as Struct mut*, val as Struct*, n);
+        };
+        *outLen = n;
+        return SysError.Ok;
+    #else
+        *outLen = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysEnvSet(nameUtf8: UInt8*, nameLen: NUInt, valUtf8: UInt8*, valLen: NUInt) -> SysError
+{
+    #if LINUX
+        let mut nameBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let mut valBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let nameC: UInt8 mut* = nameBuf.AsMutPtr();
+        let valC: UInt8 mut* = valBuf.AsMutPtr();
+        if (!CopyToCStr1024(nameUtf8, nameLen, nameC) || !CopyToCStr1024(valUtf8, valLen, valC))
+            return SysError.NameTooLong;
+        else
+            return if (Linux.setenv(nameC as UInt8*, valC as UInt8*, 1) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut nameBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let mut valBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let nameC: UInt8 mut* = nameBuf.AsMutPtr();
+        let valC: UInt8 mut* = valBuf.AsMutPtr();
+        if (!CopyToCStr1024(nameUtf8, nameLen, nameC) || !CopyToCStr1024(valUtf8, valLen, valC))
+            return SysError.NameTooLong;
+        else
+            return if (MacOs.setenv(nameC as UInt8*, valC as UInt8*, 1) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysCurrentExePath(outBuf: UInt8 mut*, bufLen: NUInt, outLen: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let procSelf: Str& = "/proc/self/exe";
+        let procBytes: UInt8[]& = procSelf as UInt8[]&;
+        let mut pBuf: CStrBuf256 = CStrBuf256.Zero();
+        let pRaw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&pBuf) as Struct*).address);
+        MemoryCopy(pRaw as Struct mut*, (procBytes as UInt8*) as Struct*, procBytes->Length);
+        *PtrFromAddressMut::<UInt8>((pRaw as Struct*).address + procBytes->Length) = 0;
+        let n: NInt = Linux.readlink(pRaw as UInt8*, outBuf, bufLen);
+        if (n < 0)
+        {
+            *outLen = 0;
+            return SysError.IoError;
+        };
+        *outLen = n as NUInt;
+        return SysError.Ok;
+    #else
+        *outLen = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysProcessId() -> UInt64
+{
+    #if LINUX
+        return Linux.getpid() as UInt64;
+    #elif MACOS
+        return MacOs.getpid() as UInt64;
+    #elif WINDOWS
+        return Windows.GetCurrentProcessId() as UInt64;
+    #else
+        return 0;
+    #endif
+}
+
+public unsafeonly func SysPipe(outReadHandle: NUInt mut*, outWriteHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let mut fds: PipeFds = new PipeFds { readFd = 0, writeFd = 0 };
+        let p: Int32 mut* = PtrFromAddressMut::<Int32>(((&fds) as Struct*).address);
+        if (Linux.pipe(p) != 0)
+        {
+            *outReadHandle = 0;
+            *outWriteHandle = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outReadHandle = fds.readFd as NUInt;
+            *outWriteHandle = fds.writeFd as NUInt;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let mut fds: PipeFds = new PipeFds { readFd = 0, writeFd = 0 };
+        let p: Int32 mut* = PtrFromAddressMut::<Int32>(((&fds) as Struct*).address);
+        if (MacOs.pipe(p) != 0)
+        {
+            *outReadHandle = 0;
+            *outWriteHandle = 0;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outReadHandle = fds.readFd as NUInt;
+            *outWriteHandle = fds.writeFd as NUInt;
+            return SysError.Ok;
+        }
+    #else
+        *outReadHandle = 0;
+        *outWriteHandle = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+unsafeonly func ParseIpv4Octets(addrUtf8: UInt8*, addrLen: NUInt, outBytes: UInt8 mut*) -> Bool
+{
+    let mut part: NUInt = 0;
+    let mut val: UInt32 = 0;
+    let mut sawDigit: Bool = false;
+    let mut i: NUInt = 0;
+    while (i < addrLen)
+    {
+        let ch: UInt8 = *PtrFromAddress::<UInt8>((addrUtf8 as Struct*).address + i);
+        if (ch >= 48 && ch <= 57)
+        {
+            val = (val * 10) + ((ch - 48) as UInt32);
+            if (val > 255)
+            {
+                return false;
+            };
+            sawDigit = true;
+        }
+        else
+        {
+            if (ch == 46)
+            {
+                if (!sawDigit || part >= 3)
+                {
+                    return false;
+                };
+                *PtrFromAddressMut::<UInt8>((outBytes as Struct*).address + part) = val as UInt8;
+                part = part + 1;
+                val = 0;
+                sawDigit = false;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        i = i + 1;
+    }
+    if (!sawDigit || part != 3)
+    {
+        return false;
+    };
+    *PtrFromAddressMut::<UInt8>((outBytes as Struct*).address + 3) = val as UInt8;
+    return true;
+}
+
+unsafeonly func BuildSockAddrIn(addrUtf8: UInt8*, addrLen: NUInt, port: UInt16, isMacOs: Bool, family: UInt8, outBuf: UInt8 mut*) -> Bool
+{
+    // struct sockaddr_in (16 bytes): family (2B on Linux, 1B len + 1B family on macOS), big-endian port (2B), IPv4 (4B), zero pad (8B).
+    MemorySet(outBuf as Struct mut*, 0, 16);
+    if (isMacOs)
+    {
+        *outBuf = 16;
+        *PtrFromAddressMut::<UInt8>((outBuf as Struct*).address + 1) = family;
+    }
+    else
+    {
+        *outBuf = family;
+        *PtrFromAddressMut::<UInt8>((outBuf as Struct*).address + 1) = 0;
+    };
+    *PtrFromAddressMut::<UInt8>((outBuf as Struct*).address + 2) = ((port >> 8) & 255) as UInt8;
+    *PtrFromAddressMut::<UInt8>((outBuf as Struct*).address + 3) = (port & 255) as UInt8;
+    let ipDst: UInt8 mut* = PtrFromAddressMut::<UInt8>((outBuf as Struct*).address + 4);
+    return ParseIpv4Octets(addrUtf8, addrLen, ipDst);
+}
+
+public unsafeonly func SysProcessSpawn(config: SysSpawnConfig*, outProcessHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let cfg: SysSpawnConfig = *config;
+        let mut progBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let progC: UInt8 mut* = progBuf.AsMutPtr();
+        if (!CopyToCStr1024(cfg.programUtf8, cfg.programLen, progC))
+        {
+            *outProcessHandle = 0;
+            return SysError.NameTooLong;
+        };
+
+        let mut wdBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let wdC: UInt8 mut* = wdBuf.AsMutPtr();
+        let hasWorkDir: Bool = cfg.workDirLen > 0;
+        if (hasWorkDir)
+        {
+            if (!CopyToCStr1024(cfg.workDirUtf8, cfg.workDirLen, wdC))
+            {
+                *outProcessHandle = 0;
+                return SysError.NameTooLong;
+            };
+        };
+
+        // Pack argv pointer array + NUL-terminated argument strings into one temporary page-mapped block
+        // (freed in parent after fork; replaced by execvp in child).
+        let argCount: NUInt = cfg.argCount;
+        let ptrTableBytes: NUInt = (argCount + 2) * Metadata<UInt8*>.SizeOf();
+        let mut strBytes: NUInt = cfg.programLen + 1;
+        let mut ai: NUInt = 0;
+        while (ai < argCount)
+        {
+            let aLen: NUInt = *PtrFromAddress::<NUInt>((cfg.argsLens as Struct*).address + (ai * Metadata<NUInt>.SizeOf()));
+            strBytes = strBytes + aLen + 1;
+            ai = ai + 1;
+        }
+        let totalBytes: NUInt = ptrTableBytes + strBytes;
+        let mut scratchRaw: Struct mut* = PtrFromAddressMut::<Struct>(0);
+        let aErr: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), totalBytes, MemProt.ReadWrite, (&scratchRaw) as (Struct mut*) mut*);
+        match (aErr)
+        {
+            Ok => { },
+            _ =>
+            {
+                *outProcessHandle = 0;
+                return aErr;
+            }
+        };
+
+        let argvPtrs: (UInt8*) mut* = PtrFromAddressMut::<UInt8*>(scratchRaw.address);
+        let mut strCursor: NUInt = scratchRaw.address + ptrTableBytes;
+
+        // argv[0] = program
+        let argv0: UInt8 mut* = PtrFromAddressMut::<UInt8>(strCursor);
+        if (cfg.programLen > 0)
+        {
+            MemoryCopy(argv0 as Struct mut*, cfg.programUtf8 as Struct*, cfg.programLen);
+        };
+        *PtrFromAddressMut::<UInt8>(strCursor + cfg.programLen) = 0;
+        *argvPtrs = argv0 as UInt8*;
+        strCursor = strCursor + cfg.programLen + 1;
+
+        // argv[1..argCount]
+        ai = 0;
+        while (ai < argCount)
+        {
+            let srcPtr: UInt8* = *PtrFromAddress::<UInt8*>((cfg.argsPtr as Struct*).address + (ai * Metadata<UInt8*>.SizeOf()));
+            let aLen: NUInt = *PtrFromAddress::<NUInt>((cfg.argsLens as Struct*).address + (ai * Metadata<NUInt>.SizeOf()));
+            let dstPtr: UInt8 mut* = PtrFromAddressMut::<UInt8>(strCursor);
+            if (aLen > 0)
+            {
+                MemoryCopy(dstPtr as Struct mut*, srcPtr as Struct*, aLen);
+            };
+            *PtrFromAddressMut::<UInt8>(strCursor + aLen) = 0;
+            *PtrFromAddressMut::<UInt8*>(scratchRaw.address + ((ai + 1) * Metadata<UInt8*>.SizeOf())) = dstPtr as UInt8*;
+            strCursor = strCursor + aLen + 1;
+            ai = ai + 1;
+        };
+        // NULL sentinel
+        *PtrFromAddressMut::<UInt8*>(scratchRaw.address + ((argCount + 1) * Metadata<UInt8*>.SizeOf())) = PtrFromAddress::<UInt8>(0);
+
+        let pid: Int32 = Linux.fork();
+        if (pid < 0)
+        {
+            let _f: SysError = SysVirtualFree(scratchRaw, totalBytes);
+            *outProcessHandle = 0;
+            return SysError.IoError;
+        };
+        if (pid == 0)
+        {
+            if (cfg.stdinHandle != 0)
+            {
+                let _d0: Int32 = Linux.dup2(cfg.stdinHandle as Int32, Linux.STDIN_FILENO);
+                let _c0: Int32 = Linux.close(cfg.stdinHandle as Int32);
+            };
+            if (cfg.stdoutHandle != 1)
+            {
+                let _d1: Int32 = Linux.dup2(cfg.stdoutHandle as Int32, Linux.STDOUT_FILENO);
+                let _c1: Int32 = Linux.close(cfg.stdoutHandle as Int32);
+            };
+            if (cfg.stderrHandle != 2)
+            {
+                let _d2: Int32 = Linux.dup2(cfg.stderrHandle as Int32, Linux.STDERR_FILENO);
+                let _c2: Int32 = Linux.close(cfg.stderrHandle as Int32);
+            };
+            if (hasWorkDir)
+            {
+                let _cd: Int32 = Linux.chdir(wdC as UInt8*);
+            };
+            let _ex: Int32 = Linux.execvp(progC as UInt8*, argvPtrs as (UInt8*)*);
+            Linux._exit(127);
+        };
+
+        let _f2: SysError = SysVirtualFree(scratchRaw, totalBytes);
+        *outProcessHandle = pid as NUInt;
+        return SysError.Ok;
+    #elif MACOS
+        let cfg: SysSpawnConfig = *config;
+        let mut progBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let progC: UInt8 mut* = progBuf.AsMutPtr();
+        if (!CopyToCStr1024(cfg.programUtf8, cfg.programLen, progC))
+        {
+            *outProcessHandle = 0;
+            return SysError.NameTooLong;
+        };
+
+        let mut wdBuf: CStrBuf1024 = CStrBuf1024.Zero();
+        let wdC: UInt8 mut* = wdBuf.AsMutPtr();
+        let hasWorkDir: Bool = cfg.workDirLen > 0;
+        if (hasWorkDir)
+        {
+            if (!CopyToCStr1024(cfg.workDirUtf8, cfg.workDirLen, wdC))
+            {
+                *outProcessHandle = 0;
+                return SysError.NameTooLong;
+            };
+        };
+
+        let argCount: NUInt = cfg.argCount;
+        let ptrTableBytes: NUInt = (argCount + 2) * Metadata<UInt8*>.SizeOf();
+        let mut strBytes: NUInt = cfg.programLen + 1;
+        let mut ai: NUInt = 0;
+        while (ai < argCount)
+        {
+            let aLen: NUInt = *PtrFromAddress::<NUInt>((cfg.argsLens as Struct*).address + (ai * Metadata<NUInt>.SizeOf()));
+            strBytes = strBytes + aLen + 1;
+            ai = ai + 1;
+        }
+        let totalBytes: NUInt = ptrTableBytes + strBytes;
+        let mut scratchRaw: Struct mut* = PtrFromAddressMut::<Struct>(0);
+        let aErr: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), totalBytes, MemProt.ReadWrite, (&scratchRaw) as (Struct mut*) mut*);
+        match (aErr)
+        {
+            Ok => { },
+            _ =>
+            {
+                *outProcessHandle = 0;
+                return aErr;
+            }
+        };
+
+        let argvPtrs: (UInt8*) mut* = PtrFromAddressMut::<UInt8*>(scratchRaw.address);
+        let mut strCursor: NUInt = scratchRaw.address + ptrTableBytes;
+        let argv0: UInt8 mut* = PtrFromAddressMut::<UInt8>(strCursor);
+        if (cfg.programLen > 0)
+        {
+            MemoryCopy(argv0 as Struct mut*, cfg.programUtf8 as Struct*, cfg.programLen);
+        };
+        *PtrFromAddressMut::<UInt8>(strCursor + cfg.programLen) = 0;
+        *argvPtrs = argv0 as UInt8*;
+        strCursor = strCursor + cfg.programLen + 1;
+
+        ai = 0;
+        while (ai < argCount)
+        {
+            let srcPtr: UInt8* = *PtrFromAddress::<UInt8*>((cfg.argsPtr as Struct*).address + (ai * Metadata<UInt8*>.SizeOf()));
+            let aLen: NUInt = *PtrFromAddress::<NUInt>((cfg.argsLens as Struct*).address + (ai * Metadata<NUInt>.SizeOf()));
+            let dstPtr: UInt8 mut* = PtrFromAddressMut::<UInt8>(strCursor);
+            if (aLen > 0)
+            {
+                MemoryCopy(dstPtr as Struct mut*, srcPtr as Struct*, aLen);
+            };
+            *PtrFromAddressMut::<UInt8>(strCursor + aLen) = 0;
+            *PtrFromAddressMut::<UInt8*>(scratchRaw.address + ((ai + 1) * Metadata<UInt8*>.SizeOf())) = dstPtr as UInt8*;
+            strCursor = strCursor + aLen + 1;
+            ai = ai + 1;
+        };
+        *PtrFromAddressMut::<UInt8*>(scratchRaw.address + ((argCount + 1) * Metadata<UInt8*>.SizeOf())) = PtrFromAddress::<UInt8>(0);
+
+        let pid: Int32 = MacOs.fork();
+        if (pid < 0)
+        {
+            let _f: SysError = SysVirtualFree(scratchRaw, totalBytes);
+            *outProcessHandle = 0;
+            return SysError.IoError;
+        };
+        if (pid == 0)
+        {
+            if (cfg.stdinHandle != 0)
+            {
+                let _d0: Int32 = MacOs.dup2(cfg.stdinHandle as Int32, MacOs.STDIN_FILENO);
+                let _c0: Int32 = MacOs.close(cfg.stdinHandle as Int32);
+            };
+            if (cfg.stdoutHandle != 1)
+            {
+                let _d1: Int32 = MacOs.dup2(cfg.stdoutHandle as Int32, MacOs.STDOUT_FILENO);
+                let _c1: Int32 = MacOs.close(cfg.stdoutHandle as Int32);
+            };
+            if (cfg.stderrHandle != 2)
+            {
+                let _d2: Int32 = MacOs.dup2(cfg.stderrHandle as Int32, MacOs.STDERR_FILENO);
+                let _c2: Int32 = MacOs.close(cfg.stderrHandle as Int32);
+            };
+            if (hasWorkDir)
+            {
+                let _cd: Int32 = MacOs.chdir(wdC as UInt8*);
+            };
+            let _ex: Int32 = MacOs.execvp(progC as UInt8*, argvPtrs as (UInt8*)*);
+            MacOs._exit(127);
+        };
+
+        let _f2: SysError = SysVirtualFree(scratchRaw, totalBytes);
+        *outProcessHandle = pid as NUInt;
+        return SysError.Ok;
+    #else
+        *outProcessHandle = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysProcessTryWait(processHandle: NUInt, outExited: Bool mut*, outExitCode: Int32 mut*) -> SysError
+{
+    #if LINUX
+        let mut status: Int32 = 0;
+        let rc: Int32 = Linux.waitpid(processHandle as Int32, (&status) as Int32 mut*, Linux.WNOHANG);
+        if (rc < 0)
+        {
+            *outExited = false;
+            *outExitCode = -1;
+            return SysError.IoError;
+        };
+        if (rc == 0)
+        {
+            *outExited = false;
+            *outExitCode = 0;
+            return SysError.Ok;
+        };
+        *outExited = true;
+        *outExitCode = (status >> 8) & 255;
+        return SysError.Ok;
+    #elif MACOS
+        let mut status: Int32 = 0;
+        let rc: Int32 = MacOs.waitpid(processHandle as Int32, (&status) as Int32 mut*, MacOs.WNOHANG);
+        if (rc < 0)
+        {
+            *outExited = false;
+            *outExitCode = -1;
+            return SysError.IoError;
+        };
+        if (rc == 0)
+        {
+            *outExited = false;
+            *outExitCode = 0;
+            return SysError.Ok;
+        };
+        *outExited = true;
+        *outExitCode = (status >> 8) & 255;
+        return SysError.Ok;
+    #else
+        *outExited = false;
+        *outExitCode = -1;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysProcessWait(processHandle: NUInt, outExitCode: Int32 mut*) -> SysError
+{
+    #if LINUX
+        let mut status: Int32 = 0;
+        let rc: Int32 = Linux.waitpid(processHandle as Int32, (&status) as Int32 mut*, 0);
+        if (rc < 0)
+        {
+            *outExitCode = -1;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outExitCode = (status >> 8) & 255;
+            return SysError.Ok;
+        }
+    #elif MACOS
+        let mut status: Int32 = 0;
+        let rc: Int32 = MacOs.waitpid(processHandle as Int32, (&status) as Int32 mut*, 0);
+        if (rc < 0)
+        {
+            *outExitCode = -1;
+            return SysError.IoError;
+        }
+        else
+        {
+            *outExitCode = (status >> 8) & 255;
+            return SysError.Ok;
+        }
+    #else
+        *outExitCode = -1;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysProcessKill(processHandle: NUInt) -> SysError
+{
+    #if LINUX
+        return if (Linux.kill(processHandle as Int32, 9) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        return if (MacOs.kill(processHandle as Int32, 9) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif WINDOWS
+        return if (Windows.TerminateProcess(processHandle, 1) != 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSleepNanos(nanos: UInt64) -> SysError
+{
+    #if LINUX
+        let req: Linux.Timespec = new Linux.Timespec { tv_sec = (nanos / 1000000000) as Int64, tv_nsec = (nanos % 1000000000) as Int64 };
+        let mut rem: Linux.Timespec = new Linux.Timespec { tv_sec = 0, tv_nsec = 0 };
+        let rc: Int32 = Linux.nanosleep((&req) as Linux.Timespec*, (&rem) as Linux.Timespec mut*);
+        return if (rc == 0) { SysError.Ok } else { SysError.Interrupted };
+    #elif MACOS
+        let req: MacOs.Timespec = new MacOs.Timespec { tv_sec = (nanos / 1000000000) as Int64, tv_nsec = (nanos % 1000000000) as Int64 };
+        let mut rem: MacOs.Timespec = new MacOs.Timespec { tv_sec = 0, tv_nsec = 0 };
+        let rc: Int32 = MacOs.nanosleep((&req) as MacOs.Timespec*, (&rem) as MacOs.Timespec mut*);
+        return if (rc == 0) { SysError.Ok } else { SysError.Interrupted };
+    #elif WINDOWS
+        Windows.Sleep((nanos / 1000000) as UInt32);
+        return SysError.Ok;
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysIsTerminal(handle: NUInt, outIsTty: Bool mut*) -> SysError
+{
+    #if LINUX
+        *outIsTty = Linux.isatty(handle as Int32) != 0;
+        return SysError.Ok;
+    #elif MACOS
+        *outIsTty = MacOs.isatty(handle as Int32) != 0;
+        return SysError.Ok;
+    #else
+        *outIsTty = false;
+        return SysError.NotSupported;
+    #endif
+}
+
+// Tier 6: Concurrency Primitives
+public unsafeonly func SysThreadYield() -> ()
+{
+    #if LINUX
+        let _rc: Int32 = Linux.sched_yield();
+    #elif MACOS
+        let _rc: Int32 = MacOs.sched_yield();
+    #else
+    #endif
+}
+
+public unsafeonly func SysThreadSpawn(entry: Function<Struct mut*, Struct mut*>, arg: Struct mut*, outThreadHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let mut tid: NUInt = 0;
+        let fnPtr: Struct* = Std.Memory.ReinterpAs::<Function<Struct mut*, Struct mut*>, Struct*>(entry);
+        let rc: Int32 = Linux.pthread_create((&tid) as NUInt mut*, PtrFromAddress::<Struct>(0), fnPtr, arg);
+        if (rc != 0)
+        {
+            *outThreadHandle = 0;
+            return SysError.IoError;
+        };
+        *outThreadHandle = tid;
+        return SysError.Ok;
+    #elif MACOS
+        let mut tid: NUInt = 0;
+        let fnPtr: Struct* = Std.Memory.ReinterpAs::<Function<Struct mut*, Struct mut*>, Struct*>(entry);
+        let rc: Int32 = MacOs.pthread_create((&tid) as NUInt mut*, PtrFromAddress::<Struct>(0), fnPtr, arg);
+        if (rc != 0)
+        {
+            *outThreadHandle = 0;
+            return SysError.IoError;
+        };
+        *outThreadHandle = tid;
+        return SysError.Ok;
+    #else
+        *outThreadHandle = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysThreadJoin(threadHandle: NUInt) -> SysError
+{
+    #if LINUX
+        let rc: Int32 = Linux.pthread_join(threadHandle, PtrFromAddressMut::<Struct mut*>(0));
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let rc: Int32 = MacOs.pthread_join(threadHandle, PtrFromAddressMut::<Struct mut*>(0));
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+public unsafeonly func SysFutexWait(addr: UInt32*, expected: UInt32, timeoutNanos: UInt64) -> SysError => SysError.NotSupported;
+public unsafeonly func SysFutexWake(addr: UInt32*, wakeCount: Int32) -> SysError => SysError.NotSupported;
+
+// Tier 7: Networking & I/O Multiplexing
+public unsafeonly func SysSocketCreate(domain: SocketDomain, kind: SocketType, outSocketHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let d: Int32 = match (domain)
+        {
+            IPv4 => Linux.AF_INET,
+            IPv6 => Linux.AF_INET6,
+            Unix => Linux.AF_UNIX,
+            Unknown => -1
+        };
+        let t: Int32 = match (kind)
+        {
+            Stream => Linux.SOCK_STREAM,
+            Datagram => Linux.SOCK_DGRAM,
+            Unknown => -1
+        };
+        if (d < 0 || t < 0)
+        {
+            *outSocketHandle = 0;
+            return SysError.InvalidArgument;
+        };
+        let fd: Int32 = Linux.socket(d, t, 0);
+        if (fd < 0)
+        {
+            *outSocketHandle = 0;
+            return SysError.IoError;
+        };
+        *outSocketHandle = fd as NUInt;
+        return SysError.Ok;
+    #elif MACOS
+        let d: Int32 = match (domain)
+        {
+            IPv4 => MacOs.AF_INET,
+            IPv6 => MacOs.AF_INET6,
+            Unix => MacOs.AF_UNIX,
+            Unknown => -1
+        };
+        let t: Int32 = match (kind)
+        {
+            Stream => MacOs.SOCK_STREAM,
+            Datagram => MacOs.SOCK_DGRAM,
+            Unknown => -1
+        };
+        if (d < 0 || t < 0)
+        {
+            *outSocketHandle = 0;
+            return SysError.InvalidArgument;
+        };
+        let fd: Int32 = MacOs.socket(d, t, 0);
+        if (fd < 0)
+        {
+            *outSocketHandle = 0;
+            return SysError.IoError;
+        };
+        *outSocketHandle = fd as NUInt;
+        return SysError.Ok;
+    #else
+        *outSocketHandle = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketBind(socketHandle: NUInt, addrUtf8: UInt8*, addrLen: NUInt, port: UInt16) -> SysError
+{
+    #if LINUX
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        if (!BuildSockAddrIn(addrUtf8, addrLen, port, false, Linux.AF_INET as UInt8, raw))
+        {
+            return SysError.InvalidArgument;
+        };
+        let rc: Int32 = Linux.bind(socketHandle as Int32, raw as Struct*, 16);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        if (!BuildSockAddrIn(addrUtf8, addrLen, port, true, MacOs.AF_INET as UInt8, raw))
+        {
+            return SysError.InvalidArgument;
+        };
+        let rc: Int32 = MacOs.bind(socketHandle as Int32, raw as Struct*, 16);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketBindUnix(socketHandle: NUInt, pathUtf8: UInt8*, pathLen: NUInt) -> SysError
+{
+    #if LINUX
+        // struct sockaddr_un: 2-byte sun_family + 108-byte sun_path
+        if (pathLen >= 108)
+        {
+            return SysError.NameTooLong;
+        };
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        *raw = Linux.AF_UNIX as UInt8;
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 1) = 0;
+        if (pathLen > 0)
+        {
+            MemoryCopy(PtrByteOffsetMut(raw as Struct mut*, 2), pathUtf8 as Struct*, pathLen);
+        };
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 2 + pathLen) = 0;
+        let rc: Int32 = Linux.bind(socketHandle as Int32, raw as Struct*, 110);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        // struct sockaddr_un on Darwin: 1-byte sun_len + 1-byte sun_family + 104-byte sun_path
+        if (pathLen >= 104)
+        {
+            return SysError.NameTooLong;
+        };
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        *raw = 106;
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 1) = MacOs.AF_UNIX as UInt8;
+        if (pathLen > 0)
+        {
+            MemoryCopy(PtrByteOffsetMut(raw as Struct mut*, 2), pathUtf8 as Struct*, pathLen);
+        };
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 2 + pathLen) = 0;
+        let rc: Int32 = MacOs.bind(socketHandle as Int32, raw as Struct*, 106);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketConnectUnix(socketHandle: NUInt, pathUtf8: UInt8*, pathLen: NUInt) -> SysError
+{
+    #if LINUX
+        if (pathLen >= 108)
+        {
+            return SysError.NameTooLong;
+        };
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        *raw = Linux.AF_UNIX as UInt8;
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 1) = 0;
+        if (pathLen > 0)
+        {
+            MemoryCopy(PtrByteOffsetMut(raw as Struct mut*, 2), pathUtf8 as Struct*, pathLen);
+        };
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 2 + pathLen) = 0;
+        let rc: Int32 = Linux.connect(socketHandle as Int32, raw as Struct*, 110);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        if (pathLen >= 104)
+        {
+            return SysError.NameTooLong;
+        };
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        *raw = 106;
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 1) = MacOs.AF_UNIX as UInt8;
+        if (pathLen > 0)
+        {
+            MemoryCopy(PtrByteOffsetMut(raw as Struct mut*, 2), pathUtf8 as Struct*, pathLen);
+        };
+        *PtrFromAddressMut::<UInt8>((raw as Struct*).address + 2 + pathLen) = 0;
+        let rc: Int32 = MacOs.connect(socketHandle as Int32, raw as Struct*, 106);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketListen(socketHandle: NUInt, backlog: Int32) -> SysError
+{
+    #if LINUX
+        return if (Linux.listen(socketHandle as Int32, backlog) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        return if (MacOs.listen(socketHandle as Int32, backlog) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketAccept(socketHandle: NUInt, outClientHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let fd: Int32 = Linux.accept(socketHandle as Int32, PtrFromAddressMut::<Struct>(0), PtrFromAddressMut::<UInt32>(0));
+        if (fd < 0)
+        {
+            *outClientHandle = 0;
+            return SysError.IoError;
+        };
+        *outClientHandle = fd as NUInt;
+        return SysError.Ok;
+    #elif MACOS
+        let fd: Int32 = MacOs.accept(socketHandle as Int32, PtrFromAddressMut::<Struct>(0), PtrFromAddressMut::<UInt32>(0));
+        if (fd < 0)
+        {
+            *outClientHandle = 0;
+            return SysError.IoError;
+        };
+        *outClientHandle = fd as NUInt;
+        return SysError.Ok;
+    #else
+        *outClientHandle = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketConnect(socketHandle: NUInt, addrUtf8: UInt8*, addrLen: NUInt, port: UInt16) -> SysError
+{
+    #if LINUX
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        if (!BuildSockAddrIn(addrUtf8, addrLen, port, false, Linux.AF_INET as UInt8, raw))
+        {
+            return SysError.InvalidArgument;
+        };
+        let rc: Int32 = Linux.connect(socketHandle as Int32, raw as Struct*, 16);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        let mut buf: CStrBuf256 = CStrBuf256.Zero();
+        let raw: UInt8 mut* = PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address);
+        if (!BuildSockAddrIn(addrUtf8, addrLen, port, true, MacOs.AF_INET as UInt8, raw))
+        {
+            return SysError.InvalidArgument;
+        };
+        let rc: Int32 = MacOs.connect(socketHandle as Int32, raw as Struct*, 16);
+        return if (rc == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketSend(socketHandle: NUInt, buf: Struct*, len: NUInt, outSent: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let n: NInt = Linux.send(socketHandle as Int32, buf, len, 0);
+        if (n < 0)
+        {
+            *outSent = 0;
+            return SysError.IoError;
+        };
+        *outSent = n as NUInt;
+        return SysError.Ok;
+    #elif MACOS
+        let n: NInt = MacOs.send(socketHandle as Int32, buf, len, 0);
+        if (n < 0)
+        {
+            *outSent = 0;
+            return SysError.IoError;
+        };
+        *outSent = n as NUInt;
+        return SysError.Ok;
+    #else
+        *outSent = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketRecv(socketHandle: NUInt, buf: Struct mut*, len: NUInt, outRecv: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let n: NInt = Linux.recv(socketHandle as Int32, buf, len, 0);
+        if (n < 0)
+        {
+            *outRecv = 0;
+            return SysError.IoError;
+        };
+        *outRecv = n as NUInt;
+        return SysError.Ok;
+    #elif MACOS
+        let n: NInt = MacOs.recv(socketHandle as Int32, buf, len, 0);
+        if (n < 0)
+        {
+            *outRecv = 0;
+            return SysError.IoError;
+        };
+        *outRecv = n as NUInt;
+        return SysError.Ok;
+    #else
+        *outRecv = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketShutdown(socketHandle: NUInt, how: Int32) -> SysError
+{
+    #if LINUX
+        return if (Linux.shutdown(socketHandle as Int32, how) == 0) { SysError.Ok } else { SysError.IoError };
+    #elif MACOS
+        return if (MacOs.shutdown(socketHandle as Int32, how) == 0) { SysError.Ok } else { SysError.IoError };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysSocketClose(socketHandle: NUInt) -> SysError => SysClose(socketHandle);
+
+public unsafeonly func SysPoll(fds: SysPollFd mut*, count: NUInt, timeoutMillis: Int64, outReadyCount: NUInt mut*) -> SysError
+{
+    #if LINUX
+        if (count == 0)
+        {
+            *outReadyCount = 0;
+            return SysError.Ok;
+        };
+        let pfd: Linux.PollFd mut* = PtrFromAddressMut::<Linux.PollFd>((fds as Struct*).address);
+        let rc: Int32 = Linux.poll(pfd, count as UInt64, timeoutMillis as Int32);
+        if (rc < 0)
+        {
+            *outReadyCount = 0;
+            return SysError.IoError;
+        };
+        *outReadyCount = rc as NUInt;
+        return SysError.Ok;
+    #elif MACOS
+        if (count == 0)
+        {
+            *outReadyCount = 0;
+            return SysError.Ok;
+        };
+        let pfd: MacOs.PollFd mut* = PtrFromAddressMut::<MacOs.PollFd>((fds as Struct*).address);
+        let rc: Int32 = MacOs.poll(pfd, count as UInt64, timeoutMillis as Int32);
+        if (rc < 0)
+        {
+            *outReadyCount = 0;
+            return SysError.IoError;
+        };
+        *outReadyCount = rc as NUInt;
+        return SysError.Ok;
+    #else
+        *outReadyCount = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+// Hosted libc heap allocation primitives used by Std.Memory.MallocAllocator.
+public unsafeonly func SysHeapAlloc(size: NUInt, align: NUInt) -> Struct mut*
+{
+    #if LINUX
+        if (align <= 16)
+        {
+            return Linux.malloc(size);
+        };
+        let mut effAlign: NUInt = align;
+        if (effAlign < 8)
+        {
+            effAlign = 8;
+        };
+        let mut outPtr: Struct mut* = PtrFromAddressMut::<Struct>(0);
+        let rc: Int32 = Linux.posix_memalign((&outPtr) as (Struct mut*) mut*, effAlign, size);
+        if (rc != 0)
+        {
+            return PtrFromAddressMut::<Struct>(0);
+        };
+        return outPtr;
+    #elif MACOS
+        if (align <= 16)
+        {
+            return MacOs.malloc(size);
+        };
+        let mut effAlign: NUInt = align;
+        if (effAlign < 8)
+        {
+            effAlign = 8;
+        };
+        let mut outPtr: Struct mut* = PtrFromAddressMut::<Struct>(0);
+        let rc: Int32 = MacOs.posix_memalign((&outPtr) as (Struct mut*) mut*, effAlign, size);
+        if (rc != 0)
+        {
+            return PtrFromAddressMut::<Struct>(0);
+        };
+        return outPtr;
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            return Windows.malloc(size);
+        };
+        return Windows._aligned_malloc(size, align);
+    #else
+        return PtrFromAddressMut::<Struct>(0);
+    #endif
+}
+
+public unsafeonly func SysHeapAllocZeroed(size: NUInt, align: NUInt) -> Struct mut*
+{
+    #if LINUX
+        if (align <= 16)
+        {
+            return Linux.calloc(1, size);
+        };
+        let p: Struct mut* = SysHeapAlloc(size, align);
+        if (p.address != 0 && size > 0)
+        {
+            MemorySet(p, 0, size);
+        };
+        return p;
+    #elif MACOS
+        if (align <= 16)
+        {
+            return MacOs.calloc(1, size);
+        };
+        let p: Struct mut* = SysHeapAlloc(size, align);
+        if (p.address != 0 && size > 0)
+        {
+            MemorySet(p, 0, size);
+        };
+        return p;
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            return Windows.calloc(1, size);
+        };
+        let p: Struct mut* = Windows._aligned_malloc(size, align);
+        if (p.address != 0 && size > 0)
+        {
+            MemorySet(p, 0, size);
+        };
+        return p;
+    #else
+        return PtrFromAddressMut::<Struct>(0);
+    #endif
+}
+
+public unsafeonly func SysHeapFree(ptr: Struct*, size: NUInt, align: NUInt) -> ()
+{
+    if (ptr.address == 0)
+    {
+        return;
+    };
+    #if LINUX
+        Linux.free(PtrFromAddressMut::<Struct>(ptr.address));
+    #elif MACOS
+        MacOs.free(PtrFromAddressMut::<Struct>(ptr.address));
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            Windows.free(PtrFromAddressMut::<Struct>(ptr.address));
+        }
+        else
+        {
+            Windows._aligned_free(PtrFromAddressMut::<Struct>(ptr.address));
+        };
+    #else
+    #endif
+}
+
+public unsafeonly func SysHeapRealloc(ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, align: NUInt) -> Struct mut*
+{
+    if (ptr.address == 0)
+    {
+        return SysHeapAlloc(newSize, align);
+    };
+    if (newSize == 0)
+    {
+        SysHeapFree(ptr as Struct*, oldSize, align);
+        return PtrFromAddressMut::<Struct>(0);
+    };
+    #if LINUX
+        if (align <= 16)
+        {
+            return Linux.realloc(ptr, newSize);
+        };
+        let next: Struct mut* = SysHeapAlloc(newSize, align);
+        if (next.address != 0)
+        {
+            let mut copyLen: NUInt = oldSize;
+            if (newSize < copyLen)
+            {
+                copyLen = newSize;
+            };
+            if (copyLen > 0)
+            {
+                MemoryCopy(next, ptr as Struct*, copyLen);
+            };
+            SysHeapFree(ptr as Struct*, oldSize, align);
+        };
+        return next;
+    #elif MACOS
+        if (align <= 16)
+        {
+            return MacOs.realloc(ptr, newSize);
+        };
+        let next: Struct mut* = SysHeapAlloc(newSize, align);
+        if (next.address != 0)
+        {
+            let mut copyLen: NUInt = oldSize;
+            if (newSize < copyLen)
+            {
+                copyLen = newSize;
+            };
+            if (copyLen > 0)
+            {
+                MemoryCopy(next, ptr as Struct*, copyLen);
+            };
+            SysHeapFree(ptr as Struct*, oldSize, align);
+        };
+        return next;
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            return Windows.realloc(ptr, newSize);
+        };
+        return Windows._aligned_realloc(ptr, newSize, align);
+    #else
+        return PtrFromAddressMut::<Struct>(0);
+    #endif
+}

@@ -543,6 +543,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     {
         switch (local)
         {
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                    CheckLocals(br.Statements);
+                break;
             case LocalVariableDeclarationStatement vs:
             {
                 bool isConstVar = vs.Declaration.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);

@@ -163,6 +163,84 @@ internal sealed partial class MahoConstEvaluator
         return trees;
     }
 
+    /// <summary> Evaluates safe <c>const Std.Memory.Transmute&lt;TSrc, TDst&gt;</c> for equal-width integer/float scalar pairs. </summary>
+    private ConstVal EvalTransmute(List<ConstVal> args, SyntaxNode callSite)
+    {
+        if (args.Count != 1 || callSite is not CallExpression call)
+            return ConstVal.NoneVal;
+
+        var (srcType, dstType) = KnownIntrinsics.ResolveTransmuteCallTypes(call, activeContext);
+        if (!KnownIntrinsics.IsValidTransmutePair(
+                srcType,
+                dstType,
+                activeContext,
+                out int bits,
+                out bool srcIsFloat,
+                out _,
+                out bool dstIsFloat,
+                out bool dstIsSigned))
+        {
+            return ConstVal.NoneVal;
+        }
+
+        // ConstVal.FloatVal and EilConst.FloatValue are currently 64-bit IEEE-754 double,
+        // so Float128 transmutes stay deferred to LLVM IR (bitcast i128 <-> fp128) to preserve full 128-bit precision.
+        if (bits == 128 && (srcIsFloat || dstIsFloat))
+            return ConstVal.NoneVal;
+
+        var val = args[0].Deref();
+        if (srcIsFloat && val.Kind != ConstValKind.Float)
+            return ConstVal.NoneVal;
+        if (!srcIsFloat && val.Kind != ConstValKind.Int)
+            return ConstVal.NoneVal;
+
+        switch (bits)
+        {
+            case 8:
+            {
+                byte raw = unchecked((byte)(val.IntVal & 0xFF));
+                return ConstVal.Int(dstIsSigned ? (sbyte)raw : raw);
+            }
+            case 16:
+            {
+                ushort raw = srcIsFloat
+                    ? BitConverter.HalfToUInt16Bits((Half)val.FloatVal)
+                    : unchecked((ushort)(val.IntVal & 0xFFFF));
+                return dstIsFloat
+                    ? ConstVal.Float((double)BitConverter.UInt16BitsToHalf(raw))
+                    : ConstVal.Int(dstIsSigned ? (short)raw : raw);
+            }
+            case 32:
+            {
+                uint raw = srcIsFloat
+                    ? BitConverter.SingleToUInt32Bits((float)val.FloatVal)
+                    : unchecked((uint)(val.IntVal & 0xFFFFFFFF));
+                return dstIsFloat
+                    ? ConstVal.Float(BitConverter.UInt32BitsToSingle(raw))
+                    : ConstVal.Int(dstIsSigned ? (int)raw : raw);
+            }
+            case 64:
+            {
+                ulong raw = srcIsFloat
+                    ? BitConverter.DoubleToUInt64Bits(val.FloatVal)
+                    : unchecked((ulong)(val.IntVal & ulong.MaxValue));
+                return dstIsFloat
+                    ? ConstVal.Float(BitConverter.UInt64BitsToDouble(raw))
+                    : ConstVal.Int(dstIsSigned ? (long)raw : raw);
+            }
+            case 128:
+            {
+                BigInteger mask = (BigInteger.One << 128) - BigInteger.One;
+                BigInteger raw = val.IntVal & mask;
+                if (dstIsSigned && (raw >> 127) != 0)
+                    raw -= BigInteger.One << 128;
+                return ConstVal.Int(raw);
+            }
+            default:
+                return ConstVal.NoneVal;
+        }
+    }
+
     /// <summary> Renders a token stream back into source text, preserving spacing where trivia was present. </summary>
     internal static string RenderTokenList(TokenStream tokens) =>
         tokens.ToSourceString();

@@ -16,6 +16,7 @@ public sealed class LlvmIntrinsicLowerer
 {
     private readonly TargetSpec target;
     private readonly SysMode sysMode;
+    public SysMode SysMode => sysMode;
     private readonly HashSet<string> neededDeclares;
     private readonly List<Eil2LlvmIrDiagnostic> diagnostics;
 
@@ -378,13 +379,20 @@ public sealed class LlvmIntrinsicLowerer
             ir.Line($"{tmp} = ptrtoint ptr {value} to {toType}");
             return tmp;
         }
-        if (fromType.StartsWith('{') && toType.StartsWith('i'))
+        if (fromType.StartsWith('{') && fromType.EndsWith('}') && toType.StartsWith('i'))
         {
+            string inner = fromType[1..^1].Trim();
+            int comma = inner.IndexOf(',');
+            string firstTy = (comma >= 0 ? inner[..comma] : inner).Trim();
             string p = nextTemp();
             ir.Line($"{p} = extractvalue {fromType} {value}, 0");
-            string tmp = nextTemp();
-            ir.Line($"{tmp} = ptrtoint ptr {p} to {toType}");
-            return tmp;
+            if (firstTy == "ptr")
+            {
+                string tmp = nextTemp();
+                ir.Line($"{tmp} = ptrtoint ptr {p} to {toType}");
+                return tmp;
+            }
+            return CoerceInt(ir, p, firstTy, toType, nextTemp);
         }
         return CoerceInt(ir, value, fromType, toType, nextTemp);
     }

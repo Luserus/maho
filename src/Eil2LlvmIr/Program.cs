@@ -27,6 +27,7 @@ public static class Program
         bool verbose = false;
         bool moduleTimingsFlag = false;
         var searchPaths = new List<string>();
+        var extraDefines = new List<string>();
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -44,9 +45,14 @@ public static class Program
                     if (i + 1 >= args.Length) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for -L."); return 2; }
                     searchPaths.Add(args[++i]);
                     break;
-                case "--output" or "--emit-rt" or "--search-path" or "--target" or "--sys-mode" or "--eh" or "--gc" or "--entry-mode" or "--verbosity":
+                case "--output" or "--emit-rt" or "--search-path" or "--target" or "--sys-mode" or "--eh" or "--gc" or "--entry-mode" or "--verbosity" or "--define":
                     Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Option '{arg}' requires '=' syntax (use {arg}=<value>).");
                     return 2;
+                case string opt when opt.StartsWith("--define=", StringComparison.Ordinal):
+                    string defSym = opt["--define=".Length..];
+                    if (string.IsNullOrEmpty(defSym)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --define=."); return 2; }
+                    extraDefines.Add(defSym);
+                    break;
                 case string opt when opt.StartsWith("--output=", StringComparison.Ordinal):
                     outputPath = opt["--output=".Length..];
                     if (string.IsNullOrEmpty(outputPath)) { Console.Error.WriteLine($"error {DiagnosticCodes.InvalidTargetOrOption}: Missing value for --output=."); return 2; }
@@ -201,7 +207,8 @@ public static class Program
 
             var moduleEmitter = new LlvmModuleEmitter();
             var moduleTimings = moduleTimingsFlag ? new Dictionary<string, TimeSpan>(StringComparer.Ordinal) : null;
-            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings);
+            var activeDefines = target.BuildDefaultDefines(sysMode, extraDefines);
+            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings, activeDefines, isLibraryBuild: entryMode == EntryMode.Lib);
 
             if (verifyIr)
                 diagnostics.AddRange(LlvmIrVerifier.Verify(moduleIr, graph.Root.ModuleName));
@@ -310,6 +317,7 @@ public static class Program
             "                                Entry wrapper mode for eirt.ll (default: exe)\n" +
             "  --emit-rt=<path>              Emit companion pure LLVM IR core runtime (eirt.ll / libeirt)\n" +
             "  --verify-ir                   Run structural LLVM IR verification checks\n" +
+            "  --define=<SYM>                Define a symbol for deferred #if/target.defined checks\n" +
             "  --dump-mono                   Print monomorphization / graph summary\n" +
             "  -h, --help                    Show this help");
     }

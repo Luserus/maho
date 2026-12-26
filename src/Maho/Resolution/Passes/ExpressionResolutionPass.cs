@@ -473,6 +473,15 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
             case LocalGotoStatement:
                 break;
+
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                {
+                    Scope branchScope = context.GetSyntaxScope(br, scope);
+                    foreach (var inner in br.Statements)
+                        ResolveLocal(inner, branchScope, containingFunction, expectedReturnType);
+                }
+                break;
         }
     }
 
@@ -1050,6 +1059,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             return;
 
         var constScope = context.GetSyntaxScope(syntax, constant.EnclosingScope);
+        if (syntax.Type is not null && constant.Type.IsResolved)
+            expectedExpressionTypes[syntax.Value] = constant.Type;
         var valType = ResolveExpression(syntax.Value, constScope, default);
 
         if (syntax.Type is null)
@@ -1081,10 +1092,14 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingFunction)
     {
-        var valType = ResolveExpression(declaration.Value, scope, containingFunction);
         var name = ResolutionContext.GetSymbolName(declaration.Identifier).Last;
         var syms = scope[new SymbolName(name)];
         ConstantSymbol? constant = syms.OfType<ConstantSymbol>().FirstOrDefault();
+
+        if (constant is not null && declaration.Type is not null && constant.Type.IsResolved)
+            expectedExpressionTypes[declaration.Value] = constant.Type;
+
+        var valType = ResolveExpression(declaration.Value, scope, containingFunction);
 
         if (constant is not null)
         {

@@ -45,7 +45,41 @@
     },
     "directives": {
       "patterns": [
-        { "name": "meta.preprocessor.pragma.maho", "match": "#pragma\\b.*$" }
+        {
+          "match": "^\\s*(#\\s*pragma)\\b(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.directive.maho" },
+            "2": { "name": "constant.other.directive.maho" },
+            "3": { "name": "constant.other.directive.maho" }
+          }
+        },
+        {
+          "match": "^\\s*(#\\s*(?:define|undef))\\b(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+          "captures": {
+            "1": { "name": "keyword.control.directive.maho" },
+            "2": { "name": "variable.other.constant.preprocessor.maho" }
+          }
+        },
+        {
+          "name": "meta.preprocessor.conditional.maho",
+          "begin": "^\\s*(#\\s*(?:if|elif))\\b",
+          "beginCaptures": {
+            "1": { "name": "keyword.control.directive.maho" }
+          },
+          "end": "(?=//|/\\*|$)",
+          "patterns": [
+            { "name": "constant.language.maho", "match": "\\b(true|false)\\b" },
+            { "name": "keyword.operator.maho", "match": "&&|\\|\\||!" },
+            { "name": "variable.other.constant.preprocessor.maho", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" },
+            { "name": "punctuation.parenthesis.maho", "match": "[()]" }
+          ]
+        },
+        {
+          "match": "^\\s*(#\\s*(?:else|endif))\\b",
+          "captures": {
+            "1": { "name": "keyword.control.directive.maho" }
+          }
+        }
       ]
     },
     "strings": {

@@ -281,6 +281,7 @@ public static partial class MiryoCommandLine
         string? itemName = null;
         bool isRoot = false;
         bool addGitignore = false;
+        bool withSrc = false;
         string? explicitPath = null;
         string? templatePack = null;
         string? configPath = null;
@@ -298,6 +299,9 @@ public static partial class MiryoCommandLine
                     break;
                 case "--add-gitignore":
                     addGitignore = true;
+                    break;
+                case "--with-src":
+                    withSrc = true;
                     break;
                 case "-p":
                     if (i + 1 >= args.Length || args[i + 1].StartsWith('-'))
@@ -414,16 +418,22 @@ public static partial class MiryoCommandLine
                 ["artifact_name"] = ToKebabCase(itemName)
             };
 
-            string templateKey = isLib ? "lib_template" : "bin_template";
-            string projectFileContent = config.GetTemplate(templateKey, templateVars, templatePack);
-
-            string projectFilePath = Path.Combine(targetDir, $"{itemName}.mrpr");
-            File.WriteAllText(projectFilePath, projectFileContent);
-
             string sourcePathKey = isLib ? "lib_source_path" : "bin_source_path";
             string sourceContentKey = isLib ? "lib_source" : "bin_source";
 
             string relSourcePath = config.GetTemplate(sourcePathKey, templateVars, templatePack);
+            if (withSrc && !relSourcePath.Replace('\\', '/').StartsWith("src/", StringComparison.OrdinalIgnoreCase))
+                relSourcePath = "src/" + relSourcePath.TrimStart('/', '\\');
+            else if (!withSrc && relSourcePath.Replace('\\', '/').StartsWith("src/", StringComparison.OrdinalIgnoreCase) && !config.HasCustomTemplate(sourcePathKey, templatePack))
+                relSourcePath = relSourcePath[4..];
+
+            templateVars["entry_file"] = relSourcePath.Replace('\\', '/');
+
+            string templateKey = isLib ? "lib_template" : "bin_template";
+            string projectFileContent = config.GetTemplate(templateKey, templateVars, templatePack);
+            string projectFilePath = Path.Combine(targetDir, $"{itemName}.mrpr");
+            File.WriteAllText(projectFilePath, projectFileContent);
+
             string sourceContent = config.GetTemplate(sourceContentKey, templateVars, templatePack);
 
             string fullSourcePath = Path.Combine(targetDir, relSourcePath);
@@ -517,6 +527,7 @@ public static partial class MiryoCommandLine
         try
         {
             Directory.CreateDirectory(targetDir);
+            Directory.CreateDirectory(Path.Combine(targetDir, "src"));
 
             MiryoConfiguration config = MiryoConfiguration.Load(configPath);
             if (!config.IsLoadedFromDisk && !string.IsNullOrWhiteSpace(config.LoadWarning))
@@ -1046,6 +1057,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("Options:");
         writer.WriteLine("  --root                   (workspace) Mark as root workspace at CWD (or --path) and add .gitignore");
         writer.WriteLine("  -p <dir>, --path=<dir>   Create project or workspace under <dir>");
+        writer.WriteLine("  --with-src               (bin/lib) Place source files under a src/ subdirectory");
         writer.WriteLine("  --add-gitignore          Generate .gitignore even inside a workspace or non-root project");
         writer.WriteLine("  --template=<name>        Use a named template pack from miryo.config ([templates.<name>])");
         writer.WriteLine("  --config=<path>          Specify configuration file for project templates");
@@ -1142,8 +1154,9 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -p <name>, --project=<name>     Build only the specified project and its dependencies");
         writer.WriteLine("  -w <name>, --workspace=<name>   Build all projects within a specific nested workspace");
         writer.WriteLine("  --profile=<name>        Apply a named profile from .mrws Profiles");
-        writer.WriteLine("  --debug                 Build debug binaries into bin/v<version>/debug/ (default)");
-        writer.WriteLine("  --release               Build release binaries into bin/v<version>/release/");
+        writer.WriteLine("  --debug                 Build debug binaries into bin/v<version>/debug/ (default, -O0)");
+        writer.WriteLine("  --release               Build release binaries into bin/v<version>/release/ (default: Blended/-O2)");
+        writer.WriteLine("  --optimize=<pref>       Optimization preference: blended (-O2), size (-Oz), speed (-O3), or O0..O3/Os/Oz");
         writer.WriteLine("  --all                   Build all projects in the workspace");
         writer.WriteLine("  --exclude=<name>        Exclude specific projects from being built");
         writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr/.mhpr file");
@@ -1224,13 +1237,130 @@ public static partial class MiryoCommandLine
     private static string GetBuildBinSubdir(bool isRelease, string runtimeVersion) =>
         Path.Combine(MahoPaths.FormatVersionDir(runtimeVersion), isRelease ? "release" : "debug");
 
-    /// <summary> Writes a padded pipeline stage label to <paramref name="writer"/> without a trailing newline. </summary>
-    private static void StartPipelineStage(TextWriter writer, string stage)
+    private const int PipelineStageColumnWidth = 42;
+
+    /// <summary> Begins a pipeline stage, rendering live elapsed updates in interactive TTYs and printing past-tense completion on finish. </summary>
+    private static PipelineStageScope BeginPipelineStage(
+        TextWriter writer,
+        string activeLabel,
+        string completedLabel,
+        bool useColors,
+        bool isInteractive)
     {
-        const int ColumnWidth = 42;
-        string paddedStage = stage.PadRight(ColumnWidth);
-        writer.Write(paddedStage);
-        writer.Flush();
+        var scope = new PipelineStageScope(writer, activeLabel, completedLabel, useColors, isInteractive);
+        scope.Start();
+        return scope;
+    }
+
+    private sealed class PipelineStageScope : IDisposable
+    {
+        private readonly TextWriter writer;
+        private readonly string activeLabel;
+        private readonly string completedLabel;
+        private readonly bool useColors;
+        private readonly bool isInteractive;
+        private readonly Lock @lock = new();
+        private readonly Stopwatch stopwatch = Stopwatch.StartNew();
+        private Timer? timer;
+        private bool hasActiveLine;
+        private bool completed;
+
+        public TimeSpan Elapsed => stopwatch.Elapsed;
+
+        public PipelineStageScope(
+            TextWriter writer,
+            string activeLabel,
+            string completedLabel,
+            bool useColors,
+            bool isInteractive)
+        {
+            this.writer = writer;
+            this.activeLabel = activeLabel;
+            this.completedLabel = completedLabel;
+            this.useColors = useColors;
+            this.isInteractive = isInteractive;
+        }
+
+        public void Start()
+        {
+            if (!isInteractive)
+                return;
+
+            lock (@lock)
+            {
+                if (completed || timer is not null)
+                    return;
+                RenderActiveLocked();
+                timer = new Timer(_ =>
+                {
+                    lock (@lock)
+                    {
+                        if (completed)
+                            return;
+                        RenderActiveLocked();
+                    }
+                }, null, dueTime: 100, period: 100);
+            }
+        }
+
+        public void Complete(bool success, TimeSpan? elapsedOverride = null)
+        {
+            lock (@lock)
+            {
+                if (completed)
+                    return;
+                completed = true;
+                stopwatch.Stop();
+                timer?.Dispose();
+                timer = null;
+
+                TimeSpan elapsed = elapsedOverride ?? stopwatch.Elapsed;
+                string status = success
+                    ? FormatSuccess("succeeded", useColors)
+                    : $"{FormatFailed("failed", useColors)}   ";
+
+                if (hasActiveLine)
+                {
+                    writer.Write("\r\u001b[2K");
+                    hasActiveLine = false;
+                }
+
+                writer.WriteLine($"{completedLabel.PadRight(PipelineStageColumnWidth)}{status} | {FormatElapsed(elapsed)}");
+                writer.Flush();
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (@lock)
+            {
+                if (completed)
+                    return;
+                completed = true;
+                stopwatch.Stop();
+                timer?.Dispose();
+                timer = null;
+                if (hasActiveLine)
+                {
+                    writer.Write("\r\u001b[2K");
+                    writer.Flush();
+                    hasActiveLine = false;
+                }
+            }
+        }
+
+        private void RenderActiveLocked()
+        {
+            string paddedStage = activeLabel.PadRight(PipelineStageColumnWidth);
+            writer.Write($"\r\u001b[2K{paddedStage}({FormatLiveElapsed(stopwatch.Elapsed)})");
+            writer.Flush();
+            hasActiveLine = true;
+        }
+
+        private static string FormatLiveElapsed(TimeSpan elapsed) =>
+            elapsed.TotalSeconds >= 60
+                ? $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds:00}s"
+                : $"{elapsed.TotalSeconds:0.0}s";
     }
 
     private sealed class MiryoBuildProgress : IDisposable
@@ -1246,6 +1376,7 @@ public static partial class MiryoCommandLine
         private bool stopped;
 
         public bool IsVerbose => verbosity == MiryoVerbosity.Verbose;
+        public bool IsInteractive => isInteractive;
 
         public MiryoBuildProgress(TextWriter stdout, MiryoVerbosity verbosity, bool isInteractive, string label = "Building")
         {
@@ -1307,16 +1438,5 @@ public static partial class MiryoCommandLine
             elapsed.TotalSeconds >= 60
                 ? $"{(int)elapsed.TotalMinutes}m {elapsed.Seconds:00}s"
                 : $"{elapsed.TotalSeconds:0.0}s";
-    }
-
-    /// <summary> Completes the current pipeline stage line with its colored status and formatted elapsed duration. </summary>
-    private static void CompletePipelineStage(TextWriter writer, bool success, TimeSpan elapsed, bool useColors, bool cached = false)
-    {
-        _ = cached;
-        string status = success
-            ? FormatSuccess("succeeded", useColors)
-            : $"{FormatFailed("failed", useColors)}   ";
-        writer.WriteLine($"{status} | {FormatElapsed(elapsed)}");
-        writer.Flush();
     }
 }

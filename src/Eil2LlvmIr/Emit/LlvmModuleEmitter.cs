@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using EishoCodec;
+using EishoCodec.Heaps;
 using EishoCodec.IL;
 using EishoCodec.Tables;
 using Eil2LlvmIr.Diagnostics;
@@ -19,6 +21,14 @@ namespace Eil2LlvmIr.Emit;
 /// </summary>
 public sealed class LlvmModuleEmitter
 {
+    private static readonly HashSet<string> EishoAllocHookNames = new(StringComparer.Ordinal)
+    {
+        "__eisho_alloc",
+        "__eisho_dealloc",
+        "__eisho_realloc",
+        "__eisho_alloc_zeroed"
+    };
+
     /// <summary>Emits the complete LLVM IR text for <paramref name="module"/> using the specified target and lowering modes.</summary>
     public string Emit(
         LoadedModule module,
@@ -28,8 +38,11 @@ public sealed class LlvmModuleEmitter
         GcMode gcMode,
         List<Eil2LlvmIrDiagnostic> diagnostics,
         ModuleGraph? graph = null,
-        Dictionary<string, TimeSpan>? moduleTimings = null)
+        Dictionary<string, TimeSpan>? moduleTimings = null,
+        HashSet<string>? activeDefines = null,
+        bool isLibraryBuild = false)
     {
+        activeDefines ??= target.BuildDefaultDefines(sysMode);
         var layout = new TargetLayoutEngine(target, module, graph);
         var neededDeclares = new HashSet<string>(StringComparer.Ordinal);
         var neededStaticGlobals = new Dictionary<string, LlvmTypeInfo>(StringComparer.Ordinal);
@@ -61,7 +74,138 @@ public sealed class LlvmModuleEmitter
         var vtables = new LlvmVTableEmitter(target, graph, neededDeclares, EnqueueFunc);
         vtables.CollectAll(module);
 
+        // Resolve [RegisterGlobalAllocator] and __eisho_* allocator hook overrides across the entire ModuleGraph.
+        var skippedWeakHookKeys = new HashSet<string>(StringComparer.Ordinal);
+        var selectedHookLinkageOverrides = new Dictionary<(LoadedModule, int), string>();
+        var allMods = graph is not null ? graph.AllModules : (IReadOnlyList<LoadedModule>)[module];
+        var strongHooks = new Dictionary<string, List<ResolvedFunc>>(StringComparer.Ordinal);
+        var weakHooks = new Dictionary<string, List<ResolvedFunc>>(StringComparer.Ordinal);
+        var registeredAllocators = new List<(LoadedModule Mod, MetaToken Token, uint TypeBlob, string GlobalName, string DisplayName)>();
+        foreach (var mod in allMods)
+        {
+            if (mod.Meta.HasTable(TableId.GlobalDef))
+            {
+                var gds = mod.Meta.GlobalDefs;
+                for (int i = 0; i < gds.Length; i++)
+                {
+                    var gTok = MetaToken.Make(TableId.GlobalDef, (uint)i);
+                    if (!LlvmFunctionEmitter.HasCustomAttribute(mod, gTok, "RegisterGlobalAllocator"))
+                        continue;
+                    string gNameStr = mod.GetString(gds[i].NameStr);
+                    string llvmGlobal = LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.{gNameStr}");
+                    registeredAllocators.Add((mod, gTok, gds[i].TypeBlob, llvmGlobal, $"{mod.ModuleName}.{gNameStr}"));
+                }
+            }
+            if (mod.Meta.HasTable(TableId.FieldDef))
+            {
+                var fds = mod.Meta.FieldDefs;
+                for (int i = 0; i < fds.Length; i++)
+                {
+                    if (!fds[i].Flags.HasFlag(VarFlags.Static))
+                        continue;
+                    var fTok = MetaToken.Make(TableId.FieldDef, (uint)i);
+                    if (!LlvmFunctionEmitter.HasCustomAttribute(mod, fTok, "RegisterGlobalAllocator"))
+                        continue;
+                    string fNameStr = mod.GetString(fds[i].NameStr);
+                    string llvmGlobal = LlvmIrBuilder.SanitizeId($"{mod.ModuleName}.__sf_{i}_{fNameStr}");
+                    registeredAllocators.Add((mod, fTok, fds[i].TypeBlob, llvmGlobal, $"{mod.ModuleName}.{fNameStr}"));
+                }
+            }
+            if (!mod.Meta.HasTable(TableId.FuncDef)) continue;
+            var fnDefs = mod.Meta.FuncDefs;
+            for (int i = 0; i < fnDefs.Length; i++)
+            {
+                var fd = fnDefs[i];
+                if (fd.Flags.HasFlag(FuncFlags.Extern) || !mod.TryGetBody(i, out var hb) || hb is null)
+                    continue;
+                string sym = mod.GetFullFuncLlvmName(i);
+                if (!EishoAllocHookNames.Contains(sym))
+                    continue;
+                bool isWeak = LlvmFunctionEmitter.IsWeakLinkage(mod, MetaToken.Make(TableId.FuncDef, (uint)i));
+                var map = isWeak ? weakHooks : strongHooks;
+                if (!map.TryGetValue(sym, out var list))
+                {
+                    list = [];
+                    map[sym] = list;
+                }
+                list.Add(new ResolvedFunc(mod, i));
+            }
+        }
+
         var bodyIr = new LlvmIrBuilder();
+
+        if (registeredAllocators.Count > 1)
+        {
+            diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                DiagnosticCodes.IrVerificationFailed,
+                DiagnosticSeverity.Error,
+                $"Multiple [RegisterGlobalAllocator] declarations found across module graph: {string.Join(", ", registeredAllocators.Select(a => a.DisplayName))}.",
+                module.ModuleName));
+        }
+        else if (registeredAllocators.Count == 1 && strongHooks.Count > 0)
+        {
+            diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                DiagnosticCodes.IrVerificationFailed,
+                DiagnosticSeverity.Error,
+                $"Cannot combine [RegisterGlobalAllocator] ('{registeredAllocators[0].DisplayName}') with strong allocator hook definitions ({string.Join(", ", strongHooks.Keys)}).",
+                module.ModuleName));
+        }
+        else if (registeredAllocators.Count == 1)
+        {
+            // Suppress all weak defaults and synthesize __eisho_* trampolines directly targeting the registered static instance.
+            foreach (var wList in weakHooks.Values)
+            {
+                foreach (var w in wList)
+                    skippedWeakHookKeys.Add($"{w.Module.ModuleName}:{w.FuncRow}");
+            }
+            foreach (string hookSym in EishoAllocHookNames)
+                emittedFuncs.Add(hookSym);
+
+            var reg = registeredAllocators[0];
+            EmitRegisteredGlobalAllocatorHooks(
+                bodyIr, module, graph, layout, reg.Mod, reg.Token, reg.TypeBlob, reg.GlobalName, reg.DisplayName,
+                ehMode, isLibraryBuild, neededDeclares, neededStaticGlobals, EnqueueSpec, diagnostics);
+        }
+        else
+        {
+            foreach (string hookSym in EishoAllocHookNames)
+            {
+                strongHooks.TryGetValue(hookSym, out var strongList);
+                weakHooks.TryGetValue(hookSym, out var weakList);
+                if (strongList is { Count: > 1 })
+                {
+                    diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                        DiagnosticCodes.IrVerificationFailed,
+                        DiagnosticSeverity.Error,
+                        $"Multiple strong definitions of allocator hook '{hookSym}' found across module graph.",
+                        module.ModuleName));
+                    continue;
+                }
+                if (strongList is { Count: 1 })
+                {
+                    var chosen = strongList[0];
+                    if (!isLibraryBuild)
+                        selectedHookLinkageOverrides[(chosen.Module, chosen.FuncRow)] = "internal ";
+                    EnqueueFunc(chosen);
+                    if (weakList is not null)
+                    {
+                        foreach (var w in weakList)
+                            skippedWeakHookKeys.Add($"{w.Module.ModuleName}:{w.FuncRow}");
+                    }
+                }
+                else if (weakList is { Count: > 0 })
+                {
+                    var chosen = weakList[0];
+                    // Whole-graph executable builds have no downstream linker override, so promote weak defaults
+                    // to internal linkage so LLVM can inline them directly into callers.
+                    if (!isLibraryBuild)
+                        selectedHookLinkageOverrides[(chosen.Module, chosen.FuncRow)] = "internal ";
+                    EnqueueFunc(chosen);
+                    for (int wi = 1; wi < weakList.Count; wi++)
+                        skippedWeakHookKeys.Add($"{weakList[wi].Module.ModuleName}:{weakList[wi].FuncRow}");
+                }
+            }
+        }
 
         // Emit ExternImport declarations and enqueue concrete Root functions.
         if (module.Meta.HasTable(TableId.FuncDef))
@@ -72,6 +216,8 @@ public sealed class LlvmModuleEmitter
                 var fd = funcs[i];
                 if (fd.Flags.HasFlag(FuncFlags.Extern))
                 {
+                    if (IsNonTargetPlatformFunc(module, i, target))
+                        continue;
                     string sym = module.GetFullFuncLlvmName(i);
                     var sig = layout.ResolveFuncSignature(i);
                     string ret = sig.ReturnType.IsZst ? "void" : sig.ReturnType.LlvmType;
@@ -83,7 +229,8 @@ public sealed class LlvmModuleEmitter
                     if (sig.IsVarArgs) ps.Add("...");
                     string cc = MapCallingConv(sig.CallingConv);
                     string ccPart = string.IsNullOrEmpty(cc) ? string.Empty : cc + " ";
-                    string decl = $"declare {ccPart}{ret} {LlvmIrBuilder.Global(sym)}({string.Join(", ", ps)})";
+                    var (allocRetAttrs, allocFnAttrs) = LlvmFunctionEmitter.GetEishoAllocLlvmAttrs(sym, ehMode, sig.ReturnType.IsPointerLike, ps.Count);
+                    string decl = $"declare {ccPart}{allocRetAttrs}{ret} {LlvmIrBuilder.Global(sym)}({string.Join(", ", ps)}){allocFnAttrs}";
                     if (sig.ReturnType.IsNever) decl += " noreturn";
                     neededDeclares.Add(decl);
                     continue;
@@ -97,6 +244,8 @@ public sealed class LlvmModuleEmitter
                 if (body.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric))
                     continue;
 
+                if (skippedWeakHookKeys.Contains($"{module.ModuleName}:{i}"))
+                    continue;
                 EnqueueFunc(new ResolvedFunc(module, i));
             }
         }
@@ -134,7 +283,7 @@ public sealed class LlvmModuleEmitter
             if (rfBody.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric) || rf.Row.Flags.HasFlag(FuncFlags.IsOpenGenericBody))
             {
                 var monoArgs = env is not null && !env.IsEmpty
-                    ? Array.ConvertAll(env.TypeArgs, t => EilMangleArg.Type(t.Module.GetString(t.Row.NameStr)))
+                    ? env.MangleArgs
                     : [];
                 var spec = mono.Specialize(rfBody, new MonomorphRequest
                 {
@@ -157,8 +306,9 @@ public sealed class LlvmModuleEmitter
                 ? layout
                 : new TargetLayoutEngine(target, rf.Module, graph);
             var fnEmitter = new LlvmFunctionEmitter(
-                rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env);
-            fnEmitter.EmitFunction(bodyIr, rf.FuncRow, rfBody, emitName);
+                rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env, activeDefines);
+            selectedHookLinkageOverrides.TryGetValue((rf.Module, rf.FuncRow), out string? linkageOverride);
+            fnEmitter.EmitFunction(bodyIr, rf.FuncRow, rfBody, emitName, linkageOverride);
             if (moduleTimings is not null)
                 moduleTimings[rf.Module.ModuleName] = moduleTimings.GetValueOrDefault(rf.Module.ModuleName) + Stopwatch.GetElapsedTime(fnStart);
         }
@@ -234,6 +384,225 @@ public sealed class LlvmModuleEmitter
 
         outIr.Raw(bodyIr.ToString());
         return outIr.ToString();
+    }
+
+    private static void EmitRegisteredGlobalAllocatorHooks(
+        LlvmIrBuilder bodyIr,
+        LoadedModule rootModule,
+        ModuleGraph? graph,
+        TargetLayoutEngine rootLayout,
+        LoadedModule regMod,
+        MetaToken regTok,
+        uint typeBlob,
+        string llvmGlobal,
+        string displayName,
+        EhMode ehMode,
+        bool isLibraryBuild,
+        HashSet<string> neededDeclares,
+        Dictionary<string, LlvmTypeInfo> neededStaticGlobals,
+        Action<ResolvedFunc, GenericEnv?> enqueueSpec,
+        List<Eil2LlvmIrDiagnostic> diagnostics)
+    {
+        var regLayout = ReferenceEquals(regMod, rootModule) ? rootLayout : new TargetLayoutEngine(rootLayout.Target, regMod, graph);
+        var allocTy = regLayout.ResolveBlobType(typeBlob);
+        if (!allocTy.IsZst && (regTok.Table != TableId.GlobalDef || !ReferenceEquals(regMod, rootModule)))
+            neededStaticGlobals.TryAdd(llvmGlobal, allocTy);
+
+        // Decode concrete nominal type (and optional generic args) of the registered allocator.
+        ResolvedType allocNominal = default;
+        GenericEnv? allocEnv = null;
+        bool decoded = false;
+        if (graph is not null)
+        {
+            var blobBytes = regMod.Meta.Blobs.GetBlob(typeBlob);
+            int pos = 0;
+            if (GenericEnv.TryDecodeOne(regMod, graph, blobBytes, ref pos, parentEnv: null, out var rta) &&
+                rta.TryGetBaseNominal(out allocNominal))
+            {
+                decoded = true;
+                if (rta.Kind == ResolvedTypeArgKind.Generic && rta.Children.Length > 0)
+                    allocEnv = new GenericEnv(rta.Children);
+            }
+        }
+        else
+        {
+            var blobBytes = regMod.Meta.Blobs.GetBlob(typeBlob);
+            if (blobBytes.Length > 0 && (TypeSigTag)blobBytes[0] == TypeSigTag.Nominal)
+            {
+                int pos = 1;
+                var tok = new MetaToken(VarInt.ReadUInt32(blobBytes, ref pos));
+                if (tok.Table == TableId.TypeDef && tok.Row < regMod.Meta.TypeDefs.Length)
+                {
+                    allocNominal = new ResolvedType(regMod, (int)tok.Row);
+                    decoded = true;
+                }
+            }
+        }
+
+        if (!decoded ||
+            !GenericEnv.TryFindConcreteMethod(allocNominal, "Allocate", graph, out var allocFn) ||
+            !GenericEnv.TryFindConcreteMethod(allocNominal, "Deallocate", graph, out var deallocFn))
+        {
+            diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                DiagnosticCodes.IrVerificationFailed,
+                DiagnosticSeverity.Error,
+                $"[RegisterGlobalAllocator] target '{displayName}' must be a concrete type implementing Allocator (Allocate and Deallocate).",
+                regMod.ModuleName));
+            return;
+        }
+
+        bool hasAllocZeroed = GenericEnv.TryFindConcreteMethod(allocNominal, "AllocateZeroed", graph, out var allocZeroedFn);
+        bool hasRealloc = GenericEnv.TryFindConcreteMethod(allocNominal, "Reallocate", graph, out var reallocFn);
+
+        string ResolveAndEnqueue(ResolvedFunc rf)
+        {
+            bool isOpen = rf.Row.Flags.HasFlag(FuncFlags.IsOpenGenericBody) ||
+                          (rf.Module.TryGetBody(rf.FuncRow, out var b) && b is not null && b.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric));
+            var effEnv = isOpen && allocEnv is not null && !allocEnv.IsEmpty ? allocEnv : null;
+            enqueueSpec(rf, effEnv);
+            return effEnv is not null ? effEnv.FormatMangled(rf.LlvmName) : rf.LlvmName;
+        }
+
+        string allocSym = LlvmIrBuilder.Global(ResolveAndEnqueue(allocFn));
+        string deallocSym = LlvmIrBuilder.Global(ResolveAndEnqueue(deallocFn));
+        string? allocZeroedSym = hasAllocZeroed ? LlvmIrBuilder.Global(ResolveAndEnqueue(allocZeroedFn)) : null;
+        string? reallocSym = hasRealloc ? LlvmIrBuilder.Global(ResolveAndEnqueue(reallocFn)) : null;
+
+        string gPtr = LlvmIrBuilder.Global(llvmGlobal);
+        string thisArg = allocTy.IsZst ? string.Empty : $"ptr {gPtr}, ";
+        string linkPrefix = isLibraryBuild ? string.Empty : "internal ";
+        string szTy = rootLayout.Target.SizeIntType;
+
+        // __eisho_alloc
+        {
+            var (retA, fnA) = LlvmFunctionEmitter.GetEishoAllocLlvmAttrs("__eisho_alloc", ehMode);
+            bodyIr.Line($"define {linkPrefix}{retA}ptr @__eisho_alloc({szTy} %size, {szTy} %align) alwaysinline{fnA} {{");
+            bodyIr.Label("entry");
+            bodyIr.Indent();
+            bodyIr.Line($"%p = call ptr {allocSym}({thisArg}{szTy} %size, {szTy} %align)");
+            bodyIr.Line("ret ptr %p");
+            bodyIr.Dedent();
+            bodyIr.Line("}");
+            bodyIr.BlankLine();
+        }
+
+        // __eisho_alloc_zeroed
+        {
+            var (retA, fnA) = LlvmFunctionEmitter.GetEishoAllocLlvmAttrs("__eisho_alloc_zeroed", ehMode);
+            bodyIr.Line($"define {linkPrefix}{retA}ptr @__eisho_alloc_zeroed({szTy} %size, {szTy} %align) alwaysinline{fnA} {{");
+            bodyIr.Label("entry");
+            bodyIr.Indent();
+            if (allocZeroedSym is not null)
+            {
+                bodyIr.Line($"%p = call ptr {allocZeroedSym}({thisArg}{szTy} %size, {szTy} %align)");
+                bodyIr.Line("ret ptr %p");
+            }
+            else
+            {
+                neededDeclares.Add("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)");
+                bodyIr.Line($"%p = call ptr {allocSym}({thisArg}{szTy} %size, {szTy} %align)");
+                bodyIr.Line("%ok = icmp ne ptr %p, null");
+                bodyIr.Line("br i1 %ok, label %zero, label %done");
+                bodyIr.Dedent();
+                bodyIr.Label("zero");
+                bodyIr.Indent();
+                bodyIr.Line($"call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %size, i1 false)");
+                bodyIr.Line("br label %done");
+                bodyIr.Dedent();
+                bodyIr.Label("done");
+                bodyIr.Indent();
+                bodyIr.Line("ret ptr %p");
+            }
+            bodyIr.Dedent();
+            bodyIr.Line("}");
+            bodyIr.BlankLine();
+        }
+
+        // __eisho_dealloc
+        {
+            var (retA, fnA) = LlvmFunctionEmitter.GetEishoAllocLlvmAttrs("__eisho_dealloc", ehMode);
+            bodyIr.Line($"define {linkPrefix}{retA}void @__eisho_dealloc(ptr %p, {szTy} %size, {szTy} %align) alwaysinline{fnA} {{");
+            bodyIr.Label("entry");
+            bodyIr.Indent();
+            bodyIr.Line($"call void {deallocSym}({thisArg}ptr %p, {szTy} %size, {szTy} %align)");
+            bodyIr.Line("ret void");
+            bodyIr.Dedent();
+            bodyIr.Line("}");
+            bodyIr.BlankLine();
+        }
+
+        // __eisho_realloc
+        {
+            var (retA, fnA) = LlvmFunctionEmitter.GetEishoAllocLlvmAttrs("__eisho_realloc", ehMode);
+            bodyIr.Line($"define {linkPrefix}{retA}ptr @__eisho_realloc(ptr %p, {szTy} %oldSize, {szTy} %newSize, {szTy} %align) alwaysinline{fnA} {{");
+            bodyIr.Label("entry");
+            bodyIr.Indent();
+            if (reallocSym is not null)
+            {
+                bodyIr.Line($"%next = call ptr {reallocSym}({thisArg}ptr %p, {szTy} %oldSize, {szTy} %newSize, {szTy} %align)");
+                bodyIr.Line("ret ptr %next");
+            }
+            else
+            {
+                neededDeclares.Add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+                bodyIr.Line("%isNull = icmp eq ptr %p, null");
+                bodyIr.Line("br i1 %isNull, label %allocOnly, label %checkZero");
+                bodyIr.Dedent();
+                bodyIr.Label("allocOnly");
+                bodyIr.Indent();
+                bodyIr.Line($"%p0 = call ptr {allocSym}({thisArg}{szTy} %newSize, {szTy} %align)");
+                bodyIr.Line("ret ptr %p0");
+                bodyIr.Dedent();
+                bodyIr.Label("checkZero");
+                bodyIr.Indent();
+                bodyIr.Line($"%isZero = icmp eq {szTy} %newSize, 0");
+                bodyIr.Line("br i1 %isZero, label %freeOnly, label %growOrShrink");
+                bodyIr.Dedent();
+                bodyIr.Label("freeOnly");
+                bodyIr.Indent();
+                bodyIr.Line($"call void {deallocSym}({thisArg}ptr %p, {szTy} %oldSize, {szTy} %align)");
+                bodyIr.Line("ret ptr null");
+                bodyIr.Dedent();
+                bodyIr.Label("growOrShrink");
+                bodyIr.Indent();
+                bodyIr.Line($"%le = icmp ule {szTy} %newSize, %oldSize");
+                bodyIr.Line("br i1 %le, label %keep, label %copyGrow");
+                bodyIr.Dedent();
+                bodyIr.Label("keep");
+                bodyIr.Indent();
+                bodyIr.Line("ret ptr %p");
+                bodyIr.Dedent();
+                bodyIr.Label("copyGrow");
+                bodyIr.Indent();
+                bodyIr.Line($"%next = call ptr {allocSym}({thisArg}{szTy} %newSize, {szTy} %align)");
+                bodyIr.Line("%nextOk = icmp ne ptr %next, null");
+                bodyIr.Line("br i1 %nextOk, label %doCopy, label %retNext");
+                bodyIr.Dedent();
+                bodyIr.Label("doCopy");
+                bodyIr.Indent();
+                bodyIr.Line("call void @llvm.memcpy.p0.p0.i64(ptr %next, ptr %p, i64 %oldSize, i1 false)");
+                bodyIr.Line($"call void {deallocSym}({thisArg}ptr %p, {szTy} %oldSize, {szTy} %align)");
+                bodyIr.Line("br label %retNext");
+                bodyIr.Dedent();
+                bodyIr.Label("retNext");
+                bodyIr.Indent();
+                bodyIr.Line("ret ptr %next");
+            }
+            bodyIr.Dedent();
+            bodyIr.Line("}");
+            bodyIr.BlankLine();
+        }
+    }
+
+    internal static bool IsNonTargetPlatformFunc(LoadedModule mod, int funcRow, TargetSpec target)
+    {
+        var fd = mod.Meta.FuncDefs[funcRow];
+        if (fd.Owner.Table != TableId.TypeDef || fd.Owner.Row >= mod.Meta.TypeDefs.Length)
+            return false;
+        var td = mod.Meta.TypeDefs[(int)fd.Owner.Row];
+        string ns = mod.GetNamespacePath(td.Owner);
+        string typeName = mod.GetString(td.NameStr);
+        return target.IsNonTargetPlatformStruct(ns, typeName);
     }
 
     private static string MapCallingConv(CallingConventionKind cc) => cc switch

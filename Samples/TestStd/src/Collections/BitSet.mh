@@ -1,0 +1,99 @@
+using Std.Memory;
+
+namespace Std.Collections;
+
+/// <summary>Dynamic bitset backed by 64-bit words for dataflow, liveness, and flag sets.</summary>
+public struct BitSet : Constructor<>
+{
+    internal words: List<UInt64>;
+
+    public WordCount: NUInt { get { return this->words.Len; } }
+    public BitCapacity: NUInt { get { return this->words.Len * 64; } }
+
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->words = new List<UInt64>();
+    }
+
+    func EnsureWord(this mut&, wordIdx: NUInt) -> ()
+    {
+        while (this->words.Len <= wordIdx)
+        {
+            this->words.Add(0);
+        }
+    }
+
+    public func SetBit(this mut&, index: NUInt) -> ()
+    {
+        let wordIdx: NUInt = index / 64;
+        let bitIdx: UInt64 = (index % 64) as UInt64;
+        this->EnsureWord(wordIdx);
+        let mask: UInt64 = (1 as UInt64) << bitIdx;
+        let slice: UInt64[] mut& = this->words as UInt64[] mut&;
+        let cur: UInt64 = SliceReadMove::<UInt64>(slice, wordIdx);
+        SliceWriteUninit::<UInt64>(slice, wordIdx, cur | mask);
+    }
+
+    public func ClearBit(this mut&, index: NUInt) -> ()
+    {
+        let wordIdx: NUInt = index / 64;
+        if (wordIdx >= this->words.Len)
+            return;
+        let bitIdx: UInt64 = (index % 64) as UInt64;
+        let mask: UInt64 = (1 as UInt64) << bitIdx;
+        let slice: UInt64[] mut& = this->words as UInt64[] mut&;
+        let cur: UInt64 = SliceReadMove::<UInt64>(slice, wordIdx);
+        SliceWriteUninit::<UInt64>(slice, wordIdx, cur & ~mask);
+    }
+
+    public func ToggleBit(this mut&, index: NUInt) -> ()
+    {
+        let wordIdx: NUInt = index / 64;
+        let bitIdx: UInt64 = (index % 64) as UInt64;
+        this->EnsureWord(wordIdx);
+        let mask: UInt64 = (1 as UInt64) << bitIdx;
+        let slice: UInt64[] mut& = this->words as UInt64[] mut&;
+        let cur: UInt64 = SliceReadMove::<UInt64>(slice, wordIdx);
+        SliceWriteUninit::<UInt64>(slice, wordIdx, cur ^ mask);
+    }
+
+    public func Test(this&, index: NUInt) -> Bool
+    {
+        let wordIdx: NUInt = index / 64;
+        if (wordIdx >= this->words.Len)
+            return false;
+        let bitIdx: UInt64 = (index % 64) as UInt64;
+        let mask: UInt64 = (1 as UInt64) << bitIdx;
+        let cur: UInt64 = *this->words[wordIdx];
+        return (cur & mask) != 0;
+    }
+
+    public func ClearAll(this mut&) -> ()
+    {
+        let n: NUInt = this->words.Len;
+        let slice: UInt64[] mut& = this->words as UInt64[] mut&;
+        let mut i: NUInt = 0;
+        while (i < n)
+        {
+            SliceWriteUninit::<UInt64>(slice, i, 0);
+            i = i + 1;
+        }
+    }
+
+    public func PopCount(this&) -> NUInt
+    {
+        let mut total: NUInt = 0;
+        let mut i: NUInt = 0;
+        while (i < this->words.Len)
+        {
+            let mut w: UInt64 = *this->words[i];
+            while (w != 0)
+            {
+                w = w & (w - 1);
+                total = total + 1;
+            }
+            i = i + 1;
+        }
+        return total;
+    }
+}

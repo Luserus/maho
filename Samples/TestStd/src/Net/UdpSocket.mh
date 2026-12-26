@@ -1,0 +1,99 @@
+using Std.Runtime;
+using Std.IO;
+
+namespace Std.Net;
+
+// Datagram UDP socket wrapper over Std.Runtime socket syscalls.
+public struct UdpSocket : Destructor
+{
+    internal handle: NUInt;
+    internal isOpen: Bool;
+
+    public func RawHandle(this&) -> NUInt => this->handle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->isOpen)
+        {
+            unsafe { let _e: SysError = SysSocketClose(this->handle); }
+            this->isOpen = false;
+        }
+    }
+
+    public func Bind(addr: Str&, port: UInt16) -> Result<UdpSocket, IoError>
+    {
+        unsafe
+        {
+            let mut h: NUInt = 0;
+            let cErr: SysError = SysSocketCreate(SocketDomain.IPv4, SocketType.Datagram, (&h) as NUInt mut*);
+            match (cErr)
+            {
+                Ok => { },
+                _ => { return Result<UdpSocket, IoError>.Err(new IoError { kind = cErr }); }
+            };
+            let bytes: UInt8[]& = addr as UInt8[]&;
+            let bErr: SysError = SysSocketBind(h, bytes as UInt8*, bytes->Length, port);
+            return match (bErr)
+            {
+                Ok => Result<UdpSocket, IoError>.Ok(new UdpSocket { handle = h, isOpen = true }),
+                _ =>
+                {
+                    let _cl: SysError = SysSocketClose(h);
+                    Result<UdpSocket, IoError>.Err(new IoError { kind = bErr })
+                }
+            };
+        }
+    }
+
+    public func Send(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
+    {
+        if (!this->isOpen)
+            return Result<NUInt, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut sent: NUInt = 0;
+            let err: SysError = SysSocketSend(this->handle, (data as UInt8*) as Struct*, data->Length, (&sent) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<NUInt, IoError>.Ok(sent),
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Recv(this mut&, buf: UInt8[] mut&) -> Result<NUInt, IoError>
+    {
+        if (!this->isOpen)
+            return Result<NUInt, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut got: NUInt = 0;
+            let err: SysError = SysSocketRecv(this->handle, (buf as UInt8 mut*) as Struct mut*, buf->Length, (&got) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<NUInt, IoError>.Ok(got),
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Close(this mut&) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result<(), IoError>.Ok(());
+
+        this->isOpen = false;
+        unsafe
+        {
+            let err: SysError = SysSocketClose(this->handle);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+

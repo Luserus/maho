@@ -1,0 +1,381 @@
+using Std.Runtime;
+using Std.Collections;
+using Std.Text;
+
+namespace Std.IO;
+
+// Captured output produced by Command.Output().
+public struct ProcessOutput
+{
+    public exitCode: Int32;
+    public stdout: String;
+    public stderr: String;
+}
+
+// Handle to a spawned child process with optional piped stdio streams.
+public struct Child : Destructor
+{
+    internal handle: NUInt;
+    internal hasExited: Bool;
+    internal stdinPipe: StreamWriter;
+    internal stdoutPipe: StreamReader;
+    internal stderrPipe: StreamReader;
+
+    public func Id(this&) -> NUInt => this->handle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        let _c0: Result<(), IoError> = this->stdinPipe.Close();
+        let _c1: Result<(), IoError> = this->stdoutPipe.Close();
+        let _c2: Result<(), IoError> = this->stderrPipe.Close();
+    }
+
+    public func StdinMut(this mut&) -> StreamWriter mut& => &mut this->stdinPipe;
+    public func StdoutMut(this mut&) -> StreamReader mut& => &mut this->stdoutPipe;
+    public func StderrMut(this mut&) -> StreamReader mut& => &mut this->stderrPipe;
+
+    public func CloseStdin(this mut&) -> Result<(), IoError> => this->stdinPipe.Close();
+
+    public func Wait(this mut&) -> Result<Int32, IoError>
+    {
+        if (this->hasExited)
+            return Result<Int32, IoError>.Ok(0);
+
+        let _c0: Result<(), IoError> = this->stdinPipe.Close();
+        return match (Process.Wait(this->handle))
+        {
+            Ok(code) =>
+            {
+                this->hasExited = true;
+                Result<Int32, IoError>.Ok(code)
+            },
+            Err(e) => Result<Int32, IoError>.Err(new IoError { kind = e })
+        };
+    }
+
+    public func TryWait(this mut&) -> Result<Optional<Int32>, IoError>
+    {
+        return match (Process.TryWait(this->handle))
+        {
+            Ok(opt) =>
+            {
+                match (opt)
+                {
+                    Some(_) => { this->hasExited = true; },
+                    None => { }
+                };
+                Result<Optional<Int32>, IoError>.Ok(opt)
+            },
+            Err(e) => Result<Optional<Int32>, IoError>.Err(new IoError { kind = e })
+        };
+    }
+
+    public func Kill(this mut&) -> Result<(), IoError>
+    {
+        return match (Process.Kill(this->handle))
+        {
+            Ok(_) => Result<(), IoError>.Ok(()),
+            Err(e) => Result<(), IoError>.Err(new IoError { kind = e })
+        };
+    }
+}
+
+// Helper to drain a StreamReader into a String until EOF.
+func ReadStreamToString(reader: StreamReader mut&) -> String
+{
+    let mut out: String = new String();
+    let mut chunk: List<UInt8> = List<UInt8>.WithCapacity(4096);
+    let mut i: NUInt = 0;
+    while (i < 4096)
+    {
+        chunk.Add(0);
+        i = i + 1;
+    }
+    let mut done: Bool = false;
+    while (!done)
+    {
+        let rRes: Result<NUInt, IoError> = reader->Read(chunk as UInt8[] mut&);
+        match (rRes)
+        {
+            Ok(n) =>
+            {
+                if (n == 0)
+                {
+                    done = true;
+                }
+                else
+                {
+                    let mut j: NUInt = 0;
+                    while (j < n)
+                    {
+                        out.PushByte(*chunk[j]);
+                        j = j + 1;
+                    }
+                }
+            },
+            Err(_) => { done = true; }
+        };
+    }
+    return out;
+}
+
+// Builder for spawning external processes with arguments, working directory, and stdio redirection.
+public struct Command
+{
+    internal program: String;
+    internal args: List<String>;
+    internal workDir: String;
+    internal stdinMode: StdioMode;
+    internal stdoutMode: StdioMode;
+    internal stderrMode: StdioMode;
+
+    public func New(program: Str&) -> Command
+    {
+        let mut p: String = new String();
+        p.PushStr(program);
+        return new Command
+        {
+            program = p,
+            args = new List<String>(),
+            workDir = new String(),
+            stdinMode = StdioMode.Inherit,
+            stdoutMode = StdioMode.Inherit,
+            stderrMode = StdioMode.Inherit
+        };
+    }
+
+    public func Arg(this mut&, arg: Str&) -> ()
+    {
+        let mut s: String = new String();
+        s.PushStr(arg);
+        this->args.Add(s);
+    }
+
+    public func CurrentDir(this mut&, dir: Str&) -> ()
+    {
+        this->workDir.Clear();
+        this->workDir.PushStr(dir);
+    }
+
+    public func Stdin(this mut&, mode: StdioMode) -> ()
+    {
+        this->stdinMode = mode;
+    }
+
+    public func Stdout(this mut&, mode: StdioMode) -> ()
+    {
+        this->stdoutMode = mode;
+    }
+
+    public func Stderr(this mut&, mode: StdioMode) -> ()
+    {
+        this->stderrMode = mode;
+    }
+
+    public func Spawn(this&) -> Result<Child, IoError>
+    {
+        let mut childStdin: NUInt = 0;
+        let mut parentStdinWrite: NUInt = 0;
+        let mut hasStdinPipe: Bool = false;
+
+        let mut childStdout: NUInt = 1;
+        let mut parentStdoutRead: NUInt = 0;
+        let mut hasStdoutPipe: Bool = false;
+
+        let mut childStderr: NUInt = 2;
+        let mut parentStderrRead: NUInt = 0;
+        let mut hasStderrPipe: Bool = false;
+
+        match (this->stdinMode)
+        {
+            Piped =>
+            {
+                unsafe
+                {
+                    let mut r: NUInt = 0;
+                    let mut w: NUInt = 0;
+                    let pErr: SysError = SysPipe((&r) as NUInt mut*, (&w) as NUInt mut*);
+                    match (pErr)
+                    {
+                        Ok =>
+                        {
+                            childStdin = r;
+                            parentStdinWrite = w;
+                            hasStdinPipe = true;
+                        },
+                        _ => { return Result<Child, IoError>.Err(new IoError { kind = pErr }); }
+                    };
+                }
+            },
+            _ => { }
+        };
+
+        match (this->stdoutMode)
+        {
+            Piped =>
+            {
+                unsafe
+                {
+                    let mut r: NUInt = 0;
+                    let mut w: NUInt = 0;
+                    let pErr: SysError = SysPipe((&r) as NUInt mut*, (&w) as NUInt mut*);
+                    match (pErr)
+                    {
+                        Ok =>
+                        {
+                            parentStdoutRead = r;
+                            childStdout = w;
+                            hasStdoutPipe = true;
+                        },
+                        _ =>
+                        {
+                            if (hasStdinPipe)
+                            {
+                                let _c0: SysError = SysClose(childStdin);
+                                let _c1: SysError = SysClose(parentStdinWrite);
+                            };
+                            return Result<Child, IoError>.Err(new IoError { kind = pErr });
+                        }
+                    };
+                }
+            },
+            _ => { }
+        };
+
+        match (this->stderrMode)
+        {
+            Piped =>
+            {
+                unsafe
+                {
+                    let mut r: NUInt = 0;
+                    let mut w: NUInt = 0;
+                    let pErr: SysError = SysPipe((&r) as NUInt mut*, (&w) as NUInt mut*);
+                    match (pErr)
+                    {
+                        Ok =>
+                        {
+                            parentStderrRead = r;
+                            childStderr = w;
+                            hasStderrPipe = true;
+                        },
+                        _ =>
+                        {
+                            if (hasStdinPipe)
+                            {
+                                let _c0: SysError = SysClose(childStdin);
+                                let _c1: SysError = SysClose(parentStdinWrite);
+                            };
+                            if (hasStdoutPipe)
+                            {
+                                let _c2: SysError = SysClose(parentStdoutRead);
+                                let _c3: SysError = SysClose(childStdout);
+                            };
+                            return Result<Child, IoError>.Err(new IoError { kind = pErr });
+                        }
+                    };
+                }
+            },
+            _ => { }
+        };
+
+        let argCount: NUInt = this->args.Len;
+        let mut argPtrs: List<UInt8*> = List<UInt8*>.WithCapacity(argCount);
+        let mut argLens: List<NUInt> = List<NUInt>.WithCapacity(argCount);
+        let mut i: NUInt = 0;
+        while (i < argCount)
+        {
+            let aBytes: UInt8[]& = (*this->args[i]) as UInt8[]&;
+            unsafe { argPtrs.Add(aBytes as UInt8*); }
+            argLens.Add(aBytes->Length);
+            i = i + 1;
+        }
+
+        let progBytes: UInt8[]& = this->program as UInt8[]&;
+        let wdBytes: UInt8[]& = this->workDir as UInt8[]&;
+
+        let spawnRes: Result<NUInt, SysError> = unsafe
+        {
+            let pSlice: UInt8*[]& = argPtrs as UInt8*[]&;
+            let lSlice: NUInt[]& = argLens as NUInt[]&;
+            let cfg: SysSpawnConfig = new SysSpawnConfig
+            {
+                programUtf8 = progBytes as UInt8*,
+                programLen = progBytes->Length,
+                argsPtr = pSlice as (UInt8*)*,
+                argsLens = lSlice as NUInt*,
+                argCount = argCount,
+                workDirUtf8 = wdBytes as UInt8*,
+                workDirLen = wdBytes->Length,
+                stdinHandle = childStdin,
+                stdoutHandle = childStdout,
+                stderrHandle = childStderr
+            };
+            Process.SpawnRaw((&cfg) as SysSpawnConfig*)
+        };
+
+        // Close child pipe ends in parent immediately.
+        if (hasStdinPipe)
+        {
+            unsafe { let _c: SysError = SysClose(childStdin); }
+        };
+        if (hasStdoutPipe)
+        {
+            unsafe { let _c: SysError = SysClose(childStdout); }
+        };
+        if (hasStderrPipe)
+        {
+            unsafe { let _c: SysError = SysClose(childStderr); }
+        };
+
+        return match (spawnRes)
+        {
+            Ok(pid) => Result<Child, IoError>.Ok(new Child
+            {
+                handle = pid,
+                hasExited = false,
+                stdinPipe = new StreamWriter { handle = parentStdinWrite, stdKind = StreamKind.Stdin, isOpen = hasStdinPipe, ownsHandle = hasStdinPipe },
+                stdoutPipe = new StreamReader { handle = parentStdoutRead, stdKind = StreamKind.Stdout, isOpen = hasStdoutPipe, ownsHandle = hasStdoutPipe },
+                stderrPipe = new StreamReader { handle = parentStderrRead, stdKind = StreamKind.Stderr, isOpen = hasStderrPipe, ownsHandle = hasStderrPipe }
+            }),
+            Err(e) =>
+            {
+                if (hasStdinPipe)
+                {
+                    unsafe { let _c: SysError = SysClose(parentStdinWrite); }
+                };
+                if (hasStdoutPipe)
+                {
+                    unsafe { let _c: SysError = SysClose(parentStdoutRead); }
+                };
+                if (hasStderrPipe)
+                {
+                    unsafe { let _c: SysError = SysClose(parentStderrRead); }
+                };
+                Result<Child, IoError>.Err(new IoError { kind = e })
+            }
+        };
+    }
+
+    public func Output(this mut&) -> Result<ProcessOutput, IoError>
+    {
+        this->stdoutMode = StdioMode.Piped;
+        this->stderrMode = StdioMode.Piped;
+        return match (this->Spawn())
+        {
+            Ok(mut child) =>
+            {
+                let _cIn: Result<(), IoError> = child.CloseStdin();
+                let outStr: String = ReadStreamToString(child.StdoutMut());
+                let errStr: String = ReadStreamToString(child.StderrMut());
+                let code: Int32 = match (child.Wait())
+                {
+                    Ok(c) => c,
+                    Err(_) => -1
+                };
+                Result<ProcessOutput, IoError>.Ok(new ProcessOutput { exitCode = code, stdout = outStr, stderr = errStr })
+            },
+            Err(e) => Result<ProcessOutput, IoError>.Err(e)
+        };
+    }
+}

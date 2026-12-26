@@ -1,0 +1,141 @@
+using Std.Runtime;
+
+namespace Std.Memory;
+
+internal struct SlabNode
+{
+    public next: SlabNode mut*;
+}
+
+internal struct SlabHeader
+{
+    internal prev: SlabHeader mut*;
+    internal totalBytes: NUInt;
+}
+
+// Single-threaded fixed-size object pool allocator backed by linked page-aligned slabs.
+// Drop() walks every slab via SlabHeader.prev and frees them all.
+public struct SlabAllocator : Allocator, Destructor
+{
+    internal slotSize: NUInt;
+    internal slotsPerSlab: NUInt;
+    internal freeList: SlabNode mut*;
+    internal activeSlab: SlabHeader mut*;
+    internal activeOffset: NUInt;
+    internal activeCap: NUInt;
+
+    public func New(objectSize: NUInt, slotsPerSlab: NUInt) -> SlabAllocator
+    {
+        let minSlot: NUInt = Metadata<SlabNode>.SizeOf();
+        let mut sSize: NUInt = objectSize;
+        if (sSize < minSlot)
+            sSize = minSlot;
+        sSize = ((sSize + 7) & ~7);
+
+        let mut count: NUInt = slotsPerSlab;
+        if (count < 16)
+            count = 16;
+
+        unsafe
+        {
+            return new SlabAllocator
+            {
+                slotSize = sSize,
+                slotsPerSlab = count,
+                freeList = PtrFromAddressMut::<SlabNode>(0),
+                activeSlab = PtrFromAddressMut::<SlabHeader>(0),
+                activeOffset = 0,
+                activeCap = 0
+            };
+        }
+    }
+
+    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        if (size > this->slotSize)
+        {
+            let g: GlobalAllocator = new GlobalAllocator();
+            return g.Allocate(size, alignment);
+        };
+
+        unsafe
+        {
+            let selfMut: SlabAllocator mut* = PtrFromAddressMut::<SlabAllocator>((this as Struct*).address);
+            if (selfMut->freeList.address != 0)
+            {
+                let node: SlabNode mut* = selfMut->freeList;
+                selfMut->freeList = node->next;
+                return PtrFromAddressMut::<Struct>(node.address);
+            };
+
+            if (selfMut->activeSlab.address == 0 || (selfMut->activeOffset + selfMut->slotSize) > selfMut->activeCap)
+            {
+                let hdrBytes: NUInt = (Metadata<SlabHeader>.SizeOf() + 15) & ~15;
+                let rawBytes: NUInt = hdrBytes + (selfMut->slotSize * selfMut->slotsPerSlab);
+                let mut pg: NUInt = SysPageSize();
+                if (pg == 0)
+                    pg = 4096;
+                let slabBytes: NUInt = ((rawBytes + pg) - 1) & ~(pg - 1);
+                let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0);
+                let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), slabBytes, MemProt.ReadWrite, (&mapped) as (Struct mut*) mut*);
+                if (err != SysError.Ok || mapped.address == 0)
+                {
+                    return PtrFromAddressMut::<Struct>(0);
+                }
+                else
+                {
+                    let hdr: SlabHeader mut* = PtrFromAddressMut::<SlabHeader>(mapped.address);
+                    hdr->prev = selfMut->activeSlab;
+                    hdr->totalBytes = slabBytes;
+                    selfMut->activeSlab = hdr;
+                    selfMut->activeOffset = hdrBytes;
+                    selfMut->activeCap = slabBytes;
+                }
+            };
+
+            let outPtr: Struct mut* = PtrFromAddressMut::<Struct>(selfMut->activeSlab.address + selfMut->activeOffset);
+            selfMut->activeOffset = selfMut->activeOffset + selfMut->slotSize;
+            return outPtr;
+        }
+    }
+
+    func Allocator.Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        if (ptr.address == 0)
+            return;
+
+        if (size > this->slotSize)
+        {
+            let g: GlobalAllocator = new GlobalAllocator();
+            g.Deallocate(ptr, size, alignment);
+            return;
+        };
+
+        unsafe
+        {
+            let selfMut: SlabAllocator mut* = PtrFromAddressMut::<SlabAllocator>((this as Struct*).address);
+            let node: SlabNode mut* = PtrFromAddressMut::<SlabNode>(ptr.address);
+            node->next = selfMut->freeList;
+            selfMut->freeList = node;
+        }
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        unsafe
+        {
+            let mut cur: SlabHeader mut* = this->activeSlab;
+            while (cur.address != 0)
+            {
+                let prev: SlabHeader mut* = cur->prev;
+                let bytes: NUInt = cur->totalBytes;
+                SysVirtualFree(PtrFromAddressMut::<Struct>(cur.address), bytes);
+                cur = prev;
+            };
+            this->activeSlab = PtrFromAddressMut::<SlabHeader>(0);
+            this->activeOffset = 0;
+            this->activeCap = 0;
+            this->freeList = PtrFromAddressMut::<SlabNode>(0);
+        }
+    }
+}

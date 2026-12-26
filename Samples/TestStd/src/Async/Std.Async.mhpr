@@ -1,0 +1,9 @@
+Name: "Std.Async"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "../Memory"
+]
+

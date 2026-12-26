@@ -1,0 +1,269 @@
+namespace Std.Runtime.Platform;
+
+// Native macOS (Darwin) POSIX/libc ABI constants and extern declarations (snake_case matching platform headers).
+public struct MacOs
+{
+    public const PROT_NONE: Int32 = 0;
+    public const PROT_READ: Int32 = 1;
+    public const PROT_WRITE: Int32 = 2;
+    public const PROT_EXEC: Int32 = 4;
+
+    public const MAP_SHARED: Int32 = 1;
+    public const MAP_PRIVATE: Int32 = 2;
+    public const MAP_ANON: Int32 = 4096;
+
+    public const O_RDONLY: Int32 = 0;
+    public const O_WRONLY: Int32 = 1;
+    public const O_RDWR: Int32 = 2;
+    public const O_APPEND: Int32 = 8;
+    public const O_CREAT: Int32 = 512;
+    public const O_TRUNC: Int32 = 1024;
+    public const O_EXCL: Int32 = 2048;
+
+    public const SEEK_SET: Int32 = 0;
+    public const SEEK_CUR: Int32 = 1;
+    public const SEEK_END: Int32 = 2;
+
+    public const STDIN_FILENO: Int32 = 0;
+    public const STDOUT_FILENO: Int32 = 1;
+    public const STDERR_FILENO: Int32 = 2;
+
+    public const CLOCK_REALTIME: Int32 = 0;
+    public const CLOCK_MONOTONIC: Int32 = 6;
+
+    public const AF_UNIX: Int32 = 1;
+    public const AF_INET: Int32 = 2;
+    public const AF_INET6: Int32 = 30;
+
+    public const SOCK_STREAM: Int32 = 1;
+    public const SOCK_DGRAM: Int32 = 2;
+
+    public const SHUT_RD: Int32 = 0;
+    public const SHUT_WR: Int32 = 1;
+    public const SHUT_RDWR: Int32 = 2;
+
+    public const POLLIN: Int16 = 1;
+    public const POLLOUT: Int16 = 4;
+    public const POLLERR: Int16 = 8;
+    public const POLLHUP: Int16 = 16;
+
+    public const WNOHANG: Int32 = 1;
+
+    public struct PollFd
+    {
+        public fd: Int32;
+        public events: Int16;
+        public revents: Int16;
+    }
+
+    public struct Timespec
+    {
+        public tv_sec: Int64;
+        public tv_nsec: Int64;
+    }
+
+    [Import("c", "_exit")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func _exit(status: Int32) -> Never;
+
+    [Import("c", "abort")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func abort() -> Never;
+
+    [Import("c", "read")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func read(fd: Int32, buf: Struct mut*, count: NUInt) -> NInt;
+
+    [Import("c", "write")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func write(fd: Int32, buf: Struct*, count: NUInt) -> NInt;
+
+    [Import("c", "close")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func close(fd: Int32) -> Int32;
+
+    [Import("c", "open")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func open(path: UInt8*, flags: Int32, mode: UInt32) -> Int32;
+
+    [Import("c", "lseek")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func lseek(fd: Int32, offset: Int64, whence: Int32) -> Int64;
+
+    [Import("c", "fsync")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func fsync(fd: Int32) -> Int32;
+
+    [Import("c", "getpagesize")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func getpagesize() -> Int32;
+
+    [Import("c", "mmap")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func mmap(addr: Struct mut*, length: NUInt, prot: Int32, flags: Int32, fd: Int32, offset: Int64) -> Struct mut*;
+
+    [Import("c", "munmap")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func munmap(addr: Struct mut*, length: NUInt) -> Int32;
+
+    [Import("c", "mprotect")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func mprotect(addr: Struct mut*, length: NUInt, prot: Int32) -> Int32;
+
+    [Import("c", "mkdir")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func mkdir(path: UInt8*, mode: UInt32) -> Int32;
+
+    [Import("c", "unlink")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func unlink(path: UInt8*) -> Int32;
+
+    [Import("c", "rmdir")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func rmdir(path: UInt8*) -> Int32;
+
+    [Import("c", "rename")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func rename(oldpath: UInt8*, newpath: UInt8*) -> Int32;
+
+    [Import("c", "getcwd")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func getcwd(buf: UInt8 mut*, size: NUInt) -> UInt8 mut*;
+
+    [Import("c", "chdir")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func chdir(path: UInt8*) -> Int32;
+
+    [Import("c", "realpath")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func realpath(path: UInt8*, resolved_path: UInt8 mut*) -> UInt8 mut*;
+
+    [Import("c", "getenv")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func getenv(name: UInt8*) -> UInt8*;
+
+    [Import("c", "setenv")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func setenv(name: UInt8*, value: UInt8*, overwrite: Int32) -> Int32;
+
+    [Import("c", "unsetenv")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func unsetenv(name: UInt8*) -> Int32;
+
+    [Import("c", "getpid")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func getpid() -> Int32;
+
+    [Import("c", "isatty")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func isatty(fd: Int32) -> Int32;
+
+    [Import("c", "pipe")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func pipe(pipefd: Int32 mut*) -> Int32;
+
+    [Import("c", "kill")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func kill(pid: Int32, sig: Int32) -> Int32;
+
+    [Import("c", "waitpid")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func waitpid(pid: Int32, status: Int32 mut*, options: Int32) -> Int32;
+
+    [Import("c", "clock_gettime")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func clock_gettime(clockid: Int32, tp: MacOs.Timespec mut*) -> Int32;
+
+    [Import("c", "nanosleep")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func nanosleep(req: MacOs.Timespec*, rem: MacOs.Timespec mut*) -> Int32;
+
+    [Import("c", "arc4random_buf")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func arc4random_buf(buf: Struct mut*, nbytes: NUInt) -> ();
+
+    [Import("c", "sched_yield")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func sched_yield() -> Int32;
+
+    [Import("c", "socket")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func socket(domain: Int32, sockType: Int32, protocol: Int32) -> Int32;
+
+    [Import("c", "bind")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func bind(sockfd: Int32, addr: Struct*, addrlen: UInt32) -> Int32;
+
+    [Import("c", "listen")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func listen(sockfd: Int32, backlog: Int32) -> Int32;
+
+    [Import("c", "accept")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func accept(sockfd: Int32, addr: Struct mut*, addrlen: UInt32 mut*) -> Int32;
+
+    [Import("c", "connect")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func connect(sockfd: Int32, addr: Struct*, addrlen: UInt32) -> Int32;
+
+    [Import("c", "send")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func send(sockfd: Int32, buf: Struct*, len: NUInt, flags: Int32) -> NInt;
+
+    [Import("c", "recv")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func recv(sockfd: Int32, buf: Struct mut*, len: NUInt, flags: Int32) -> NInt;
+
+    [Import("c", "shutdown")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func shutdown(sockfd: Int32, how: Int32) -> Int32;
+
+    [Import("c", "poll")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func poll(fds: MacOs.PollFd mut*, nfds: UInt64, timeout: Int32) -> Int32;
+
+    [Import("c", "fork")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func fork() -> Int32;
+
+    [Import("c", "dup2")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func dup2(oldfd: Int32, newfd: Int32) -> Int32;
+
+    [Import("c", "execvp")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func execvp(file: UInt8*, argv: (UInt8*)*) -> Int32;
+
+    [Import("c", "readlink")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func readlink(path: UInt8*, buf: UInt8 mut*, bufsiz: NUInt) -> NInt;
+
+    [Import("c", "pthread_create")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func pthread_create(thread: NUInt mut*, attr: Struct*, start_routine: Struct*, arg: Struct mut*) -> Int32;
+
+    [Import("c", "pthread_join")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func pthread_join(thread: NUInt, retval: (Struct mut*) mut*) -> Int32;
+
+    [Import("c", "malloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func malloc(size: NUInt) -> Struct mut*;
+
+    [Import("c", "calloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func calloc(nmemb: NUInt, size: NUInt) -> Struct mut*;
+
+    [Import("c", "realloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func realloc(ptr: Struct mut*, size: NUInt) -> Struct mut*;
+
+    [Import("c", "free")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func free(ptr: Struct mut*) -> ();
+
+    [Import("c", "posix_memalign")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func posix_memalign(memptr: (Struct mut*) mut*, alignment: NUInt, size: NUInt) -> Int32;
+}
+

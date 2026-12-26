@@ -463,7 +463,7 @@ public sealed class IndirectMemberAccessTests
 
             public const func ReadVal() -> Int32
             {
-                let h: Holder = Holder { inner = Inner { val = 42 } };
+                let h: Holder = new Holder { inner = new Inner { val = 42 } };
                 return h.val;
             }
 

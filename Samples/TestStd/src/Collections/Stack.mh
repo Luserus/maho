@@ -1,0 +1,37 @@
+using Std.Memory;
+
+namespace Std.Collections;
+
+/// <summary>Last-in, first-out (LIFO) stack backed by a contiguous <see cref="List{T, A}"/>.</summary>
+public struct Stack<T, A = GlobalAllocator> where T : Struct, Sized where A : Allocator, Struct
+{
+    internal items: List<T, A>;
+
+    public Len: NUInt { get { return this->items.Len; } }
+    public Capacity: NUInt { get { return this->items.Capacity; } }
+    public IsEmpty: Bool { get { return this->items.IsEmpty; } }
+
+    public func Reserve(this mut&, minCapacity: NUInt) -> () => this->items.Reserve(minCapacity);
+
+    public func Push(this mut&, item: T) -> () => this->items.Add(item);
+
+    public func Pop(this mut&) -> Optional<T>
+    {
+        if (this->items.Len == 0)
+            return Optional<T>.None;
+        return this->items.RemoveAt(this->items.Len - 1);
+    }
+
+    public func Peek(this&) -> Optional<T&> => this->items.Last();
+
+    public func Clear(this mut&) -> () => this->items.Clear();
+}
+
+public extension<T, A> Stack<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->items = new List<T, A>();
+    }
+}
+

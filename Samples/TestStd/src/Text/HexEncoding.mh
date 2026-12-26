@@ -1,0 +1,73 @@
+using Std.Collections;
+
+namespace Std.Text;
+
+func HexDigitChar(nibble: UInt8, upper: Bool) -> UInt8
+{
+    let n: UInt8 = nibble & 0x0F;
+    if (n < 10)
+        return 48 + n;
+    let alphaBase: UInt8 = if (upper) { 55 } else { 87 };
+    return alphaBase + n;
+}
+
+func HexNibbleValue(b: UInt8) -> Optional<UInt8>
+{
+    if (b >= 48 && b <= 57)
+        return Optional<UInt8>.Some(b - 48);
+    if (b >= 65 && b <= 70)
+        return Optional<UInt8>.Some((b - 65) + 10);
+    if (b >= 97 && b <= 102)
+        return Optional<UInt8>.Some((b - 97) + 10);
+    return Optional<UInt8>.None;
+}
+
+/// <summary>Hexadecimal encoding and decoding utilities.</summary>
+public struct HexEncoding
+{
+    public func Encode(bytes: UInt8[]&, upper: Bool) -> String
+    {
+        let len: NUInt = bytes->Length;
+        let mut out: String = new String();
+        out.Reserve(len * 2);
+        let mut i: NUInt = 0;
+        while (i < len)
+        {
+            let b: UInt8 = bytes[i];
+            out.PushByte(HexDigitChar(b >> 4, upper));
+            out.PushByte(HexDigitChar(b & 0x0F, upper));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    public func Decode(text: Str&) -> Result<List<UInt8>, ParseError>
+    {
+        let bytes: UInt8[]& = text as UInt8[]&;
+        let len: NUInt = bytes->Length;
+        if ((len & 1) != 0)
+            return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidFormat);
+
+        let mut out: List<UInt8> = List<UInt8>.WithCapacity(len / 2);
+        let mut i: NUInt = 0;
+        while (i < len)
+        {
+            let hiOpt: Optional<UInt8> = HexNibbleValue(bytes[i]);
+            let loOpt: Optional<UInt8> = HexNibbleValue(bytes[i + 1]);
+            let hi: UInt8 = match (hiOpt)
+            {
+                Some(v) => v,
+                None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+            };
+            let lo: UInt8 = match (loOpt)
+            {
+                Some(v) => v,
+                None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+            };
+            out.Add((hi << 4) | lo);
+            i = i + 2;
+        }
+        return Result<List<UInt8>, ParseError>.Ok(out);
+    }
+}
+

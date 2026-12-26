@@ -1,0 +1,108 @@
+using Std.Runtime;
+using Std.Collections;
+
+namespace Std.IO;
+
+// In-memory seekable byte buffer implementing Reader, Writer, and Seeker.
+public struct Cursor : Reader, Writer, Seeker
+{
+    internal data: List<UInt8>;
+    internal pos: NUInt;
+
+    public func New() -> Cursor
+    {
+        return new Cursor { data = new List<UInt8>(), pos = 0 };
+    }
+
+    public func WithCapacity(capacity: NUInt) -> Cursor
+    {
+        return new Cursor { data = List<UInt8>.WithCapacity(capacity), pos = 0 };
+    }
+
+    public func FromBytes(bytes: UInt8[]&) -> Cursor
+    {
+        let mut list: List<UInt8> = List<UInt8>.WithCapacity(bytes->Length);
+        list.AddRangeCopy(bytes);
+        return new Cursor { data = list, pos = 0 };
+    }
+
+    public func Position(this&) -> NUInt => this->pos;
+    public func Length(this&) -> NUInt => this->data.Len;
+    public func AsBytes(this&) -> UInt8[]& => this->data as UInt8[]&;
+
+    public func SetPosition(this mut&, pos: NUInt) -> ()
+    {
+        this->pos = pos;
+    }
+
+    public func Clear(this mut&) -> ()
+    {
+        this->data.Clear();
+        this->pos = 0;
+    }
+
+    public func Read(this mut&, dst: UInt8[] mut&) -> Result<NUInt, IoError>
+    {
+        if (this->pos >= this->data.Len || dst->Length == 0)
+            return Result<NUInt, IoError>.Ok(0);
+
+        let avail: NUInt = this->data.Len - this->pos;
+        let toCopy: NUInt = if (avail < dst->Length) { avail } else { dst->Length };
+        unsafe
+        {
+            let srcPtr: Struct* = PtrByteOffset(((this->data as UInt8[]&) as UInt8*) as Struct*, this->pos);
+            let dstPtr: Struct mut* = (dst as UInt8 mut*) as Struct mut*;
+            MemoryCopy(dstPtr, srcPtr, toCopy);
+        }
+        this->pos = this->pos + toCopy;
+        return Result<NUInt, IoError>.Ok(toCopy);
+    }
+
+    public func Write(this mut&, src: UInt8[]&) -> Result<NUInt, IoError>
+    {
+        let n: NUInt = src->Length;
+        if (n == 0)
+            return Result<NUInt, IoError>.Ok(0);
+
+        let mut i: NUInt = 0;
+        while (i < n)
+        {
+            let b: UInt8 = src[i];
+            if (this->pos < this->data.Len)
+            {
+                let mut slice: UInt8[] mut& = this->data as UInt8[] mut&;
+                slice[this->pos] = b;
+            }
+            else
+            {
+                this->data.Add(b);
+            }
+            this->pos = this->pos + 1;
+            i = i + 1;
+        }
+        return Result<NUInt, IoError>.Ok(n);
+    }
+
+    public func Flush(this mut&) -> Result<(), IoError> => Result<(), IoError>.Ok(());
+
+    public func Seek(this mut&, offset: Int64, whence: SeekWhence) -> Result<UInt64, IoError>
+    {
+        let basePos: Int64 = match (whence)
+        {
+            Start => 0,
+            Current => this->pos as Int64,
+            End => this->data.Len as Int64
+        };
+        let nextPos: Int64 = basePos + offset;
+        if (nextPos < 0)
+        {
+            return Result<UInt64, IoError>.Err(new IoError { kind = SysError.InvalidArgument });
+        }
+        else
+        {
+            this->pos = nextPos as NUInt;
+            return Result<UInt64, IoError>.Ok(this->pos as UInt64);
+        }
+    }
+}
+

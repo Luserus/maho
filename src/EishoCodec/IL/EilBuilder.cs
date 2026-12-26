@@ -711,6 +711,13 @@ public sealed class EilBodyBuilder
         WriteToken(b, templateTok);
     }
 
+    public void EmitTargetDefined(uint bb, EilPlace dst, uint symbolUserStringOffset)
+    {
+        var b = Begin(bb, EilOpCode.TargetDefined);
+        WritePlace(b, dst);
+        VarInt.WriteUInt32(b, symbolUserStringOffset);
+    }
+
     /// <summary>Serializes header and basic block stream into finalized EIL bytecode bytes.</summary>
     public byte[] ToBytes()
     {

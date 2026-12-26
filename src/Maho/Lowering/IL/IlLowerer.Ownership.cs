@@ -64,15 +64,15 @@ internal sealed partial class IlLowerer
 internal static class LowerStateOwnershipExtensions
 {
     /// <summary>Emits borrow-end and LIFO drop instructions for the top <paramref name="popCount"/> scopes and pops them.</summary>
-    public static void EmitScopeExit(this IlLowerer.LowerState s, uint bb, int popCount)
+    public static void EmitScopeExit(this IlLowerer.LowerState s, uint bb, int popCount, uint? excludeVar = null)
     {
-        s.EmitScopeExitNoPop(bb, popCount);
+        s.EmitScopeExitNoPop(bb, popCount, excludeVar);
         for (int i = 0; i < popCount && s.Scopes.Count > 0; i++)
             s.Scopes.RemoveAt(s.Scopes.Count - 1);
     }
 
     /// <summary>Emits borrow-end and LIFO drop instructions for the top <paramref name="depthCount"/> scopes without popping them.</summary>
-    public static void EmitScopeExitNoPop(this IlLowerer.LowerState s, uint bb, int depthCount)
+    public static void EmitScopeExitNoPop(this IlLowerer.LowerState s, uint bb, int depthCount, uint? excludeVar = null)
     {
         int start = s.Scopes.Count - 1;
         int end = System.Math.Max(0, s.Scopes.Count - depthCount);
@@ -85,6 +85,8 @@ internal static class LowerStateOwnershipExtensions
             for (int di = frame.Drops.Count - 1; di >= 0; di--)
             {
                 var (varIdx, flagVar, isOpenGenericType) = frame.Drops[di];
+                if (excludeVar == varIdx)
+                    continue;
                 if (isOpenGenericType)
                     s.Body.EmitDropAuto(bb, EilPlace.Var(varIdx));
                 else if (flagVar is { } fv)
