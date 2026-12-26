@@ -49,7 +49,7 @@ public sealed class ProjectReferencesAndMetadataTests
                 }
 
                 public func MakeVec(x: int32, y: int32) -> Vec2 {
-                    return Vec2 { x = x, y = y };
+                    return new Vec2 { x = x, y = y };
                 }
 
                 internal func HiddenHelper() -> () {}
@@ -123,7 +123,7 @@ public sealed class ProjectReferencesAndMetadataTests
             File.WriteAllText(Path.Combine(libADir, "LibA.mhpr"), "Name: \"LibA\";\nOutputType: lib;\nReferences: [ \"../Core\" ];\n");
             File.WriteAllText(Path.Combine(libADir, "LibA.mh"), """
                 public func ProduceToken(id: int32) -> Token {
-                    return Token { id = id };
+                    return new Token { id = id };
                 }
                 """);
 
@@ -181,7 +181,7 @@ public sealed class ProjectReferencesAndMetadataTests
 
         var midComp = Compilation.FromSource("""
             public func MakeCore(x: int32) -> SecretCoreType {
-                return SecretCoreType { v = x };
+                return new SecretCoreType { v = x };
             }
             """,
             "Mid.mh",
@@ -216,7 +216,7 @@ public sealed class ProjectReferencesAndMetadataTests
         // When Mid marks Core with Export: true, App sees SecretCoreType directly.
         var midExported = Compilation.FromSource("""
             public func MakeCore(x: int32) -> SecretCoreType {
-                return SecretCoreType { v = x };
+                return new SecretCoreType { v = x };
             }
             """,
             "MidExported.mh",

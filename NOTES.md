@@ -27,4 +27,21 @@ Currently, `GlobalAllocator` (`Samples/TestStd/src/Memory/GlobalAllocator.mh`) d
 - Keep `MallocAllocator` available (or configurable via an optional `Allocator:` property in `.mrpr`/`.mrws`) for Valgrind Memcheck debugging.
 - Note: true zero-libc binaries also require direct OS syscall wrappers in `Std.Runtime.Platform` (separate from the allocator).
 
+## Bare-Metal / Freestanding Kernel Support
 
+`EntryMode.Freestanding` and `SysMode.Syscall` already exist in `src/Eil2LlvmIr/Emit/LlvmRuntimeEmitter.cs` and `src/Eil2LlvmIr/Target/TargetSpec.cs` (currently Linux-only `_start` using exit syscalls `231` / `94`), and `[RegisterGlobalAllocator]` already allows plugging in a static boot/bump allocator so `Std.Collections`, `String`, and `Box` work without OS calls.
+
+### Todo for bare-metal / OS kernel targets
+- **Volatile MMIO primitives:** `VolatileRead<T>` / `VolatileWrite<T>` lowering to LLVM `load volatile` / `store volatile` so hardware register accesses are never folded or reordered.
+- **Inline assembly:** Lower inline asm to LLVM inline asm for privileged/arch instructions (`cli`/`sti`/`hlt`, `in`/`out`, `lgdt`/`lidt`, `cr3`/MSRs, `wfi`/`mrs`, `eret`).
+- **Placement & ABI attributes** *(follow the existing non-intrinsic `[Inline]` / `[Linkage]` pattern)*:
+  - `[Section(".multiboot")]` / `[Section(".text.boot")]` for boot headers, entry stubs, and vector tables.
+  - `[Used]` to prevent LLVM DCE / linker GC from stripping unreferenced boot/vector metadata.
+  - `[Align(N)]` for page tables (4096), GDT/IDT, and SIMD alignment.
+  - `[Naked]` and interrupt/no-red-zone/soft-float codegen options (e.g. `x86_interrupt`, `-mno-red-zone`).
+- **Explicit struct layout (`[Packed]` / C-layout):** Required for GDT/IDT descriptors, page-table entries, ACPI/multiboot headers, and MMIO blocks.
+- **Bare-metal target & linker plumbing:**
+  - Add `*-unknown-none` triples (`x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`) in `TargetSpec.cs`.
+  - Provide a non-Linux `_start` (or user-defined entry point) and a pluggable panic/abort hook (no libc `abort()`).
+  - Support linker-script, `-nostdlib`, and `-ffreestanding` flags in `Miryo`.
+- **Direct stack allocation (`StackAlloc`):** Lower call-site `alloca <T>, i64 %count` returning a slice/pointer in `LlvmFunctionEmitter.cs`. Guard dynamic `alloca` inside loops with `@llvm.stacksave`/`@llvm.stackrestore` (and prefer fixed-size stack arrays on small kernel stacks).

@@ -19,3 +19,6 @@ Members: [
     "src/Diagnostics"
 ]
 BinDirectory: "bin"
+Shared: {
+    AllowManaged: false
+}
