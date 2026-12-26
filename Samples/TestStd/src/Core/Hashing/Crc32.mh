@@ -1,6 +1,6 @@
 namespace Std;
 
-/// <summary>ISO-HDLC / IEEE 32-bit CRC checksum (polynomial 0xEDB88320), matching Eisho HeaderCRC32.</summary>
+// ISO-HDLC / IEEE 32-bit CRC checksum (polynomial 0xEDB88320), matching Eisho HeaderCRC32.
 public struct Crc32 : Default
 {
     internal crc: UInt32;

@@ -1,4 +1,3 @@
-using Std;
 using Std.Runtime;
 
 namespace Std.Memory;
@@ -9,7 +8,7 @@ internal struct AsyncRefCountBox<T> where T : Struct, Sized
     public value: T;
 }
 
-/// <summary>Thread-safe atomically reference-counted smart pointer.</summary>
+// Thread-safe atomically reference-counted smart pointer.
 public struct AsyncRefCount<T, A = GlobalAllocator> : Destructor, Clone, Deref<T&> where T : Struct, Sized where A : Allocator, Struct
 {
     internal boxPtr: AsyncRefCountBox<T> mut*;

@@ -138,7 +138,7 @@ public sealed class LlvmModuleEmitter
             if (rfBody.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric) || rf.Row.Flags.HasFlag(FuncFlags.IsOpenGenericBody))
             {
                 var monoArgs = env is not null && !env.IsEmpty
-                    ? Array.ConvertAll(env.TypeArgs, t => EilMangleArg.Type(t.Module.GetString(t.Row.NameStr)))
+                    ? env.MangleArgs
                     : [];
                 var spec = mono.Specialize(rfBody, new MonomorphRequest
                 {

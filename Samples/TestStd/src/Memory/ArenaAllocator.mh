@@ -1,4 +1,3 @@
-using Std;
 using Std.Runtime;
 
 namespace Std.Memory;
@@ -11,7 +10,7 @@ internal struct ArenaChunk
     public used: NUInt;
 }
 
-/// <summary>Fast bump-pointer arena allocator with bulk reset and release on Drop.</summary>
+// Fast bump-pointer arena allocator with bulk reset and release on Drop.
 public struct ArenaAllocator : Allocator, Constructor<>, Destructor
 {
     internal head: ArenaChunk mut*;

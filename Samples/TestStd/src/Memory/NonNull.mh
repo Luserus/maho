@@ -1,9 +1,6 @@
-using Std;
-using Std.Runtime;
-
 namespace Std.Memory;
 
-/// <summary>Wrapper guaranteeing a non-null raw mutable pointer to <typeparamref name="T"/>.</summary>
+// Wrapper guaranteeing a non-null raw mutable pointer to <typeparamref name="T"/>.
 public struct NonNull<T> : ExplicitCast<T*>, ExplicitCast<T mut*> where T : Struct, Sized
 {
     internal ptr: T mut*;

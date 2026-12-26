@@ -1,8 +1,6 @@
-using Std;
-
 namespace Std.Runtime.Platform;
 
-/// <summary>Native Windows Win32 ABI constants and <c>extern</c> declarations (PascalCase matching Win32 headers).</summary>
+// Native Windows Win32 ABI constants and extern declarations (PascalCase matching Win32 headers).
 public struct Windows
 {
     public const STD_INPUT_HANDLE: Int32 = -10;
@@ -51,5 +49,41 @@ public struct Windows
     [Import("kernel32", "VirtualProtect")]
     [CallingConvention(CallingAbi.C)]
     public extern unsafeonly func VirtualProtect(lpAddress: Struct mut*, dwSize: NUInt, flNewProtect: UInt32, lpflOldProtect: UInt32 mut*) -> Int32;
+
+    [Import("kernel32", "GetCurrentProcessId")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func GetCurrentProcessId() -> UInt32;
+
+    [Import("kernel32", "Sleep")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func Sleep(dwMilliseconds: UInt32) -> ();
+
+    [Import("kernel32", "TerminateProcess")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func TerminateProcess(hProcess: NUInt, uExitCode: UInt32) -> Int32;
+
+    [Import("kernel32", "CreatePipe")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func CreatePipe(hReadPipe: NUInt mut*, hWritePipe: NUInt mut*, lpPipeAttributes: Struct*, nSize: UInt32) -> Int32;
+
+    [Import("kernel32", "WaitForSingleObject")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func WaitForSingleObject(hHandle: NUInt, dwMilliseconds: UInt32) -> UInt32;
+
+    [Import("kernel32", "GetExitCodeProcess")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func GetExitCodeProcess(hProcess: NUInt, lpExitCode: UInt32 mut*) -> Int32;
+
+    [Import("kernel32", "CreateDirectoryW")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func CreateDirectoryW(lpPathName: UInt16*, lpSecurityAttributes: Struct*) -> Int32;
+
+    [Import("kernel32", "RemoveDirectoryW")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func RemoveDirectoryW(lpPathName: UInt16*) -> Int32;
+
+    [Import("kernel32", "DeleteFileW")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func DeleteFileW(lpFileName: UInt16*) -> Int32;
 }
 

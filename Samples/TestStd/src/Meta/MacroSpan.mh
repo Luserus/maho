@@ -1,5 +1,3 @@
-using Std;
-
 namespace Std.Meta;
 
 [IntrinsicConstType("MacroSpan")]

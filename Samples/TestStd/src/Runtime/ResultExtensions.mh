@@ -1,5 +1,3 @@
-using Std;
-
 namespace Std.Runtime;
 
 public extension<T, E> Result<T, E> : Unwrap<T>, Try<T, Never>

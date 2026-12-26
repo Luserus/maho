@@ -1,0 +1,54 @@
+using Std.Runtime;
+using Std.Collections;
+using Std.IO;
+
+namespace Std.Net;
+
+// Cross-platform poll-based I/O readiness multiplexer.
+public struct Poller
+{
+    internal entries: List<SysPollFd>;
+
+    public func New() -> Poller
+    {
+        return new Poller { entries = new List<SysPollFd>() };
+    }
+
+    public func Register(this mut&, handle: NUInt, events: UInt32) -> ()
+    {
+        this->entries.Add(new SysPollFd { handle = handle, requested = events, returned = 0 });
+    }
+
+    public func Clear(this mut&) -> ()
+    {
+        this->entries.Clear();
+    }
+
+    public func Count(this&) -> NUInt => this->entries.Len;
+
+    public func Poll(this mut&, timeoutMillis: Int64) -> Result<NUInt, IoError>
+    {
+        if (this->entries.Len == 0)
+            return Result<NUInt, IoError>.Ok(0);
+
+        unsafe
+        {
+            let mut ready: NUInt = 0;
+            let raw: SysPollFd[] mut& = this->entries as SysPollFd[] mut&;
+            let count: NUInt = raw->Length;
+            let ptr: SysPollFd mut* = raw as SysPollFd mut*;
+            let err: SysError = SysPoll(ptr, count, timeoutMillis, (&ready) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<NUInt, IoError>.Ok(ready),
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func ReadyFlagsAt(this&, index: NUInt) -> UInt32
+    {
+        let entry: SysPollFd = *this->entries[index];
+        return entry.returned;
+    }
+}

@@ -1,9 +1,8 @@
-using Std;
 using Std.Runtime;
 
 namespace Std.Memory;
 
-/// <summary>Wrapper for a possibly-uninitialized value of type <typeparamref name="T"/>.</summary>
+// Wrapper for a possibly-uninitialized value of type <typeparamref name="T"/>.
 public struct MaybeUninit<T> : Constructor<T>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Struct, Sized
 {
     internal initialized: Bool;

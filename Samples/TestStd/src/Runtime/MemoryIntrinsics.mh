@@ -1,5 +1,3 @@
-using Std;
-
 namespace Std.Runtime;
 
 [IntrinsicFunction("Ptr.WriteUninit")]

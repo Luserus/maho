@@ -1609,7 +1609,33 @@ internal sealed partial class ResolutionContext
         return sym.Name.Text;
     }
 
-    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive in <paramref name="scope"/> or any ancestor scope. </summary>
+    /// <summary>Tracks a non-global <c>using</c> directive for unnecessary-using hint analysis (<c>MH4004</c>).</summary>
+    internal sealed record UsingDirectiveRecord(UsingDirective Syntax, Scope Scope, NamespaceTrieNode? Namespace, bool IsDuplicate);
+
+    /// <summary>All non-global <c>using</c> directives discovered in source files during this compilation.</summary>
+    internal List<UsingDirectiveRecord> RecordedUsings { get; } = [];
+
+    private readonly HashSet<(Scope Scope, NamespaceTrieNode Namespace)> usedUsingNamespaces = [];
+
+    /// <summary>Records that a name lookup resolved a symbol or child namespace via <paramref name="ns"/> in <paramref name="scope"/>.</summary>
+    internal void MarkUsingNamespaceUsed(Scope scope, NamespaceTrieNode ns)
+    {
+        lock (usedUsingNamespaces)
+        {
+            usedUsingNamespaces.Add((scope, ns));
+        }
+    }
+
+    /// <summary>Returns whether any name lookup resolved via <paramref name="ns"/> in <paramref name="scope"/>.</summary>
+    internal bool WasUsingNamespaceUsed(Scope scope, NamespaceTrieNode ns)
+    {
+        lock (usedUsingNamespaces)
+        {
+            return usedUsingNamespaces.Contains((scope, ns));
+        }
+    }
+
+    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive or enclosing namespace in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, NamespaceTrieNode targetNs)
     {
         if (targetNs.Parent == null)
@@ -1617,6 +1643,11 @@ internal sealed partial class ResolutionContext
 
         for (var current = scope; current != null; current = current.Parent)
         {
+            foreach (var encNs in current.EnclosingNamespaces)
+            {
+                if (encNs == targetNs || (encNs.Parent != null && encNs.Name.Text == targetNs.Name.Text))
+                    return true;
+            }
             foreach (var usingNs in current.UsingNamespaces)
             {
                 if (usingNs == targetNs || (usingNs.Parent != null && usingNs.Name.Text == targetNs.Name.Text))
@@ -1626,11 +1657,16 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
-    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> in <paramref name="scope"/> or any ancestor scope. </summary>
+    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> or enclosing namespace in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, string nsName)
     {
         for (var current = scope; current != null; current = current.Parent)
         {
+            foreach (var encNs in current.EnclosingNamespaces)
+            {
+                if (encNs.Parent != null && encNs.Name.Text == nsName)
+                    return true;
+            }
             foreach (var usingNs in current.UsingNamespaces)
             {
                 if (usingNs.Parent != null && usingNs.Name.Text == nsName)

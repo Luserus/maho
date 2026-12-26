@@ -1,0 +1,163 @@
+namespace Std.Runtime;
+
+// Represents a non-negative time span with nanosecond resolution.
+public struct Duration : Equality<Bool, Duration>, Inequality<Bool, Duration>, LessThan<Bool, Duration>, GreaterThan<Bool, Duration>, Addition<Duration, Duration>, Subtraction<Duration, Duration>
+{
+    public seconds: UInt64;
+    public nanos: UInt32;
+
+    public const Zero: Duration = new Duration { seconds = 0, nanos = 0 };
+
+    public func New(seconds: UInt64, nanos: UInt32) -> Duration
+    {
+        let extraSec: UInt64 = (nanos as UInt64) / 1000000000;
+        let remNanos: UInt32 = ((nanos as UInt64) % 1000000000) as UInt32;
+        return new Duration { seconds = seconds + extraSec, nanos = remNanos };
+    }
+
+    [Inline(InlineMode.Always)]
+    public func FromSeconds(seconds: UInt64) -> Duration => new Duration { seconds = seconds, nanos = 0 };
+
+    [Inline(InlineMode.Always)]
+    public func FromMillis(millis: UInt64) -> Duration => new Duration { seconds = millis / 1000, nanos = ((millis % 1000) * 1000000) as UInt32 };
+
+    [Inline(InlineMode.Always)]
+    public func FromMicros(micros: UInt64) -> Duration => new Duration { seconds = micros / 1000000, nanos = ((micros % 1000000) * 1000) as UInt32 };
+
+    [Inline(InlineMode.Always)]
+    public func FromNanos(nanos: UInt64) -> Duration => new Duration { seconds = nanos / 1000000000, nanos = (nanos % 1000000000) as UInt32 };
+
+    [Inline(InlineMode.Always)]
+    public func AsSeconds(this&) -> UInt64 => this->seconds;
+
+    [Inline(InlineMode.Always)]
+    public func AsMillis(this&) -> UInt64 => (this->seconds * 1000) + ((this->nanos as UInt64) / 1000000);
+
+    [Inline(InlineMode.Always)]
+    public func AsMicros(this&) -> UInt64 => (this->seconds * 1000000) + ((this->nanos as UInt64) / 1000);
+
+    [Inline(InlineMode.Always)]
+    public func AsNanos(this&) -> UInt64 => (this->seconds * 1000000000) + (this->nanos as UInt64);
+
+    public func AsSecondsF64(this&) -> Float64 => (this->seconds as Float64) + ((this->nanos as Float64) / 1000000000.0f64);
+
+    func Equality.Equality(this, rhs: Duration) -> Bool => this.seconds == rhs.seconds && this.nanos == rhs.nanos;
+    func Inequality.Inequality(this, rhs: Duration) -> Bool => this.seconds != rhs.seconds || this.nanos != rhs.nanos;
+
+    func LessThan.LessThan(this, rhs: Duration) -> Bool
+    {
+        if (this.seconds != rhs.seconds)
+            return this.seconds < rhs.seconds;
+        else
+            return this.nanos < rhs.nanos;
+    }
+
+    func GreaterThan.GreaterThan(this, rhs: Duration) -> Bool
+    {
+        if (this.seconds != rhs.seconds)
+            return this.seconds > rhs.seconds;
+        else
+            return this.nanos > rhs.nanos;
+    }
+
+    func Addition.Add(this, rhs: Duration) -> Duration
+    {
+        let totalNanos: UInt64 = (this.nanos as UInt64) + (rhs.nanos as UInt64);
+        let carry: UInt64 = totalNanos / 1000000000;
+        return new Duration
+        {
+            seconds = this.seconds + rhs.seconds + carry,
+            nanos = (totalNanos % 1000000000) as UInt32
+        };
+    }
+
+    func Subtraction.Subtract(this, rhs: Duration) -> Duration
+    {
+        if (this.seconds < rhs.seconds || (this.seconds == rhs.seconds && this.nanos <= rhs.nanos))
+            return Duration.Zero;
+        if (this.nanos >= rhs.nanos)
+            return new Duration { seconds = this.seconds - rhs.seconds, nanos = this.nanos - rhs.nanos };
+        return new Duration
+        {
+            seconds = (this.seconds - rhs.seconds) - 1,
+            nanos = (1000000000 + (this.nanos as UInt64) - (rhs.nanos as UInt64)) as UInt32
+        };
+    }
+}
+
+// Monotonically non-decreasing clock reading suitable for elapsed-time measurement.
+public struct Instant
+{
+    public nanos: UInt64;
+
+    public func Now() -> Instant
+    {
+        unsafe
+        {
+            let mut n: UInt64 = 0;
+            let _err: SysError = SysMonotonicNanos((&n) as UInt64 mut*);
+            return new Instant { nanos = n };
+        }
+    }
+
+    public func DurationSince(this&, earlier: Instant) -> Duration
+    {
+        if (this->nanos <= earlier.nanos)
+            return Duration.Zero;
+        else
+            return Duration.FromNanos(this->nanos - earlier.nanos);
+    }
+
+    public func Elapsed(this&) -> Duration
+    {
+        let now: Instant = Instant.Now();
+        return now.DurationSince(*this);
+    }
+}
+
+// Wall-clock timestamp measured as seconds and nanoseconds since the Unix epoch (1970-01-01T00:00:00Z).
+public struct SystemTime
+{
+    public epochSeconds: UInt64;
+    public nanos: UInt32;
+
+    public const UnixEpoch: SystemTime = new SystemTime { epochSeconds = 0, nanos = 0 };
+
+    public func Now() -> SystemTime
+    {
+        unsafe
+        {
+            let mut s: UInt64 = 0;
+            let mut n: UInt32 = 0;
+            let _err: SysError = SysRealtimeEpochNanos((&s) as UInt64 mut*, (&n) as UInt32 mut*);
+            return new SystemTime { epochSeconds = s, nanos = n };
+        }
+    }
+
+    public func DurationSince(this&, earlier: SystemTime) -> Duration
+    {
+        if (this->epochSeconds < earlier.epochSeconds || (this->epochSeconds == earlier.epochSeconds && this->nanos <= earlier.nanos))
+            return Duration.Zero;
+        if (this->nanos >= earlier.nanos)
+            return new Duration { seconds = this->epochSeconds - earlier.epochSeconds, nanos = this->nanos - earlier.nanos };
+        return new Duration
+        {
+            seconds = (this->epochSeconds - earlier.epochSeconds) - 1,
+            nanos = (1000000000 + (this->nanos as UInt64) - (earlier.nanos as UInt64)) as UInt32
+        };
+    }
+}
+
+// Suspends the current thread for at least duration.
+public func Sleep(duration: Duration) -> Result<(), SysError>
+{
+    unsafe
+    {
+        let err: SysError = SysSleepNanos(duration.AsNanos());
+        return match (err)
+        {
+            Ok => Result<(), SysError>.Ok(()),
+            _ => Result<(), SysError>.Err(err)
+        };
+    }
+}

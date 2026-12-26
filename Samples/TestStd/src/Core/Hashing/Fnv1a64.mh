@@ -1,6 +1,6 @@
 namespace Std;
 
-/// <summary>Deterministic 64-bit FNV-1a hasher for hash tables and non-cryptographic digests.</summary>
+// Deterministic 64-bit FNV-1a hasher for hash tables and non-cryptographic digests.
 public struct Fnv1a64 : Hasher, Default
 {
     internal state: UInt64;

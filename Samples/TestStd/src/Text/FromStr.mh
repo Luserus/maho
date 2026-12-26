@@ -1,5 +1,3 @@
-using Std;
-
 namespace Std.Text;
 
 /// <summary>Parses a value of type <c>self</c> from a UTF-8 string slice.</summary>

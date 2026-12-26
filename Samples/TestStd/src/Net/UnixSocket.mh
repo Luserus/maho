@@ -1,0 +1,193 @@
+using Std.Runtime;
+using Std.IO;
+
+namespace Std.Net;
+
+// Connected Unix domain stream socket for local IPC (e.g. maho-server).
+public struct UnixStream : Reader, Writer, Destructor
+{
+    internal handle: NUInt;
+    internal isOpen: Bool;
+
+    public func FromRawHandle(handle: NUInt) -> UnixStream
+    {
+        return new UnixStream { handle = handle, isOpen = true };
+    }
+
+    public func RawHandle(this&) -> NUInt => this->handle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->isOpen)
+        {
+            unsafe { let _e: SysError = SysSocketClose(this->handle); }
+            this->isOpen = false;
+        }
+    }
+
+    public func Connect(path: Str&) -> Result<UnixStream, IoError>
+    {
+        unsafe
+        {
+            let mut h: NUInt = 0;
+            let cErr: SysError = SysSocketCreate(SocketDomain.Unix, SocketType.Stream, (&h) as NUInt mut*);
+            match (cErr)
+            {
+                Ok => { },
+                _ => { return Result<UnixStream, IoError>.Err(new IoError { kind = cErr }); }
+            };
+            let bytes: UInt8[]& = path as UInt8[]&;
+            let err: SysError = SysSocketConnectUnix(h, bytes as UInt8*, bytes->Length);
+            return match (err)
+            {
+                Ok => Result<UnixStream, IoError>.Ok(UnixStream.FromRawHandle(h)),
+                _ =>
+                {
+                    let _cl: SysError = SysSocketClose(h);
+                    Result<UnixStream, IoError>.Err(new IoError { kind = err })
+                }
+            };
+        }
+    }
+
+    public func Read(this mut&, buf: UInt8[] mut&) -> Result<NUInt, IoError>
+    {
+        if (!this->isOpen)
+            return Result<NUInt, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut got: NUInt = 0;
+            let err: SysError = SysSocketRecv(this->handle, (buf as UInt8 mut*) as Struct mut*, buf->Length, (&got) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<NUInt, IoError>.Ok(got),
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
+    {
+        if (!this->isOpen)
+            return Result<NUInt, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut sent: NUInt = 0;
+            let err: SysError = SysSocketSend(this->handle, (data as UInt8*) as Struct*, data->Length, (&sent) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<NUInt, IoError>.Ok(sent),
+                _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Flush(this mut&) -> Result<(), IoError> => Result<(), IoError>.Ok(());
+
+    public func Close(this mut&) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result<(), IoError>.Ok(());
+
+        this->isOpen = false;
+        unsafe
+        {
+            let err: SysError = SysSocketClose(this->handle);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+
+// Listening Unix domain socket accepting local IPC UnixStream connections.
+public struct UnixListener : Destructor
+{
+    internal handle: NUInt;
+    internal isOpen: Bool;
+
+    public func RawHandle(this&) -> NUInt => this->handle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->isOpen)
+        {
+            unsafe { let _e: SysError = SysSocketClose(this->handle); }
+            this->isOpen = false;
+        }
+    }
+
+    public func Bind(path: Str&, backlog: Int32) -> Result<UnixListener, IoError>
+    {
+        unsafe
+        {
+            let mut h: NUInt = 0;
+            let cErr: SysError = SysSocketCreate(SocketDomain.Unix, SocketType.Stream, (&h) as NUInt mut*);
+            match (cErr)
+            {
+                Ok => { },
+                _ => { return Result<UnixListener, IoError>.Err(new IoError { kind = cErr }); }
+            };
+            let bytes: UInt8[]& = path as UInt8[]&;
+            let bErr: SysError = SysSocketBindUnix(h, bytes as UInt8*, bytes->Length);
+            match (bErr)
+            {
+                Ok => { },
+                _ =>
+                {
+                    let _cl: SysError = SysSocketClose(h);
+                    return Result<UnixListener, IoError>.Err(new IoError { kind = bErr });
+                }
+            };
+            let lErr: SysError = SysSocketListen(h, backlog);
+            return match (lErr)
+            {
+                Ok => Result<UnixListener, IoError>.Ok(new UnixListener { handle = h, isOpen = true }),
+                _ =>
+                {
+                    let _cl: SysError = SysSocketClose(h);
+                    Result<UnixListener, IoError>.Err(new IoError { kind = lErr })
+                }
+            };
+        }
+    }
+
+    public func Accept(this mut&) -> Result<UnixStream, IoError>
+    {
+        if (!this->isOpen)
+            return Result<UnixStream, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut client: NUInt = 0;
+            let err: SysError = SysSocketAccept(this->handle, (&client) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<UnixStream, IoError>.Ok(UnixStream.FromRawHandle(client)),
+                _ => Result<UnixStream, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Close(this mut&) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result<(), IoError>.Ok(());
+
+        this->isOpen = false;
+        unsafe
+        {
+            let err: SysError = SysSocketClose(this->handle);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+}
+

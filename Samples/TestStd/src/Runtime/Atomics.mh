@@ -1,5 +1,3 @@
-using Std;
-
 namespace Std.Runtime;
 
 public enum MemoryOrder with UInt32

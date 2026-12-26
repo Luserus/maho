@@ -55,6 +55,7 @@ internal sealed partial class SafetyAnalysisPass
                 var item = items[i];
                 AnalyzeBodyUsage(item.Parameters, item.Locals, item.Body, item.CheckParams, ownership);
             }
+            ReportUnnecessaryUsingDirectives();
             return;
         }
 
@@ -73,6 +74,107 @@ internal sealed partial class SafetyAnalysisPass
             static _ => { });
 
         context.Diagnostics.SortSince(diagStart);
+        ReportUnnecessaryUsingDirectives();
+    }
+
+    /// <summary>
+    /// Emits <c>MH4004</c> info hints for duplicate, enclosing-namespace-redundant, or unused <c>using</c> directives.
+    /// </summary>
+    private void ReportUnnecessaryUsingDirectives()
+    {
+        if (context.RecordedUsings.Count == 0)
+            return;
+
+        // Collect all namespaces touched via resolved references, conformances, or extension owners per source file
+        // so extension methods and trait conformances brought into scope by 'using' are never falsely flagged.
+        var usedNamespacesBySource = new Dictionary<Text.SourceText, HashSet<NamespaceTrieNode>>();
+        void MarkSourceNs(Text.SourceText? src, NamespaceTrieNode? ns)
+        {
+            if (src is null || ns is null || ns.Parent is null)
+                return;
+            if (!usedNamespacesBySource.TryGetValue(src, out var set))
+            {
+                set = [];
+                usedNamespacesBySource[src] = set;
+            }
+            set.Add(ns);
+        }
+
+        NamespaceTrieNode? GetSymbolNamespace(Symbol? sym)
+        {
+            return sym switch
+            {
+                TypeSymbol t => t.ContainingNamespace,
+                FunctionSymbol f => f.ContainingNamespace,
+                GlobalVariableSymbol g => g.ContainingNamespace,
+                ConstantSymbol c => c.ContainingNamespace,
+                AliasSymbol a => a.ContainingNamespace,
+                AttributeSymbol at => at.ContainingNamespace,
+                MacroSymbol m => m.ContainingNamespace,
+                ProcMacroSymbol pm => pm.ContainingNamespace,
+                ExtensionSymbol ex => ex.EnclosingScope.EnclosingNamespaces.Count > 0 ? ex.EnclosingScope.EnclosingNamespaces[0] : null,
+                MethodSymbol ms when ms.Parent is { } mp => GetSymbolNamespace(context.GetSymbol(mp)),
+                PropertySymbol ps when ps.Parent is { } pp => GetSymbolNamespace(context.GetSymbol(pp)),
+                FieldSymbol fs when fs.Parent is { } fp => GetSymbolNamespace(context.GetSymbol(fp)),
+                EnumVariantSymbol ev => GetSymbolNamespace(context.GetSymbol(ev.ContainingType)),
+                UnionVariantSymbol uv => GetSymbolNamespace(context.GetSymbol(uv.ContainingType)),
+                _ => null
+            };
+        }
+
+        foreach (var (node, handle) in context.ResolvedTree.References)
+        {
+            var src = node.GetSource();
+            if (src is null)
+                continue;
+            MarkSourceNs(src, GetSymbolNamespace(context.GetSymbol(handle)));
+        }
+
+        foreach (var (node, conf) in context.ResolvedTree.Conformances)
+        {
+            var src = node.GetSource();
+            if (src is null)
+                continue;
+            if (conf.OwnerHandle != default)
+                MarkSourceNs(src, GetSymbolNamespace(context.GetSymbol(conf.OwnerHandle)));
+            if (conf.TraitHandle != default)
+                MarkSourceNs(src, GetSymbolNamespace(context.GetSymbol(conf.TraitHandle)));
+        }
+
+        for (int i = 0; i < context.RecordedUsings.Count; i++)
+        {
+            var rec = context.RecordedUsings[i];
+            if (rec.Namespace is null)
+                continue;
+            var src = rec.Syntax.GetSource();
+            if (src is null)
+                continue;
+
+            bool isEnclosed = false;
+            for (var sc = rec.Scope; sc is not null; sc = sc.Parent)
+            {
+                if (sc.EnclosingNamespaces.Contains(rec.Namespace))
+                {
+                    isEnclosed = true;
+                    break;
+                }
+            }
+
+            bool isUsed = context.WasUsingNamespaceUsed(rec.Scope, rec.Namespace);
+            if (!isUsed && usedNamespacesBySource.TryGetValue(src, out var usedInSrc) && usedInSrc.Contains(rec.Namespace))
+                isUsed = true;
+
+            if (rec.IsDuplicate || isEnclosed || !isUsed)
+            {
+                string nsDisplay = ResolutionContext.GetNamespacePath(rec.Namespace, context.GlobalNamespace);
+                if (string.IsNullOrEmpty(nsDisplay))
+                    nsDisplay = rec.Syntax.Namespace.ToString() ?? string.Empty;
+                context.Diagnostics.ReportUnnecessaryUsingDirective(
+                    rec.Syntax.GetSpan() ?? default,
+                    nsDisplay,
+                    src);
+            }
+        }
     }
 
     private void AnalyzeBodyUsage(

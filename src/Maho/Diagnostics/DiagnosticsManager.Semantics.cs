@@ -1253,4 +1253,12 @@ internal sealed partial class DiagnosticsManager
             .WithHelp($"simplify to '{simplifiedName}'")
             .WithSuggestion($"simplify to '{simplifiedName}'", redundantSpan, string.Empty, source)
             .Report();
+
+    /// <summary> Reports an unnecessary <c>using</c> directive that is unused, duplicated, or already covered by an enclosing namespace (Hint severity). </summary>
+    public void ReportUnnecessaryUsingDirective(TextSpan span, string namespaceName, SourceText? source = null) =>
+        BuildHint("MH4004", $"using directive '{namespaceName}' is unnecessary", span, source)
+            .WithPrimaryLabel(span, "using directive is unnecessary", source)
+            .WithHelp($"remove unused 'using {namespaceName};'")
+            .WithSuggestion($"remove 'using {namespaceName};'", span, string.Empty, source)
+            .Report();
 }

@@ -17,6 +17,28 @@ internal sealed class Scope
     /// <summary> Namespaces imported into this scope via using directives. </summary>
     public List<NamespaceTrieNode> UsingNamespaces { get; } = [];
 
+    /// <summary>
+    /// Enclosing declared namespaces for this scope ordered innermost-to-outermost (e.g. <c>[A.B.C, A.B, A]</c>).
+    /// Searched hierarchically so inner namespaces shadow outer ones, matching C# namespace lookup rules.
+    /// </summary>
+    public List<NamespaceTrieNode> EnclosingNamespaces { get; } = [];
+
+    /// <summary> Records <paramref name="ns"/> and all of its non-root ancestor namespaces in innermost-to-outermost order. </summary>
+    internal void AddEnclosingNamespaceChain(NamespaceTrieNode ns)
+    {
+        for (NamespaceTrieNode? curr = ns; curr is not null && curr.Parent is not null; curr = curr.Parent)
+        {
+            if (!EnclosingNamespaces.Contains(curr))
+                EnclosingNamespaces.Add(curr);
+        }
+    }
+
+    private void RecordUsingHit(NamespaceTrieNode ns)
+    {
+        var ctx = OwnerContext ?? Parent?.GetOwnerContext();
+        ctx?.MarkUsingNamespaceUsed(this, ns);
+    }
+
     /// <summary> External module aliases brought into this lexical scope via <c>extern using &lt;Alias&gt;;</c>. </summary>
     public Dictionary<string, ModuleSymbol> ExternModuleAliases { get; } = new(System.StringComparer.Ordinal);
 
@@ -373,17 +395,26 @@ internal sealed class Scope
                 return filtered;
         }
 
-        // 2. Using namespaces
+        // 2. Enclosing namespaces (innermost first), explicit using directives, then outer enclosing namespaces (A.B, A)
         for (var current = startScope; current != null; current = current.Parent)
         {
+            if (current.EnclosingNamespaces.Count > 0)
+            {
+                var innerMatches = FilterTypesOnly(current.EnclosingNamespaces[0].GetSymbols(name, syntaxContexts), typesOnly);
+                if (innerMatches.Count != 0)
+                    return innerMatches;
+            }
+
             if (current.UsingNamespaces.Count != 0)
             {
                 List<Symbol>? found = null;
                 for (int i = 0; i < current.UsingNamespaces.Count; i++)
                 {
-                    var matches = FilterTypesOnly(current.UsingNamespaces[i].GetSymbols(name, syntaxContexts), typesOnly);
+                    var usingNs = current.UsingNamespaces[i];
+                    var matches = FilterTypesOnly(usingNs.GetSymbols(name, syntaxContexts), typesOnly);
                     if (matches.Count != 0)
                     {
+                        current.RecordUsingHit(usingNs);
                         found ??= [];
                         for (int j = 0; j < matches.Count; j++)
                             found.Add(matches[j]);
@@ -391,6 +422,13 @@ internal sealed class Scope
                 }
                 if (found != null)
                     return found;
+            }
+
+            for (int i = 1; i < current.EnclosingNamespaces.Count; i++)
+            {
+                var outerMatches = FilterTypesOnly(current.EnclosingNamespaces[i].GetSymbols(name, syntaxContexts), typesOnly);
+                if (outerMatches.Count != 0)
+                    return outerMatches;
             }
         }
 
@@ -579,20 +617,36 @@ internal sealed class Scope
 
         for (var current = startScope; current != null; current = current.Parent)
         {
+            if (current.EnclosingNamespaces.Count > 0)
+            {
+                var innerMatches = current.EnclosingNamespaces[0].GetCallableSymbolsAnyArity(name, syntaxContext, syntaxContexts);
+                if (innerMatches.Count != 0)
+                    return innerMatches;
+            }
+
             if (current.UsingNamespaces.Count != 0)
             {
                 List<Symbol>? found = null;
                 for (int i = 0; i < current.UsingNamespaces.Count; i++)
                 {
-                    var matches = current.UsingNamespaces[i].GetCallableSymbolsAnyArity(name, syntaxContext, syntaxContexts);
+                    var usingNs = current.UsingNamespaces[i];
+                    var matches = usingNs.GetCallableSymbolsAnyArity(name, syntaxContext, syntaxContexts);
                     if (matches.Count != 0)
                     {
+                        current.RecordUsingHit(usingNs);
                         found ??= [];
                         found.AddRange(matches);
                     }
                 }
                 if (found != null)
                     return found;
+            }
+
+            for (int i = 1; i < current.EnclosingNamespaces.Count; i++)
+            {
+                var outerMatches = current.EnclosingNamespaces[i].GetCallableSymbolsAnyArity(name, syntaxContext, syntaxContexts);
+                if (outerMatches.Count != 0)
+                    return outerMatches;
             }
         }
 
@@ -634,12 +688,23 @@ internal sealed class Scope
 
         for (var current = this; current != null; current = current.Parent)
         {
-            for (int i = 0; i < current.UsingNamespaces.Count; i++)
+            for (int i = 0; i < current.EnclosingNamespaces.Count; i++)
             {
-                var nsSymbol = current.UsingNamespaces[i].GetSymbol(handle);
-
+                var nsSymbol = current.EnclosingNamespaces[i].GetSymbol(handle);
                 if (nsSymbol != null)
                     return nsSymbol;
+            }
+
+            for (int i = 0; i < current.UsingNamespaces.Count; i++)
+            {
+                var usingNs = current.UsingNamespaces[i];
+                var nsSymbol = usingNs.GetSymbol(handle);
+
+                if (nsSymbol != null)
+                {
+                    current.RecordUsingHit(usingNs);
+                    return nsSymbol;
+                }
             }
         }
 
@@ -731,16 +796,26 @@ internal sealed class Scope
         return result;
     }
 
-    /// <summary> Collects distinct child namespace nodes in <c>using</c> namespaces along the scope chain and in the root global namespace. </summary>
+    /// <summary> Collects distinct child namespace nodes in enclosing namespaces, <c>using</c> namespaces along the scope chain, and in the root global namespace. </summary>
     private static void CollectNamespacesInChain(Scope scope, SymbolPart key, List<NamespaceTrieNode> result)
     {
-        // 1. Check namespaces imported via using directives in this scope or parent scopes
+        // 1. Check enclosing namespaces (innermost first) and namespaces imported via using directives
         for (var current = scope; current != null; current = current.Parent)
         {
+            for (int i = 0; i < current.EnclosingNamespaces.Count; i++)
+            {
+                if (current.EnclosingNamespaces[i].Next.TryGetValue(key, out var encChildNs) && !result.Contains(encChildNs))
+                    result.Add(encChildNs);
+            }
+
             for (int i = 0; i < current.UsingNamespaces.Count; i++)
             {
-                if (current.UsingNamespaces[i].Next.TryGetValue(key, out var childNs) && !result.Contains(childNs))
+                var usingNs = current.UsingNamespaces[i];
+                if (usingNs.Next.TryGetValue(key, out var childNs) && !result.Contains(childNs))
+                {
+                    current.RecordUsingHit(usingNs);
                     result.Add(childNs);
+                }
             }
         }
 

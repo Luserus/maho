@@ -1,8 +1,6 @@
-using Std;
-
 namespace Std.Math;
 
-/// <summary>Pure IEEE-754 floating-point math helpers (zero libm dependency).</summary>
+// Pure IEEE-754 floating-point math helpers (zero libm dependency).
 public struct FloatMath
 {
     public func IsNaN(value: Float64) -> Bool => value != value;

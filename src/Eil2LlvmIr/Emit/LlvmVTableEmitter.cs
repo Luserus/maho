@@ -650,15 +650,25 @@ public sealed class LlvmVTableEmitter
         var segs = new List<string> { mod.GetIdentitySegment() };
         if (typeRow >= 0 && typeRow < mod.Meta.TypeDefs.Length)
         {
-            string ns = mod.GetNamespacePath(mod.Meta.TypeDefs[typeRow].Owner);
+            var chain = new List<string>();
+            MetaToken owner = MetaToken.Make(TableId.TypeDef, (uint)typeRow);
+            int guard = 0;
+            while (owner.Table == TableId.TypeDef && owner.Row < mod.Meta.TypeDefs.Length && guard++ < 16)
+            {
+                var td = mod.Meta.TypeDefs[(int)owner.Row];
+                string tName = mod.GetString(td.NameStr);
+                if (!string.IsNullOrEmpty(tName))
+                    chain.Add(tName);
+                owner = td.Owner;
+            }
+            string ns = mod.GetNamespacePath(owner);
             if (!string.IsNullOrEmpty(ns))
             {
                 foreach (string part in ns.Split('.', StringSplitOptions.RemoveEmptyEntries))
                     segs.Add(part);
             }
-            string name = mod.GetString(mod.Meta.TypeDefs[typeRow].NameStr);
-            if (!string.IsNullOrEmpty(name))
-                segs.Add(name);
+            for (int i = chain.Count - 1; i >= 0; i--)
+                segs.Add(chain[i]);
         }
         else
         {

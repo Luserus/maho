@@ -1,10 +1,8 @@
-using Std;
-using Std.Memory;
 using Std.Collections;
 
 namespace Std.Numerics;
 
-/// <summary>Arbitrary-precision signed integer stored as little-endian base-2^32 limbs.</summary>
+// Arbitrary-precision signed integer stored as little-endian base-2^32 limbs.
 public struct BigInt : Constructor<>
 {
     internal negative: Bool;

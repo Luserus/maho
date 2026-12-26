@@ -6,6 +6,7 @@ using EishoCodec.Heaps;
 using EishoCodec.IL;
 using EishoCodec.Tables;
 using Eil2LlvmIr.Graph;
+using Eil2LlvmIr.Mono;
 using Eil2LlvmIr.Target;
 
 namespace Eil2LlvmIr.Layout;
@@ -186,7 +187,7 @@ public sealed class TargetLayoutEngine
     }
 
     /// <summary>Decodes a <c>#Blobs</c> type signature at <paramref name="blobOffset"/> into its LLVM type descriptor.</summary>
-    public LlvmTypeInfo ResolveBlobType(uint blobOffset, IReadOnlyList<ResolvedType>? typeArgs = null, IReadOnlyList<LlvmTypeInfo>? genericArgInfos = null)
+    public LlvmTypeInfo ResolveBlobType(uint blobOffset, IReadOnlyList<ResolvedTypeArg>? typeArgs = null, IReadOnlyList<LlvmTypeInfo>? genericArgInfos = null)
     {
         if (blobOffset == 0)
             return LlvmTypeInfo.Void();
@@ -202,8 +203,90 @@ public sealed class TargetLayoutEngine
         }
     }
 
+    /// <summary>Computes the concrete LLVM layout of a lossless <see cref="ResolvedTypeArg"/>.</summary>
+    public LlvmTypeInfo ResolveTypeArg(ResolvedTypeArg arg)
+    {
+        switch (arg.Kind)
+        {
+            case ResolvedTypeArgKind.Nominal:
+            {
+                var rt = arg.NominalType;
+                return new TargetLayoutEngine(target, rt.Module, graph, activeTypes).ResolveToken(rt.Token);
+            }
+            case ResolvedTypeArgKind.Pointer:
+            case ResolvedTypeArgKind.ManagedReference:
+            case ResolvedTypeArgKind.Function:
+                return PtrType;
+            case ResolvedTypeArgKind.Slice:
+                return SliceType;
+            case ResolvedTypeArgKind.Dyn:
+                return DynType;
+            case ResolvedTypeArgKind.Reference:
+            {
+                var inner = ResolveTypeArg(arg.Element!);
+                if (inner.IsSlice)
+                    return SliceType;
+                if (inner.IsTrait || inner.IsDyn)
+                    return DynType;
+                return PtrType;
+            }
+            case ResolvedTypeArgKind.Array:
+            {
+                if (arg.IsDependentArrayLength || arg.ArrayLength == 0)
+                    return LlvmTypeInfo.Void();
+                var elem = ResolveTypeArg(arg.Element!);
+                if (elem.IsZst)
+                    return LlvmTypeInfo.Void();
+                return new LlvmTypeInfo($"[{arg.ArrayLength} x {elem.LlvmType}]", elem.Size * (int)arg.ArrayLength, elem.Align);
+            }
+            case ResolvedTypeArgKind.Tuple:
+            {
+                if (arg.Children.Length == 0)
+                    return LlvmTypeInfo.Void();
+                var elems = new List<LlvmTypeInfo>(arg.Children.Length);
+                int offset = 0;
+                int maxAlign = 1;
+                for (int i = 0; i < arg.Children.Length; i++)
+                {
+                    var e = ResolveTypeArg(arg.Children[i]);
+                    if (e.IsZst) continue;
+                    int a = Math.Max(1, e.Align);
+                    offset = AlignUp(offset, a) + e.Size;
+                    if (a > maxAlign) maxAlign = a;
+                    elems.Add(e);
+                }
+                if (elems.Count == 0)
+                    return LlvmTypeInfo.Void();
+                return new LlvmTypeInfo($"{{ {string.Join(", ", elems.ConvertAll(e => e.LlvmType))} }}", AlignUp(offset, maxAlign), maxAlign);
+            }
+            case ResolvedTypeArgKind.Optional:
+            {
+                var elem = ResolveTypeArg(arg.Element!);
+                int payload = Math.Max(8, elem.IsZst ? 0 : elem.Size);
+                return new LlvmTypeInfo($"{{ i32, [{payload} x i8] }}", 4 + payload, 4);
+            }
+            case ResolvedTypeArgKind.Generic:
+            {
+                var bt = arg.NominalType;
+                string baseName = bt.Module.GetTypeName(bt.Token);
+                if (baseName is "Tuple" or "Std::Tuple" && arg.Children.Length == 0)
+                    return LlvmTypeInfo.Void();
+                if (baseName is "Slice" or "Std::Slice")
+                    return SliceType;
+                if (baseName is "Function" or "Std::Function")
+                    return PtrType;
+                LlvmTypeInfo[]? decodedArgs = arg.Children.Length > 0 ? new LlvmTypeInfo[arg.Children.Length] : null;
+                for (int i = 0; i < arg.Children.Length; i++)
+                    decodedArgs![i] = ResolveTypeArg(arg.Children[i]);
+                return new TargetLayoutEngine(target, bt.Module, graph, activeTypes).ResolveToken(bt.Token, decodedArgs);
+            }
+            default:
+                return PtrType;
+        }
+    }
+
     /// <summary>Extracts the pointee <see cref="LlvmTypeInfo"/> for pointer/reference/<c>Box</c>/<c>Ptr</c> signatures.</summary>
-    public LlvmTypeInfo? ResolveBlobPointeeType(uint blobOffset, IReadOnlyList<ResolvedType>? typeArgs = null)
+    public LlvmTypeInfo? ResolveBlobPointeeType(uint blobOffset, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         if (blobOffset == 0)
             return null;
@@ -220,7 +303,7 @@ public sealed class TargetLayoutEngine
     }
 
     /// <summary>Extracts the element <see cref="LlvmTypeInfo"/> for slice signatures.</summary>
-    public LlvmTypeInfo? ResolveBlobSliceElemType(uint blobOffset, IReadOnlyList<ResolvedType>? typeArgs = null)
+    public LlvmTypeInfo? ResolveBlobSliceElemType(uint blobOffset, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         if (blobOffset == 0)
             return null;
@@ -247,6 +330,12 @@ public sealed class TargetLayoutEngine
                 if (bn is "Slice" or "Std::Slice" && ac >= 1)
                     return DecodeOne(sig, ref pos, typeArgs);
             }
+            if (tag is TypeSigTag.TypeVar or TypeSigTag.MethodVar)
+            {
+                uint idx = VarInt.ReadUInt32(sig, ref pos);
+                if (typeArgs is not null && idx < (uint)typeArgs.Count)
+                    return ResolveTypeArgSliceElem(typeArgs[(int)idx]);
+            }
             return null;
         }
         catch (InvalidDataException)
@@ -255,7 +344,35 @@ public sealed class TargetLayoutEngine
         }
     }
 
-    private LlvmTypeInfo? DecodePointee(ReadOnlySpan<byte> sig, ref int pos, IReadOnlyList<ResolvedType>? typeArgs)
+    private LlvmTypeInfo? ResolveTypeArgPointee(ResolvedTypeArg arg)
+    {
+        if (arg.Kind is ResolvedTypeArgKind.Pointer or ResolvedTypeArgKind.ManagedReference or ResolvedTypeArgKind.Reference)
+            return ResolveTypeArg(arg.Element!);
+        if (arg.Kind == ResolvedTypeArgKind.Generic && arg.Children.Length >= 1)
+        {
+            string bn = arg.NominalType.Module.GetTypeName(arg.NominalType.Token);
+            if (bn is "Box" or "Std::Box" or "Ptr" or "Std::Ptr")
+                return ResolveTypeArg(arg.Children[0]);
+        }
+        return null;
+    }
+
+    private LlvmTypeInfo? ResolveTypeArgSliceElem(ResolvedTypeArg arg)
+    {
+        if (arg.Kind == ResolvedTypeArgKind.Reference)
+            arg = arg.Element!;
+        if (arg.Kind == ResolvedTypeArgKind.Slice)
+            return ResolveTypeArg(arg.Element!);
+        if (arg.Kind == ResolvedTypeArgKind.Generic && arg.Children.Length >= 1)
+        {
+            string bn = arg.NominalType.Module.GetTypeName(arg.NominalType.Token);
+            if (bn is "Slice" or "Std::Slice")
+                return ResolveTypeArg(arg.Children[0]);
+        }
+        return null;
+    }
+
+    private LlvmTypeInfo? DecodePointee(ReadOnlySpan<byte> sig, ref int pos, IReadOnlyList<ResolvedTypeArg>? typeArgs)
     {
         if ((uint)pos >= (uint)sig.Length) return null;
         var tag = (TypeSigTag)sig[pos++];
@@ -280,13 +397,21 @@ public sealed class TargetLayoutEngine
                     return DecodeOne(sig, ref pos, typeArgs);
                 return null;
             }
+            case TypeSigTag.TypeVar:
+            case TypeSigTag.MethodVar:
+            {
+                uint idx = VarInt.ReadUInt32(sig, ref pos);
+                if (typeArgs is not null && idx < (uint)typeArgs.Count)
+                    return ResolveTypeArgPointee(typeArgs[(int)idx]);
+                return null;
+            }
             default:
                 return null;
         }
     }
 
     /// <summary>Extracts the pointee type from a function's return signature, if pointer-like.</summary>
-    public LlvmTypeInfo? ResolveFuncReturnPointeeType(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
+    public LlvmTypeInfo? ResolveFuncReturnPointeeType(int funcRow, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         if (funcRow < 0 || funcRow >= module.Meta.FuncDefs.Length)
             return null;
@@ -311,7 +436,7 @@ public sealed class TargetLayoutEngine
     }
 
     /// <summary>Maps parameter indices to their pointee types for pointer-like parameters.</summary>
-    public Dictionary<uint, LlvmTypeInfo> ResolveFuncParamPointeeTypes(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
+    public Dictionary<uint, LlvmTypeInfo> ResolveFuncParamPointeeTypes(int funcRow, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         var result = new Dictionary<uint, LlvmTypeInfo>();
         if (funcRow < 0 || funcRow >= module.Meta.FuncDefs.Length)
@@ -342,7 +467,7 @@ public sealed class TargetLayoutEngine
     }
 
     /// <summary>Extracts the element type from a function's return slice signature, if applicable.</summary>
-    public LlvmTypeInfo? ResolveFuncReturnSliceElemType(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
+    public LlvmTypeInfo? ResolveFuncReturnSliceElemType(int funcRow, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         if (funcRow < 0 || funcRow >= module.Meta.FuncDefs.Length)
             return null;
@@ -376,6 +501,12 @@ public sealed class TargetLayoutEngine
                 if (module.GetTypeName(baseTok) is "Slice" or "Std::Slice" && ac >= 1)
                     return DecodeOne(sig, ref pos, typeArgs);
             }
+            if (tag is TypeSigTag.TypeVar or TypeSigTag.MethodVar)
+            {
+                uint idx = VarInt.ReadUInt32(sig, ref pos);
+                if (typeArgs is not null && idx < (uint)typeArgs.Count)
+                    return ResolveTypeArgSliceElem(typeArgs[(int)idx]);
+            }
             return null;
         }
         catch (InvalidDataException)
@@ -385,7 +516,7 @@ public sealed class TargetLayoutEngine
     }
 
     /// <summary>Returns parameter indices that pass a thin reference (<c>ptr</c>) directly.</summary>
-    public HashSet<uint> GetThinRefParamIndices(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
+    public HashSet<uint> GetThinRefParamIndices(int funcRow, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         var result = new HashSet<uint>();
         if (funcRow < 0 || funcRow >= module.Meta.FuncDefs.Length)
@@ -422,7 +553,7 @@ public sealed class TargetLayoutEngine
     }
 
     /// <summary>Decodes a <c>FuncDef</c> row's signature blob into a concrete <see cref="LlvmFuncSignature"/>.</summary>
-    public LlvmFuncSignature ResolveFuncSignature(int funcRow, IReadOnlyList<ResolvedType>? typeArgs = null)
+    public LlvmFuncSignature ResolveFuncSignature(int funcRow, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         var fd = module.Meta.FuncDefs[funcRow];
         bool isVarArgs = fd.Flags.HasFlag(FuncFlags.VarArgs);
@@ -455,7 +586,7 @@ public sealed class TargetLayoutEngine
         }
     }
 
-    private LlvmTypeInfo DecodeOne(ReadOnlySpan<byte> sig, ref int pos, IReadOnlyList<ResolvedType>? typeArgs = null, IReadOnlyList<LlvmTypeInfo>? genericArgInfos = null)
+    private LlvmTypeInfo DecodeOne(ReadOnlySpan<byte> sig, ref int pos, IReadOnlyList<ResolvedTypeArg>? typeArgs = null, IReadOnlyList<LlvmTypeInfo>? genericArgInfos = null)
     {
         if ((uint)pos >= (uint)sig.Length)
             return LlvmTypeInfo.Void();
@@ -570,11 +701,7 @@ public sealed class TargetLayoutEngine
                 if (genericArgInfos is not null && idx < (uint)genericArgInfos.Count)
                     return genericArgInfos[(int)idx];
                 if (typeArgs is not null && idx < (uint)typeArgs.Count)
-                {
-                    var rt = typeArgs[(int)idx];
-                    var rtLayout = new TargetLayoutEngine(target, rt.Module, graph, activeTypes);
-                    return rtLayout.ResolveToken(rt.Token);
-                }
+                    return ResolveTypeArg(typeArgs[(int)idx]);
                 return PtrType;
             }
             case TypeSigTag.FieldVar:

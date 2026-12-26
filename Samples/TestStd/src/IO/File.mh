@@ -1,6 +1,4 @@
-using Std;
 using Std.Runtime;
-using Std.Memory;
 using Std.Collections;
 using Std.Text;
 
@@ -72,5 +70,123 @@ public struct File
                 _ => Result<StreamWriter, IoError>.Err(new IoError { kind = err })
             };
         }
+    }
+
+    public func Create(path: Str&) -> Result<StreamWriter, IoError> => File.OpenWrite(path);
+
+    public func Remove(path: Str&) -> Result<(), IoError>
+    {
+        let pathBytes: UInt8[]& = path as UInt8[]&;
+        unsafe
+        {
+            let err: SysError = SysRemoveFile(pathBytes as UInt8*, pathBytes->Length);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Rename(oldPath: Str&, newPath: Str&) -> Result<(), IoError>
+    {
+        let oldBytes: UInt8[]& = oldPath as UInt8[]&;
+        let newBytes: UInt8[]& = newPath as UInt8[]&;
+        unsafe
+        {
+            let err: SysError = SysRename(oldBytes as UInt8*, oldBytes->Length, newBytes as UInt8*, newBytes->Length);
+            return match (err)
+            {
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func Exists(path: Str&) -> Bool
+    {
+        return match (File.OpenRead(path))
+        {
+            Ok(mut reader) =>
+            {
+                let _c: Result<(), IoError> = reader.Close();
+                true
+            },
+            Err(_) => false
+        };
+    }
+
+    public func ReadAllText(path: Str&) -> Result<String, IoError>
+    {
+        return match (File.OpenRead(path))
+        {
+            Ok(mut reader) =>
+            {
+                let mut result: String = new String();
+                let mut chunk: List<UInt8> = List<UInt8>.WithCapacity(4096);
+                let mut i: NUInt = 0;
+                while (i < 4096)
+                {
+                    chunk.Add(0);
+                    i = i + 1;
+                }
+                let mut done: Bool = false;
+                let mut errKind: SysError = SysError.Ok;
+                while (!done)
+                {
+                    let rRes: Result<NUInt, IoError> = reader.Read(chunk as UInt8[] mut&);
+                    match (rRes)
+                    {
+                        Ok(n) =>
+                        {
+                            if (n == 0)
+                            {
+                                done = true;
+                            }
+                            else
+                            {
+                                let mut j: NUInt = 0;
+                                while (j < n)
+                                {
+                                    result.PushByte(*chunk[j]);
+                                    j = j + 1;
+                                }
+                            }
+                        },
+                        Err(e) =>
+                        {
+                            errKind = e.kind;
+                            done = true;
+                        }
+                    };
+                }
+                let _c: Result<(), IoError> = reader.Close();
+                match (errKind)
+                {
+                    Ok => Result<String, IoError>.Ok(result),
+                    _ => Result<String, IoError>.Err(new IoError { kind = errKind })
+                }
+            },
+            Err(e) => Result<String, IoError>.Err(e)
+        };
+    }
+
+    public func WriteAllBytes(path: Str&, data: UInt8[]&) -> Result<(), IoError>
+    {
+        return match (File.OpenWrite(path))
+        {
+            Ok(mut writer) =>
+            {
+                let wRes: Result<(), IoError> = writer.WriteAll(data);
+                let _c: Result<(), IoError> = writer.Close();
+                wRes
+            },
+            Err(e) => Result<(), IoError>.Err(e)
+        };
+    }
+
+    public func WriteAllText(path: Str&, text: Str&) -> Result<(), IoError>
+    {
+        return File.WriteAllBytes(path, text as UInt8[]&);
     }
 }

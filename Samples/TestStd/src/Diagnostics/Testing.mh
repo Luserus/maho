@@ -1,5 +1,3 @@
-using Std;
-
 namespace Std.Diagnostics;
 
 /// <summary>Minimal test assertions and summary counter (lives inside Std.Diagnostics).</summary>

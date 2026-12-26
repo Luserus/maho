@@ -123,6 +123,7 @@ public sealed class LlvmFunctionEmitter
         }
 
         string attrs = sig.ReturnType.IsNever ? " noreturn" : string.Empty;
+        attrs += ResolveInlineLlvmAttr(module, MetaToken.Make(TableId.FuncDef, (uint)funcRow));
         ir.Line($"define {retLlvm} {LlvmIrBuilder.Global(llvmName)}({string.Join(", ", paramDecls)}){attrs} {{");
 
         // Non-target OS methods inside Std.Runtime.Platform.<OS> compile to a trap/abort stub.
@@ -1315,8 +1316,7 @@ public sealed class LlvmFunctionEmitter
                     }
                     else if (effEnv is { TypeArgs.Length: >= 2 })
                     {
-                        var td = effEnv.TypeArgs[1];
-                        dstTy = new TargetLayoutEngine(layout.Target, td.Module, graph).ResolveToken(td.Token);
+                        dstTy = layout.ResolveTypeArg(effEnv.TypeArgs[1]);
                     }
 
                     if (srcTy.IsZst || dstTy.IsZst)
@@ -1961,6 +1961,62 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
+    private static string ResolveInlineLlvmAttr(LoadedModule module, MetaToken funcTok)
+    {
+        if (!module.Meta.HasTable(TableId.CustomAttribute))
+            return string.Empty;
+
+        var attrs = module.Meta.CustomAttributes;
+        for (int i = 0; i < attrs.Length; i++)
+        {
+            var row = attrs[i];
+            if (row.Target != funcTok)
+                continue;
+
+            string attrName = row.AttrToken.Table switch
+            {
+                TableId.AttrDef when row.AttrToken.Row < module.Meta.AttrDefs.Length => module.GetString(module.Meta.AttrDefs[(int)row.AttrToken.Row].NameStr),
+                TableId.MemberRef when row.AttrToken.Row < module.Meta.MemberRefs.Length => module.GetString(module.Meta.MemberRefs[(int)row.AttrToken.Row].NameStr),
+                _ => module.GetTypeName(row.AttrToken)
+            };
+            if (!string.Equals(attrName, "Inline", StringComparison.Ordinal))
+                continue;
+
+            var blob = module.Meta.Blobs.GetBlob(row.ValueBlob);
+            if (blob.Length == 0)
+                return string.Empty;
+
+            var decoded = EishoCodec.Heaps.CustomAttributeCodec.Decode(blob);
+            if (decoded.PositionalArgs.Count == 0)
+                return string.Empty;
+
+            var arg = decoded.PositionalArgs[0];
+            if (arg.Tag == EishoCodec.Heaps.AttrValueTag.Enum && arg.Value is EishoCodec.Heaps.AttrTypedValue inner)
+                arg = inner;
+
+            uint? modeVal = arg.Tag switch
+            {
+                EishoCodec.Heaps.AttrValueTag.U32 when arg.Value is uint u => u,
+                EishoCodec.Heaps.AttrValueTag.I32 when arg.Value is int iv => unchecked((uint)iv),
+                EishoCodec.Heaps.AttrValueTag.U64 when arg.Value is ulong ul => (uint)ul,
+                EishoCodec.Heaps.AttrValueTag.I64 when arg.Value is long l => unchecked((uint)l),
+                EishoCodec.Heaps.AttrValueTag.U8 when arg.Value is byte bv => bv,
+                EishoCodec.Heaps.AttrValueTag.I8 when arg.Value is sbyte sb => unchecked((uint)sb),
+                _ => null
+            };
+
+            return modeVal switch
+            {
+                1 => " inlinehint",
+                2 => " alwaysinline",
+                3 => " noinline",
+                _ => string.Empty
+            };
+        }
+
+        return string.Empty;
+    }
+
     private static bool IsDirectBitcastScalar(string llvmType) =>
         llvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "i128" or "half" or "float" or "double" or "fp128";
 
@@ -2053,10 +2109,17 @@ public sealed class LlvmFunctionEmitter
         EmitDropCall(ir, ptrVal, dropFunc, dropEnv);
     }
 
-    private void TryEmitDropForResolvedType(LlvmIrBuilder ir, string ptrVal, ResolvedType resolvedType, Func<string> nextTemp)
+    private void TryEmitDropForResolvedType(LlvmIrBuilder ir, string ptrVal, ResolvedTypeArg resolvedType, Func<string> nextTemp)
     {
-        if (TryFindDropMethod(resolvedType, out var dropFunc))
-            EmitDropCall(ir, ptrVal, dropFunc, dropEnv: null);
+        if (resolvedType.IsTriviallyDrop)
+            return;
+        if (resolvedType.TryGetBaseNominal(out var nom) && TryFindDropMethod(nom, out var dropFunc))
+        {
+            var dropEnv = resolvedType.Kind == ResolvedTypeArgKind.Generic && resolvedType.Children.Length > 0
+                ? new GenericEnv(resolvedType.Children)
+                : null;
+            EmitDropCall(ir, ptrVal, dropFunc, dropEnv);
+        }
     }
 
     private void EmitDropCall(LlvmIrBuilder ir, string ptrVal, ResolvedFunc dropFunc, GenericEnv? dropEnv)
@@ -2083,68 +2146,15 @@ public sealed class LlvmFunctionEmitter
         {
             var sig = module.Meta.Blobs.GetBlob(blob);
             int pos = 0;
-            if (pos >= sig.Length) return false;
-            var outerArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
-            var tag = (EishoCodec.Heaps.TypeSigTag)sig[pos++];
-            switch (tag)
-            {
-                case EishoCodec.Heaps.TypeSigTag.TypeVar:
-                case EishoCodec.Heaps.TypeSigTag.MethodVar:
-                {
-                    uint idx = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
-                    if (outerArgs is null || idx >= (uint)outerArgs.Length)
-                        return false;
-                    return TryFindDropMethod(outerArgs[idx], out dropFunc);
-                }
-                case EishoCodec.Heaps.TypeSigTag.Nominal:
-                {
-                    var tok = new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos));
-                    if (!graph.TryResolveType(module, tok, out var rt))
-                        return false;
-                    return TryFindDropMethod(rt, out dropFunc);
-                }
-                case EishoCodec.Heaps.TypeSigTag.Generic:
-                {
-                    var baseTok = new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos));
-                    uint argc = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
-                    if (!graph.TryResolveType(module, baseTok, out var rt))
-                        return false;
-                    if (!TryFindDropMethod(rt, out dropFunc))
-                        return false;
-                    if (argc > 0)
-                    {
-                        var resolvedArgs = new List<ResolvedType>((int)argc);
-                        for (uint i = 0; i < argc; i++)
-                        {
-                            var aTag = (EishoCodec.Heaps.TypeSigTag)sig[pos++];
-                            if (aTag is EishoCodec.Heaps.TypeSigTag.TypeVar or EishoCodec.Heaps.TypeSigTag.MethodVar)
-                            {
-                                uint ai = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
-                                if (outerArgs is not null && ai < (uint)outerArgs.Length)
-                                    resolvedArgs.Add(outerArgs[ai]);
-                                else
-                                    return false;
-                            }
-                            else if (aTag == EishoCodec.Heaps.TypeSigTag.Nominal)
-                            {
-                                var aTok = new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos));
-                                if (graph.TryResolveType(module, aTok, out var art))
-                                    resolvedArgs.Add(art);
-                                else
-                                    return false;
-                            }
-                            else
-                            {
-                                return false;
-                            }
-                        }
-                        dropEnv = new GenericEnv([.. resolvedArgs]);
-                    }
-                    return true;
-                }
-                default:
-                    return false;
-            }
+            if (!GenericEnv.TryDecodeOne(module, graph, sig, ref pos, genericEnv, out var arg))
+                return false;
+            if (arg.IsTriviallyDrop || !arg.TryGetBaseNominal(out var nom))
+                return false;
+            if (!TryFindDropMethod(nom, out dropFunc))
+                return false;
+            if (arg.Kind == ResolvedTypeArgKind.Generic && arg.Children.Length > 0)
+                dropEnv = new GenericEnv(arg.Children);
+            return true;
         }
         catch (System.IO.InvalidDataException)
         {

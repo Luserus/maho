@@ -14,46 +14,38 @@ namespace Eil2LlvmIr.Mono;
 
 /// <summary>
 /// Concrete per-instantiation generic type argument environment for a specialized function body.
-/// Decodes <c>MethodSpec.InstantiationBlob</c> with substitution of parent <c>!T0..</c> / <c>!M0..</c> parameters.
+/// Decodes <c>MethodSpec.InstantiationBlob</c> losslessly with substitution of parent <c>!T0..</c> / <c>!M0..</c> parameters.
 /// </summary>
 public sealed class GenericEnv
 {
-    public ResolvedType[] TypeArgs { get; }
+    public ResolvedTypeArg[] TypeArgs { get; }
+    public EilMangleArg[] MangleArgs { get; }
     public string LlvmSuffix { get; }
 
     public bool IsEmpty => TypeArgs.Length == 0;
 
-    public GenericEnv(ResolvedType[] typeArgs)
+    public GenericEnv(ResolvedTypeArg[] typeArgs)
     {
         TypeArgs = typeArgs;
         if (typeArgs.Length == 0)
         {
+            MangleArgs = [];
             LlvmSuffix = string.Empty;
         }
         else
         {
-            var mangleArgs = new EilMangleArg[typeArgs.Length];
+            MangleArgs = new EilMangleArg[typeArgs.Length];
             for (int i = 0; i < typeArgs.Length; i++)
-                mangleArgs[i] = EilMangleArg.Type(BuildTypeSegments(typeArgs[i]));
-            // Produces exact Itanium-style "I<len-prefixed-type-args>E" (no hash truncation, preserves namespaces).
-            string full = EilMangler.Mangle([], mangleArgs);
+                MangleArgs[i] = typeArgs[i].ToMangleArg();
+            // Produces exact Itanium-style "I<len-prefixed-type-args>E" (no hash truncation, preserves namespaces and wrappers).
+            string full = EilMangler.Mangle([], MangleArgs);
             LlvmSuffix = full[2..]; // strip leading "_E" so it appends directly as valid EilMangler syntax
         }
     }
 
-    private static string[] BuildTypeSegments(ResolvedType rt)
+    public GenericEnv(ResolvedType[] typeArgs)
+        : this(Array.ConvertAll(typeArgs, ResolvedTypeArg.Nominal))
     {
-        var segs = new List<string> { rt.Module.GetIdentitySegment() };
-        string ns = rt.Module.GetNamespacePath(rt.Row.Owner);
-        if (!string.IsNullOrEmpty(ns))
-        {
-            foreach (string part in ns.Split('.', StringSplitOptions.RemoveEmptyEntries))
-                segs.Add(part);
-        }
-        string typeName = rt.Module.GetString(rt.Row.NameStr);
-        if (!string.IsNullOrEmpty(typeName))
-            segs.Add(typeName);
-        return [.. segs];
     }
 
     /// <summary>Appends this instantiation's exact <see cref="EilMangler"/> generic argument suffix to <paramref name="baseLlvmName"/>.</summary>
@@ -79,7 +71,7 @@ public sealed class GenericEnv
         if (blob == 0)
             return null;
 
-        var args = new List<ResolvedType>();
+        var args = new List<ResolvedTypeArg>();
         bool anyConcrete = false;
         try
         {
@@ -87,9 +79,9 @@ public sealed class GenericEnv
             int pos = 0;
             while (pos < sig.Length)
             {
-                if (TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var rt))
+                if (TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var arg))
                 {
-                    args.Add(rt);
+                    args.Add(arg);
                     anyConcrete = true;
                 }
                 else
@@ -107,15 +99,19 @@ public sealed class GenericEnv
         return anyConcrete && args.Count > 0 ? new GenericEnv([.. args]) : null;
     }
 
-    private static bool TryDecodeOne(
+    /// <summary>
+    /// Decodes a single EIL type signature from <paramref name="sig"/> at <paramref name="pos"/> into a lossless
+    /// <see cref="ResolvedTypeArg"/>, substituting any <c>TypeVar</c> / <c>MethodVar</c> indices from <paramref name="parentEnv"/>.
+    /// </summary>
+    internal static bool TryDecodeOne(
         LoadedModule module,
         ModuleGraph graph,
         ReadOnlySpan<byte> sig,
         ref int pos,
         GenericEnv? parentEnv,
-        out ResolvedType resolved)
+        out ResolvedTypeArg resolved)
     {
-        resolved = default;
+        resolved = null!;
         if ((uint)pos >= (uint)sig.Length)
             return false;
 
@@ -125,7 +121,10 @@ public sealed class GenericEnv
             case TypeSigTag.Nominal:
             {
                 var tok = new MetaToken(VarInt.ReadUInt32(sig, ref pos));
-                return graph.TryResolveType(module, tok, out resolved);
+                if (!graph.TryResolveType(module, tok, out var rt))
+                    return false;
+                resolved = ResolvedTypeArg.Nominal(rt);
+                return true;
             }
             case TypeSigTag.TypeVar:
             case TypeSigTag.MethodVar:
@@ -142,22 +141,145 @@ public sealed class GenericEnv
             {
                 var baseTok = new MetaToken(VarInt.ReadUInt32(sig, ref pos));
                 uint ac = VarInt.ReadUInt32(sig, ref pos);
+                if (!graph.TryResolveType(module, baseTok, out var baseType))
+                {
+                    for (uint i = 0; i < ac; i++)
+                        SkipTypeSig(sig, ref pos);
+                    return false;
+                }
+                var gArgs = ac > 0 ? new ResolvedTypeArg[ac] : [];
+                bool ok = true;
                 for (uint i = 0; i < ac; i++)
-                    SkipTypeSig(sig, ref pos);
-                return graph.TryResolveType(module, baseTok, out resolved);
+                {
+                    if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var ga))
+                        ok = false;
+                    else
+                        gArgs[i] = ga;
+                }
+                if (!ok) return false;
+                resolved = ResolvedTypeArg.Generic(baseType, gArgs);
+                return true;
             }
             case TypeSigTag.Pointer:
+            {
+                byte flags = sig[pos++];
+                if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
+                    return false;
+                resolved = ResolvedTypeArg.Pointer(elem, isMutable: (flags & 1) != 0);
+                return true;
+            }
             case TypeSigTag.ManagedReference:
             {
-                pos++;
-                return TryDecodeOne(module, graph, sig, ref pos, parentEnv, out resolved);
+                byte flags = sig[pos++];
+                if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
+                    return false;
+                resolved = ResolvedTypeArg.ManagedReference(elem, isMutable: (flags & 1) != 0);
+                return true;
             }
             case TypeSigTag.Reference:
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0) SkipTypeSig(sig, ref pos);
-                return TryDecodeOne(module, graph, sig, ref pos, parentEnv, out resolved);
+                if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
+                    return false;
+                resolved = ResolvedTypeArg.Reference(elem, isMutable: (flags & 1) != 0);
+                return true;
             }
+            case TypeSigTag.Slice:
+            {
+                if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
+                    return false;
+                resolved = ResolvedTypeArg.Slice(elem);
+                return true;
+            }
+            case TypeSigTag.Optional:
+            {
+                if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
+                    return false;
+                resolved = ResolvedTypeArg.Optional(elem);
+                return true;
+            }
+            case TypeSigTag.Array:
+            {
+                byte lenKind = sig[pos++];
+                uint len = VarInt.ReadUInt32(sig, ref pos);
+                if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
+                    return false;
+                resolved = ResolvedTypeArg.Array(elem, len, isDependent: lenKind != 0);
+                return true;
+            }
+            case TypeSigTag.Tuple:
+            {
+                uint count = VarInt.ReadUInt32(sig, ref pos);
+                var elems = count > 0 ? new ResolvedTypeArg[count] : [];
+                bool ok = true;
+                for (uint i = 0; i < count; i++)
+                {
+                    if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var e))
+                        ok = false;
+                    else
+                        elems[i] = e;
+                }
+                if (!ok) return false;
+                resolved = ResolvedTypeArg.Tuple(elems);
+                return true;
+            }
+            case TypeSigTag.Union:
+            {
+                uint count = VarInt.ReadUInt32(sig, ref pos);
+                var elems = count > 0 ? new ResolvedTypeArg[count] : [];
+                bool ok = true;
+                for (uint i = 0; i < count; i++)
+                {
+                    if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var e))
+                        ok = false;
+                    else
+                        elems[i] = e;
+                }
+                if (!ok) return false;
+                resolved = ResolvedTypeArg.Union(elems);
+                return true;
+            }
+            case TypeSigTag.Dyn:
+            {
+                byte flags = sig[pos++];
+                uint count = VarInt.ReadUInt32(sig, ref pos);
+                var traits = count > 0 ? new ResolvedTypeArg[count] : [];
+                bool ok = true;
+                for (uint i = 0; i < count; i++)
+                {
+                    if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var t))
+                        ok = false;
+                    else
+                        traits[i] = t;
+                }
+                if (!ok) return false;
+                resolved = ResolvedTypeArg.Dyn(traits, isExplicit: (flags & 1) != 0);
+                return true;
+            }
+            case TypeSigTag.Function:
+            {
+                var abi = (CallingConventionKind)sig[pos++];
+                uint paramCount = VarInt.ReadUInt32(sig, ref pos);
+                var ps = paramCount > 0 ? new ResolvedTypeArg[paramCount] : [];
+                bool ok = true;
+                for (uint i = 0; i < paramCount; i++)
+                {
+                    if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var p))
+                        ok = false;
+                    else
+                        ps[i] = p;
+                }
+                if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var ret) || !ok)
+                    return false;
+                resolved = ResolvedTypeArg.Function(abi, ps, ret);
+                return true;
+            }
+            case TypeSigTag.Untagged:
+                return TryDecodeOne(module, graph, sig, ref pos, parentEnv, out resolved);
+            case TypeSigTag.Alias:
+                _ = VarInt.ReadUInt32(sig, ref pos);
+                return TryDecodeOne(module, graph, sig, ref pos, parentEnv, out resolved);
             default:
                 SkipTypeSig(sig, ref pos);
                 return false;
@@ -253,8 +375,19 @@ public sealed class GenericEnv
         if (TypeArgs.Length == 0)
             return false;
         var arg = TypeArgs[0];
-        var layout = new TargetLayoutEngine(target, arg.Module, graph);
-        var info = layout.ResolveToken(arg.Token);
+        var anchorMod = arg.TryGetBaseNominal(out var baseNom) ? baseNom.Module : null;
+        if (anchorMod is null && graph is not null)
+        {
+            foreach (var m in graph.AllModules)
+            {
+                anchorMod = m;
+                break;
+            }
+        }
+        if (anchorMod is null)
+            return false;
+        var layout = new TargetLayoutEngine(target, anchorMod, graph);
+        var info = layout.ResolveTypeArg(arg);
         size = info.IsZst ? 0 : info.Size;
         align = Math.Max(1, info.Align);
         return true;
@@ -285,7 +418,7 @@ public sealed class GenericEnv
         {
             for (int i = TypeArgs.Length - 1; i >= 0; i--)
             {
-                if (TryFindConcreteMethod(TypeArgs[i], methodName, graph, out concrete))
+                if (TypeArgs[i].TryGetBaseNominal(out var nom) && TryFindConcreteMethod(nom, methodName, graph, out concrete))
                     return true;
             }
         }
@@ -293,7 +426,7 @@ public sealed class GenericEnv
         {
             for (int i = 0; i < TypeArgs.Length; i++)
             {
-                if (TryFindConcreteMethod(TypeArgs[i], methodName, graph, out concrete))
+                if (TypeArgs[i].TryGetBaseNominal(out var nom) && TryFindConcreteMethod(nom, methodName, graph, out concrete))
                     return true;
             }
         }

@@ -1,0 +1,204 @@
+using Std.Runtime;
+
+namespace Std.IO;
+
+// Writes fixed-width integers, floats, LEB128 varints, and byte slices to a Writer.
+public struct BinaryWriter<W> where W : Writer
+{
+    internal writer: W;
+    internal endian: Endian;
+
+    public func New(writer: W, endian: Endian) -> BinaryWriter<W>
+    {
+        return new BinaryWriter<W> { writer = writer, endian = endian };
+    }
+
+    public func WriteAll(this mut&, data: UInt8[]&) -> Result<(), IoError>
+    {
+        let totalLen: NUInt = data->Length;
+        let mut total: NUInt = 0;
+        let mut done: Bool = false;
+        let mut errKind: SysError = SysError.Ok;
+
+        while (total < totalLen && !done)
+        {
+            let res: Result<NUInt, IoError> = if (total == 0)
+            {
+                this->writer.Write(data)
+            }
+            else
+            {
+                unsafe
+                {
+                    let basePtr: Struct* = (data as UInt8*) as Struct*;
+                    let remPtr: UInt8* = PtrByteOffset(basePtr, total) as UInt8*;
+                    let rem: UInt8[]& = Slice<UInt8>.FromRawParts(remPtr, totalLen - total);
+                    this->writer.Write(rem)
+                }
+            };
+            match (res)
+            {
+                Ok(n) =>
+                {
+                    if (n == 0)
+                    {
+                        errKind = SysError.IoError;
+                        done = true;
+                    }
+                    else
+                    {
+                        total = total + n;
+                    }
+                },
+                Err(e) =>
+                {
+                    errKind = e.kind;
+                    done = true;
+                }
+            };
+        }
+
+        return match (errKind)
+        {
+            Ok => Result<(), IoError>.Ok(()),
+            _ => Result<(), IoError>.Err(new IoError { kind = errKind })
+        };
+    }
+
+    public func WriteU8(this mut&, value: UInt8) -> Result<(), IoError>
+    {
+        unsafe { return this->WriteAll(Slice<UInt8>.FromRawParts((&value) as UInt8*, 1)); }
+    }
+
+    public func WriteI8(this mut&, value: Int8) -> Result<(), IoError> => this->WriteU8(value as UInt8);
+
+    public func WriteU16(this mut&, value: UInt16) -> Result<(), IoError>
+    {
+        let mut buf: UInt16 = 0;
+        unsafe
+        {
+            let baseAddr: NUInt = ((&buf) as Struct*).address;
+            match (this->endian)
+            {
+                Little =>
+                {
+                    *PtrFromAddressMut::<UInt8>(baseAddr) = (value & 255) as UInt8;
+                    *PtrFromAddressMut::<UInt8>(baseAddr + 1) = ((value >> 8) & 255) as UInt8;
+                },
+                Big =>
+                {
+                    *PtrFromAddressMut::<UInt8>(baseAddr) = ((value >> 8) & 255) as UInt8;
+                    *PtrFromAddressMut::<UInt8>(baseAddr + 1) = (value & 255) as UInt8;
+                }
+            };
+            return this->WriteAll(Slice<UInt8>.FromRawParts(PtrFromAddress::<UInt8>(((&buf) as Struct*).address), 2));
+        }
+    }
+
+    public func WriteI16(this mut&, value: Int16) -> Result<(), IoError> => this->WriteU16(value as UInt16);
+
+    public func WriteU32(this mut&, value: UInt32) -> Result<(), IoError>
+    {
+        let mut buf: UInt32 = 0;
+        unsafe
+        {
+            let baseAddr: NUInt = ((&buf) as Struct*).address;
+            let mut i: NUInt = 0;
+            while (i < 4)
+            {
+                let shift: UInt32 = match (this->endian)
+                {
+                    Little => (i as UInt32) * 8,
+                    Big => (3 - (i as UInt32)) * 8
+                };
+                *PtrFromAddressMut::<UInt8>(baseAddr + i) = ((value >> shift) & 255) as UInt8;
+                i = i + 1;
+            }
+            return this->WriteAll(Slice<UInt8>.FromRawParts(PtrFromAddress::<UInt8>(((&buf) as Struct*).address), 4));
+        }
+    }
+
+    public func WriteI32(this mut&, value: Int32) -> Result<(), IoError> => this->WriteU32(value as UInt32);
+
+    public func WriteU64(this mut&, value: UInt64) -> Result<(), IoError>
+    {
+        let mut buf: UInt64 = 0;
+        unsafe
+        {
+            let baseAddr: NUInt = ((&buf) as Struct*).address;
+            let mut i: NUInt = 0;
+            while (i < 8)
+            {
+                let shift: UInt64 = match (this->endian)
+                {
+                    Little => (i as UInt64) * 8,
+                    Big => (7 - (i as UInt64)) * 8
+                };
+                *PtrFromAddressMut::<UInt8>(baseAddr + i) = ((value >> shift) & 255) as UInt8;
+                i = i + 1;
+            }
+            return this->WriteAll(Slice<UInt8>.FromRawParts(PtrFromAddress::<UInt8>(((&buf) as Struct*).address), 8));
+        }
+    }
+
+    public func WriteI64(this mut&, value: Int64) -> Result<(), IoError> => this->WriteU64(value as UInt64);
+
+    public func WriteF32(this mut&, value: Float32) -> Result<(), IoError> => this->WriteU32(Std.Memory.Transmute::<Float32, UInt32>(value));
+    public func WriteF64(this mut&, value: Float64) -> Result<(), IoError> => this->WriteU64(Std.Memory.Transmute::<Float64, UInt64>(value));
+
+    public func WriteLeb128U64(this mut&, value: UInt64) -> Result<(), IoError>
+    {
+        let mut v: UInt64 = value;
+        let mut done: Bool = false;
+        while (!done)
+        {
+            let mut b: UInt8 = (v & 127) as UInt8;
+            v = v >> 7;
+            if (v != 0)
+            {
+                b = b | 128;
+            }
+            else
+            {
+                done = true;
+            }
+
+            match (this->WriteU8(b))
+            {
+                Ok(_) => { },
+                Err(e) => { return Result<(), IoError>.Err(e); }
+            };
+        }
+        return Result<(), IoError>.Ok(());
+    }
+
+    public func WriteLeb128I64(this mut&, value: Int64) -> Result<(), IoError>
+    {
+        let mut v: Int64 = value;
+        let mut done: Bool = false;
+        while (!done)
+        {
+            let mut b: UInt8 = ((v as UInt64) & 127) as UInt8;
+            v = v >> 7;
+            let signBitSet: Bool = (b & 64) != 0;
+            if ((v == 0 && !signBitSet) || (v == -1 && signBitSet))
+            {
+                done = true;
+            }
+            else
+            {
+                b = b | 128;
+            }
+
+            match (this->WriteU8(b))
+            {
+                Ok(_) => { },
+                Err(e) => { return Result<(), IoError>.Err(e); }
+            };
+        }
+        return Result<(), IoError>.Ok(());
+    }
+
+    public func Flush(this mut&) -> Result<(), IoError> => this->writer.Flush();
+}
+

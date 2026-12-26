@@ -1,0 +1,63 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Handle representing a spawned OS thread that can be joined.
+public struct JoinHandle : Destructor
+{
+    internal handle: NUInt;
+    internal joined: Bool;
+
+    public func RawHandle(this&) -> NUInt => this->handle;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (!this->joined && this->handle != 0)
+        {
+            unsafe { let _e: SysError = SysThreadJoin(this->handle); }
+            this->joined = true;
+        }
+    }
+
+    public func Join(this mut&) -> Result<(), SysError>
+    {
+        if (this->joined || this->handle == 0)
+            return Result<(), SysError>.Ok(());
+
+        this->joined = true;
+        unsafe
+        {
+            let err: SysError = SysThreadJoin(this->handle);
+            return match (err)
+            {
+                Ok => Result<(), SysError>.Ok(()),
+                _ => Result<(), SysError>.Err(err)
+            };
+        }
+    }
+}
+
+// Low-level thread spawning, scheduling, and yielding helpers.
+public struct Thread
+{
+    public func Yield() -> ()
+    {
+        unsafe { SysThreadYield(); }
+    }
+
+    public func Sleep(duration: Duration) -> Result<(), SysError>
+    {
+        return Sleep(duration);
+    }
+
+    public unsafeonly func SpawnRaw(entry: Function<Struct mut*, Struct mut*>, arg: Struct mut*) -> Result<JoinHandle, SysError>
+    {
+        let mut handle: NUInt = 0;
+        let err: SysError = SysThreadSpawn(entry, arg, (&handle) as NUInt mut*);
+        return match (err)
+        {
+            Ok => Result<JoinHandle, SysError>.Ok(new JoinHandle { handle = handle, joined = false }),
+            _ => Result<JoinHandle, SysError>.Err(err)
+        };
+    }
+}

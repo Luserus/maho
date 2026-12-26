@@ -1,4 +1,3 @@
-using Std;
 using Std.Runtime;
 
 namespace Std.Memory;
@@ -8,7 +7,7 @@ internal struct SlabNode
     public next: SlabNode mut*;
 }
 
-/// <summary>Fixed-size object pool allocator backed by contiguous page-aligned slabs.</summary>
+// Fixed-size object pool allocator backed by contiguous page-aligned slabs.
 public struct SlabAllocator : Allocator, Destructor
 {
     internal slotSize: NUInt;

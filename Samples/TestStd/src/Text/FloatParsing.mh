@@ -1,5 +1,3 @@
-using Std;
-
 namespace Std.Text;
 
 /// <summary>Parses decimal, scientific notation, NaN, and inf floating-point strings.</summary>

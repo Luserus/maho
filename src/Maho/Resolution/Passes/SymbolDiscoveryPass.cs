@@ -290,15 +290,34 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
                 directive.GetSource(),
                 reportAmbiguity: true);
 
-            if (nodes.Count == 1 && !scope.UsingNamespaces.Contains(nodes[0].Node))
-                scope.UsingNamespaces.Add(nodes[0].Node);
+            if (nodes.Count == 1)
+            {
+                bool alreadyImported = IsNamespaceAlreadyInUsingChain(scope, nodes[0].Node);
+                if (!alreadyImported)
+                    scope.UsingNamespaces.Add(nodes[0].Node);
+                if (!directive.IsGlobal && directive.GetSource() is not null)
+                    context.RecordedUsings.Add(new ResolutionContext.UsingDirectiveRecord(directive, scope, nodes[0].Node, IsDuplicate: alreadyImported));
+            }
 
             return;
         }
 
         var nsNode = GetOrDeclareNamespace(context.GlobalNamespace, directive.Namespace);
-        if (!scope.UsingNamespaces.Contains(nsNode))
+        bool isDup = IsNamespaceAlreadyInUsingChain(scope, nsNode);
+        if (!isDup)
             scope.UsingNamespaces.Add(nsNode);
+        if (!directive.IsGlobal && directive.GetSource() is not null)
+            context.RecordedUsings.Add(new ResolutionContext.UsingDirectiveRecord(directive, scope, nsNode, IsDuplicate: isDup));
+    }
+
+    private static bool IsNamespaceAlreadyInUsingChain(Scope scope, NamespaceTrieNode nsNode)
+    {
+        for (var current = scope; current is not null; current = current.Parent)
+        {
+            if (current.UsingNamespaces.Contains(nsNode))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -336,15 +355,13 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
 
         if (declaration.Body is NamespaceEmptyBody)
         {
-            if (!scope.UsingNamespaces.Contains(declaredNamespace))
-                scope.UsingNamespaces.Add(declaredNamespace);
+            scope.AddEnclosingNamespaceChain(declaredNamespace);
             return declaredNamespace;
         }
 
         var body = (NamespaceBlockBody)declaration.Body;
         var blockScope = context.CreateScope(scope);
-        if (!blockScope.UsingNamespaces.Contains(declaredNamespace))
-            blockScope.UsingNamespaces.Add(declaredNamespace);
+        blockScope.AddEnclosingNamespaceChain(declaredNamespace);
 
         foreach (var externUsing in body.ExternUsings)
             ResolveExternUsingDirective(externUsing, blockScope);

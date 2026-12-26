@@ -1,0 +1,142 @@
+using Std.Runtime;
+using Std.Collections;
+
+namespace Std.IO;
+
+// Buffered wrapper around any Writer with a configurable heap-backed byte buffer (default 8 KiB).
+public struct BufferedWriter<W> : Writer, Destructor where W : Writer
+{
+    internal inner: W;
+    internal buf: List<UInt8>;
+    internal capacity: NUInt;
+
+    public func New(inner: W) -> BufferedWriter<W>
+    {
+        return BufferedWriter<W>.WithCapacity(inner, 8192);
+    }
+
+    public func WithCapacity(inner: W, capacity: NUInt) -> BufferedWriter<W>
+    {
+        let cap: NUInt = if (capacity == 0) { 8192 } else { capacity };
+        return new BufferedWriter<W>
+        {
+            inner = inner,
+            buf = List<UInt8>.WithCapacity(cap),
+            capacity = cap
+        };
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        let _r: Result<(), IoError> = this->Flush();
+    }
+
+    internal func FlushBufferOnly(this mut&) -> Result<(), IoError>
+    {
+        let len: NUInt = this->buf.Len;
+        if (len == 0)
+            return Result<(), IoError>.Ok(());
+
+        let mut total: NUInt = 0;
+        let mut errKind: SysError = SysError.Ok;
+        let mut done: Bool = false;
+
+        while (total < len && !done)
+        {
+            let res: Result<NUInt, IoError> = if (total == 0)
+            {
+                this->inner.Write(this->buf as UInt8[]&)
+            }
+            else
+            {
+                unsafe
+                {
+                    let basePtr: Struct* = ((this->buf as UInt8[]&) as UInt8*) as Struct*;
+                    let remPtr: UInt8* = PtrByteOffset(basePtr, total) as UInt8*;
+                    let rem: UInt8[]& = Slice<UInt8>.FromRawParts(remPtr, len - total);
+                    this->inner.Write(rem)
+                }
+            };
+            match (res)
+            {
+                Ok(n) =>
+                {
+                    if (n == 0)
+                    {
+                        errKind = SysError.IoError;
+                        done = true;
+                    }
+                    else
+                    {
+                        total = total + n;
+                    }
+                },
+                Err(e) =>
+                {
+                    errKind = e.kind;
+                    done = true;
+                }
+            };
+        }
+
+        this->buf.Clear();
+        return match (errKind)
+        {
+            Ok => Result<(), IoError>.Ok(()),
+            _ => Result<(), IoError>.Err(new IoError { kind = errKind })
+        };
+    }
+
+    public func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
+    {
+        let dataLen: NUInt = data->Length;
+        if (dataLen == 0)
+            return Result<NUInt, IoError>.Ok(0);
+
+        if (this->buf.Len + dataLen > this->capacity)
+        {
+            let fl: Result<(), IoError> = this->FlushBufferOnly();
+            match (fl)
+            {
+                Ok(_) => { },
+                Err(e) => { return Result<NUInt, IoError>.Err(e); }
+            };
+        }
+
+        if (dataLen >= this->capacity)
+        {
+            return this->inner.Write(data);
+        }
+        else
+        {
+            this->buf.AddRangeCopy(data);
+            return Result<NUInt, IoError>.Ok(dataLen);
+        }
+    }
+
+    public func WriteByte(this mut&, b: UInt8) -> Result<(), IoError>
+    {
+        if (this->buf.Len >= this->capacity)
+        {
+            let fl: Result<(), IoError> = this->FlushBufferOnly();
+            match (fl)
+            {
+                Ok(_) => { },
+                Err(e) => { return Result<(), IoError>.Err(e); }
+            };
+        }
+        this->buf.Add(b);
+        return Result<(), IoError>.Ok(());
+    }
+
+    public func Flush(this mut&) -> Result<(), IoError>
+    {
+        let fl: Result<(), IoError> = this->FlushBufferOnly();
+        return match (fl)
+        {
+            Ok(_) => this->inner.Flush(),
+            Err(e) => Result<(), IoError>.Err(e)
+        };
+    }
+}
+
