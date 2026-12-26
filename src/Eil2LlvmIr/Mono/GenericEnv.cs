@@ -433,7 +433,7 @@ public sealed class GenericEnv
         return false;
     }
 
-    private static bool TryFindConcreteMethod(ResolvedType concreteType, string methodName, ModuleGraph? graph, out ResolvedFunc concrete)
+    internal static bool TryFindConcreteMethod(ResolvedType concreteType, string methodName, ModuleGraph? graph, out ResolvedFunc concrete)
     {
         concrete = default;
         if (concreteType.Row.TypeKind == TypeKind.Trait)

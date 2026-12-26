@@ -25,6 +25,13 @@ public readonly record struct ResolvedFunc(LoadedModule Module, int FuncRow)
     public string LlvmName => Module.GetFullFuncLlvmName(FuncRow);
 }
 
+/// <summary>Reference to a resolved <c>FieldDef</c> row (and its owning <c>TypeDef</c> row) inside a specific <see cref="LoadedModule"/>.</summary>
+public readonly record struct ResolvedField(LoadedModule Module, int FieldRow, int OwnerTypeRow)
+{
+    public MetaToken Token => MetaToken.Make(TableId.FieldDef, (uint)FieldRow);
+    public FieldDefRow Row => Module.Meta.FieldDefs[FieldRow];
+}
+
 /// <summary>
 /// Loaded Eisho module graph (root <c>.eim</c>, plus transitively resolved <c>ModuleRef</c>s).
 /// Supports cross-module <c>TypeRef</c> / <c>MemberRef</c> resolution and <c>IntrinsicBinding</c> propagation.
@@ -225,7 +232,12 @@ public sealed class LoadedModule
             var row = attrs[i];
             if (row.Target != funcTok)
                 continue;
-            string attrName = GetTypeName(row.AttrToken);
+            string attrName = row.AttrToken.Table switch
+            {
+                TableId.AttrDef when row.AttrToken.Row < Meta.AttrDefs.Length => GetString(Meta.AttrDefs[(int)row.AttrToken.Row].NameStr),
+                TableId.MemberRef when row.AttrToken.Row < Meta.MemberRefs.Length => GetString(Meta.MemberRefs[(int)row.AttrToken.Row].NameStr),
+                _ => GetTypeName(row.AttrToken)
+            };
             if (!string.Equals(attrName, "Export", StringComparison.Ordinal))
                 continue;
             var blob = Meta.Blobs.GetBlob(row.ValueBlob);
@@ -590,6 +602,71 @@ public sealed class ModuleGraph
         }
 
         return graph;
+    }
+
+    /// <summary>
+    /// Resolves a field token (<c>FieldDef</c>, <c>FieldSpec</c>, or cross-module <c>MemberRef</c>)
+    /// to its defining module, <c>FieldDef</c> row, and owning <c>TypeDef</c> row.
+    /// </summary>
+    public bool TryResolveField(LoadedModule fromModule, MetaToken token, out ResolvedField resolved)
+    {
+        resolved = default;
+        if (token.IsNull)
+            return false;
+
+        if (token.Table == TableId.FieldSpec && token.Row < fromModule.Meta.FieldSpecs.Length)
+            return TryResolveField(fromModule, fromModule.Meta.FieldSpecs[(int)token.Row].FieldOrGlobalToken, out resolved);
+
+        if (token.Table == TableId.FieldDef && token.Row < fromModule.Meta.FieldDefs.Length)
+        {
+            int ownerRow = FindOwningTypeRow(fromModule, (int)token.Row);
+            resolved = new ResolvedField(fromModule, (int)token.Row, ownerRow);
+            return true;
+        }
+
+        if (token.Table == TableId.MemberRef && token.Row < fromModule.Meta.MemberRefs.Length)
+        {
+            var mr = fromModule.Meta.MemberRefs[(int)token.Row];
+            string fieldName = fromModule.GetString(mr.NameStr);
+            if (!TryResolveType(fromModule, mr.Parent, out var ownerType))
+                return false;
+
+            var defMod = ownerType.Module;
+            if (!defMod.Meta.HasTable(TableId.TypeDef) || ownerType.TypeRow >= defMod.Meta.TypeDefs.Length)
+                return false;
+
+            var types = defMod.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+            bool hasSent = types.Length > defMod.Meta.TypeDefs.Length;
+            uint start = types[ownerType.TypeRow].FirstField;
+            uint end = hasSent ? types[ownerType.TypeRow + 1].FirstField : (uint)defMod.Meta.FieldDefs.Length;
+            for (uint r = start; r < end && r < (uint)defMod.Meta.FieldDefs.Length; r++)
+            {
+                if (defMod.GetString(defMod.Meta.FieldDefs[(int)r].NameStr) == fieldName)
+                {
+                    resolved = new ResolvedField(defMod, (int)r, ownerType.TypeRow);
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static int FindOwningTypeRow(LoadedModule mod, int fieldRow)
+    {
+        if (!mod.Meta.HasTable(TableId.TypeDef))
+            return -1;
+        var types = mod.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+        bool hasSent = types.Length > mod.Meta.TypeDefs.Length;
+        uint targetRow = (uint)fieldRow;
+        for (int t = 0; t < mod.Meta.TypeDefs.Length; t++)
+        {
+            uint start = types[t].FirstField;
+            uint end = hasSent ? types[t + 1].FirstField : (uint)mod.Meta.FieldDefs.Length;
+            if (targetRow >= start && targetRow < end)
+                return t;
+        }
+        return -1;
     }
 
     public bool TryResolveType(LoadedModule fromModule, MetaToken token, out ResolvedType resolved)

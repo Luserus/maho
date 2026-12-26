@@ -1107,7 +1107,9 @@ internal sealed class MetadataLowerer
             var acc = AccessibilityExtensions.FromVariableFlags(g.Flags, isTopLevel: true);
             var vFlags = MapVarFlags(g.Flags, acc);
             if (g.GenericParameters.Count > 0) vFlags |= VarFlags.IsGenericDef;
+            if (g.Attributes.Count > 0 || g.Syntax?.Attributes is { Count: > 0 }) vFlags |= VarFlags.HasCustomAttrs;
 
+            var globalTok = MetaToken.Make(TableId.GlobalDef, (uint)b.GlobalDefs.Count);
             b.GlobalDefs.Add(new GlobalDefRow
             {
                 NameStr = b.Strings.Add(g.Name.Text),
@@ -1117,6 +1119,7 @@ internal sealed class MetadataLowerer
                 FirstGenericParam = firstGp,
                 InitOrConstRef = EishoFormat.NoneIndex
             });
+            EmitCustomAttributes(res, ctx, globalTok, g.Syntax?.Attributes);
         }
         b.GlobalDefs.SetSentinel(new GlobalDefRow { FirstGenericParam = (uint)b.GenericParamDefs.Count });
 
@@ -1268,8 +1271,9 @@ internal sealed class MetadataLowerer
         vFlags = FlagHelpers.WithExtAccessibility(vFlags, MapAccessibility(f.ExtensionAccessibility));
         if (f.IsVariadicPack) vFlags |= VarFlags.IsVariadicPack;
         if (f.GenericParameters.Count > 0) vFlags |= VarFlags.IsGenericDef;
-        if (f.Attributes.Count > 0) vFlags |= VarFlags.HasCustomAttrs;
+        if (f.Attributes.Count > 0 || f.Syntax?.Attributes is { Count: > 0 }) vFlags |= VarFlags.HasCustomAttrs;
 
+        var fieldTok = MetaToken.Make(TableId.FieldDef, (uint)b.FieldDefs.Count);
         b.FieldDefs.Add(new FieldDefRow
         {
             NameStr = b.Strings.Add(f.Name.Text),
@@ -1278,6 +1282,7 @@ internal sealed class MetadataLowerer
             FirstGenericParam = firstGp,
             ByteOffset = EishoFormat.NoneIndex
         });
+        EmitCustomAttributes(ctx.Resolution, ctx, fieldTok, f.Syntax?.Attributes);
     }
 
     private static (string? Library, string? Symbol) TryExtractImportInfo(Symbol fn)
@@ -1328,6 +1333,11 @@ internal sealed class MetadataLowerer
             MethodSymbol ms => ms.Syntax?.Attributes,
             _ => null
         };
+        EmitCustomAttributes(res, ctx, funcTok, attrLists);
+    }
+
+    private static void EmitCustomAttributes(ResolutionContext res, LoweringContext ctx, MetaToken targetTok, IReadOnlyList<AttributeListSyntax>? attrLists)
+    {
         if (attrLists is not { Count: > 0 })
             return;
 
@@ -1353,7 +1363,7 @@ internal sealed class MetadataLowerer
                 uint valBlob = EncodeAttributeApplication(ctx, app);
                 b.CustomAttributes.Add(new CustomAttributeRow
                 {
-                    Target = funcTok,
+                    Target = targetTok,
                     AttrToken = attrTok,
                     ValueBlob = valBlob
                 });

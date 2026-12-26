@@ -1,38 +1,64 @@
 // Verification application exercising the modular TestStd standard library workspace.
 using Std;
-using Std.Meta;
-using Std.Runtime;
-using Std.Memory;
 using Std.Collections;
-using Std.Text;
 using Std.IO;
+using Std.Runtime;
+using Std.Text;
 
-internal struct Vector2
+func BuildSampleSource() -> String
 {
-    public x: Int32;
-    public y: Int32;
+    let mut src = new String();
+    src.Reserve(512);
+    src.PushStr("// Sample Maho module\n");
+    src.PushStr("using Std.IO;\n");
+    src.PushStr("public struct Vector2 {\n");
+    src.PushStr("    public x: Float64;\n");
+    src.PushStr("    public y: Float64;\n");
+    src.PushStr("}\n");
+    src.PushStr("internal func LengthSq(v: Vector2) -> Float64 => v.x * v.x + v.y * v.y;\n");
+    src.PushStr("func Main() {\n");
+    src.PushStr("    let mut p = new Vector2 { x = 3.5, y = 4.25 };\n");
+    src.PushStr("    let count: Int32 = 1_024;\n");
+    src.PushStr("    if (count >= 100 && p.x != 0.0) {\n");
+    src.PushStr("        Console.WriteLine(\"Hello, \\\"Maho\\\"!\");\n");
+    src.PushStr("    }\n");
+    src.PushStr("    return LengthSq(p);\n");
+    src.PushStr("}\n");
+    return src;
 }
 
-internal struct Player
+func RunLexerDemo()
 {
-    public position: Vector2;
-    public name: Str&;
+    let sample = BuildSampleSource();
+    let sourceBytes: UInt8[]& = (&sample) as UInt8[]&;
+
+    let start = Instant.Now();
+    let mut lexer = Lexer.NewBytes(sourceBytes);
+    let tokens: List<Token> = lexer.TokenizeAll();
+
+    let mut output = new String();
+    output.Reserve(tokens.Len * 40);
+
+    let mut i: NUInt = 0;
+    while (i < tokens.Len)
+    {
+        FormatToken(sourceBytes, tokens[i], &mut output);
+        i = i + 1;
+    }
+    let elapsed = start.Elapsed();
+
+    Console.Write(&output);
+
+    let mut summary = new String();
+    summary.Reserve(64);
+    summary.PushStr("\nTokens: ");
+    AppendUInt(&mut summary, tokens.Len as UInt64);
+    summary.PushStr(" | Output: ");
+    AppendUInt(&mut summary, output.Len as UInt64);
+    summary.PushStr(" bytes | Lex+Format: ");
+    AppendUInt(&mut summary, elapsed.AsMicros());
+    summary.PushStr(" us\n");
+    Console.Write(&summary);
 }
 
-internal func CreatePlayer(name: Str&) -> Player
-{
-    return new Player{ position = new Vector2{ x = 0, y = 0 }, name = name };
-}
-
-func TestStruct()
-{
-    let mut player = CreatePlayer("Test");
-    let newPosition = new Vector2{ x = 10, y = 20 };
-    player.position = newPosition;
-
-    Console.WriteLine(player.name);
-    Console.WriteLine(player.position.x);
-    Console.WriteLine(player.position.y);
-}
-
-TestStruct();
+RunLexerDemo();

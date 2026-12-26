@@ -1826,3 +1826,176 @@ public unsafeonly func SysPoll(fds: SysPollFd mut*, count: NUInt, timeoutMillis:
         return SysError.NotSupported;
     #endif
 }
+
+// Hosted libc heap allocation primitives used by Std.Memory.MallocAllocator.
+public unsafeonly func SysHeapAlloc(size: NUInt, align: NUInt) -> Struct mut*
+{
+    #if LINUX
+        if (align <= 16)
+        {
+            return Linux.malloc(size);
+        };
+        let mut effAlign: NUInt = align;
+        if (effAlign < 8)
+        {
+            effAlign = 8;
+        };
+        let mut outPtr: Struct mut* = PtrFromAddressMut::<Struct>(0);
+        let rc: Int32 = Linux.posix_memalign((&outPtr) as (Struct mut*) mut*, effAlign, size);
+        if (rc != 0)
+        {
+            return PtrFromAddressMut::<Struct>(0);
+        };
+        return outPtr;
+    #elif MACOS
+        if (align <= 16)
+        {
+            return MacOs.malloc(size);
+        };
+        let mut effAlign: NUInt = align;
+        if (effAlign < 8)
+        {
+            effAlign = 8;
+        };
+        let mut outPtr: Struct mut* = PtrFromAddressMut::<Struct>(0);
+        let rc: Int32 = MacOs.posix_memalign((&outPtr) as (Struct mut*) mut*, effAlign, size);
+        if (rc != 0)
+        {
+            return PtrFromAddressMut::<Struct>(0);
+        };
+        return outPtr;
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            return Windows.malloc(size);
+        };
+        return Windows._aligned_malloc(size, align);
+    #else
+        return PtrFromAddressMut::<Struct>(0);
+    #endif
+}
+
+public unsafeonly func SysHeapAllocZeroed(size: NUInt, align: NUInt) -> Struct mut*
+{
+    #if LINUX
+        if (align <= 16)
+        {
+            return Linux.calloc(1, size);
+        };
+        let p: Struct mut* = SysHeapAlloc(size, align);
+        if (p.address != 0 && size > 0)
+        {
+            MemorySet(p, 0, size);
+        };
+        return p;
+    #elif MACOS
+        if (align <= 16)
+        {
+            return MacOs.calloc(1, size);
+        };
+        let p: Struct mut* = SysHeapAlloc(size, align);
+        if (p.address != 0 && size > 0)
+        {
+            MemorySet(p, 0, size);
+        };
+        return p;
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            return Windows.calloc(1, size);
+        };
+        let p: Struct mut* = Windows._aligned_malloc(size, align);
+        if (p.address != 0 && size > 0)
+        {
+            MemorySet(p, 0, size);
+        };
+        return p;
+    #else
+        return PtrFromAddressMut::<Struct>(0);
+    #endif
+}
+
+public unsafeonly func SysHeapFree(ptr: Struct*, size: NUInt, align: NUInt) -> ()
+{
+    if (ptr.address == 0)
+    {
+        return;
+    };
+    #if LINUX
+        Linux.free(PtrFromAddressMut::<Struct>(ptr.address));
+    #elif MACOS
+        MacOs.free(PtrFromAddressMut::<Struct>(ptr.address));
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            Windows.free(PtrFromAddressMut::<Struct>(ptr.address));
+        }
+        else
+        {
+            Windows._aligned_free(PtrFromAddressMut::<Struct>(ptr.address));
+        };
+    #else
+    #endif
+}
+
+public unsafeonly func SysHeapRealloc(ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, align: NUInt) -> Struct mut*
+{
+    if (ptr.address == 0)
+    {
+        return SysHeapAlloc(newSize, align);
+    };
+    if (newSize == 0)
+    {
+        SysHeapFree(ptr as Struct*, oldSize, align);
+        return PtrFromAddressMut::<Struct>(0);
+    };
+    #if LINUX
+        if (align <= 16)
+        {
+            return Linux.realloc(ptr, newSize);
+        };
+        let next: Struct mut* = SysHeapAlloc(newSize, align);
+        if (next.address != 0)
+        {
+            let mut copyLen: NUInt = oldSize;
+            if (newSize < copyLen)
+            {
+                copyLen = newSize;
+            };
+            if (copyLen > 0)
+            {
+                MemoryCopy(next, ptr as Struct*, copyLen);
+            };
+            SysHeapFree(ptr as Struct*, oldSize, align);
+        };
+        return next;
+    #elif MACOS
+        if (align <= 16)
+        {
+            return MacOs.realloc(ptr, newSize);
+        };
+        let next: Struct mut* = SysHeapAlloc(newSize, align);
+        if (next.address != 0)
+        {
+            let mut copyLen: NUInt = oldSize;
+            if (newSize < copyLen)
+            {
+                copyLen = newSize;
+            };
+            if (copyLen > 0)
+            {
+                MemoryCopy(next, ptr as Struct*, copyLen);
+            };
+            SysHeapFree(ptr as Struct*, oldSize, align);
+        };
+        return next;
+    #elif WINDOWS
+        if (align <= 16)
+        {
+            return Windows.realloc(ptr, newSize);
+        };
+        return Windows._aligned_realloc(ptr, newSize, align);
+    #else
+        return PtrFromAddressMut::<Struct>(0);
+    #endif
+}

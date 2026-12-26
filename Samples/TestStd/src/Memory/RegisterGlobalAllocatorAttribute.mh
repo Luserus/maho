@@ -1,0 +1,7 @@
+namespace Std.Memory;
+
+// Marks a static allocator instance as the process global allocator.
+// eil2llvmir synthesizes __eisho_alloc, __eisho_alloc_zeroed, __eisho_dealloc,
+// and __eisho_realloc trampolines directly targeting this static instance.
+public attribute RegisterGlobalAllocator();
+

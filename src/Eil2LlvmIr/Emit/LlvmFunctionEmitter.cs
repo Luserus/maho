@@ -78,7 +78,7 @@ public sealed class LlvmFunctionEmitter
     private Dictionary<uint, uint> currentSlotTypeBlobs = [];
 
     /// <summary>Lowers an EIL <paramref name="body"/> for <paramref name="funcRow"/> into an LLVM IR <c>define</c> block.</summary>
-    public void EmitFunction(LlvmIrBuilder ir, int funcRow, EilBody body, string? overrideLlvmName = null)
+    public void EmitFunction(LlvmIrBuilder ir, int funcRow, EilBody body, string? overrideLlvmName = null, string? linkageOverride = null)
     {
         var fd = module.Meta.FuncDefs[funcRow];
         string llvmName = string.IsNullOrEmpty(overrideLlvmName) ? module.GetFullFuncLlvmName(funcRow) : overrideLlvmName;
@@ -123,8 +123,12 @@ public sealed class LlvmFunctionEmitter
         }
 
         string attrs = sig.ReturnType.IsNever ? " noreturn" : string.Empty;
-        attrs += ResolveInlineLlvmAttr(module, MetaToken.Make(TableId.FuncDef, (uint)funcRow));
-        ir.Line($"define {retLlvm} {LlvmIrBuilder.Global(llvmName)}({string.Join(", ", paramDecls)}){attrs} {{");
+        var fnTok = MetaToken.Make(TableId.FuncDef, (uint)funcRow);
+        attrs += ResolveInlineLlvmAttr(module, fnTok);
+        var (allocRetAttrs, allocFnAttrs) = GetEishoAllocLlvmAttrs(llvmName, ehMode, sig.ReturnType.IsPointerLike, paramDecls.Count);
+        attrs += allocFnAttrs;
+        string linkagePrefix = linkageOverride ?? ResolveLinkageLlvmPrefix(module, fnTok);
+        ir.Line($"define {linkagePrefix}{allocRetAttrs}{retLlvm} {LlvmIrBuilder.Global(llvmName)}({string.Join(", ", paramDecls)}){attrs} {{");
 
         // Non-target OS methods inside Std.Runtime.Platform.<OS> compile to a trap/abort stub.
         if (LlvmModuleEmitter.IsNonTargetPlatformFunc(module, funcRow, layout.Target))
@@ -580,6 +584,18 @@ public sealed class LlvmFunctionEmitter
                         string cast = nextTemp();
                         ir.Line($"{cast} = inttoptr {retTy.LlvmType} {retVal} to ptr");
                         retVal = cast;
+                    }
+                    else if (retTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) &&
+                             expected.StartsWith("{ i32, [", StringComparison.Ordinal))
+                    {
+                        int bufSize = Math.Max(retTy.Size, curSig.ReturnType.Size);
+                        string tmpBuf = nextTemp();
+                        ir.Line($"{tmpBuf} = alloca [{bufSize} x i8], align 4");
+                        ir.Line($"store {expected} zeroinitializer, ptr {tmpBuf}");
+                        ir.Line($"store {retTy.LlvmType} {retVal}, ptr {tmpBuf}");
+                        string resized = nextTemp();
+                        ir.Line($"{resized} = load {expected}, ptr {tmpBuf}");
+                        retVal = resized;
                     }
                     else
                     {
@@ -1247,15 +1263,23 @@ public sealed class LlvmFunctionEmitter
                 }
                 if (fnSimple is "Arrow" or "ArrowMut" && args.Count >= 1)
                 {
-                    StoreToPlace(ir, hdr, inst.Dst, args[0].Value, args[0].Type, slotInfo, slotType, ssaValues, nextTemp);
-                    if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
-                        (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0) &&
-                        inst.Operands.Length > 0 && inst.Operands[0].Kind != EilOperandKind.Const &&
-                        inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
-                        currentDirectRefVars.Contains(inst.Operands[0].Place.VarIndex))
+                    bool srcIsDirect = inst.Operands.Length > 0 &&
+                                       inst.Operands[0].Kind != EilOperandKind.Const &&
+                                       inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
+                                       currentDirectRefVars.Contains(inst.Operands[0].Place.VarIndex);
+                    bool isRawIndirection = ownerSimple is "Pointer" or "MutablePointer";
+                    if (!srcIsDirect && isRawIndirection && args[0].Type.IsPointerLike)
                     {
-                        currentDirectRefVars.Add(inst.Dst.VarIndex);
+                        string derefVal = nextTemp();
+                        ir.Line($"{derefVal} = load ptr, ptr {args[0].Value}");
+                        StoreToPlace(ir, hdr, inst.Dst, derefVal, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
+                        if (inst.Dst.RootKind == EilPlaceRootKind.Var && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0))
+                            currentDirectRefVars.Add(inst.Dst.VarIndex);
+                        return false;
                     }
+                    StoreToPlace(ir, hdr, inst.Dst, args[0].Value, args[0].Type, slotInfo, slotType, ssaValues, nextTemp);
+                    if (srcIsDirect && inst.Dst.RootKind == EilPlaceRootKind.Var && (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0))
+                        currentDirectRefVars.Add(inst.Dst.VarIndex);
                     return false;
                 }
                 if (fnSimple is "FromRawParts" or "FromRawPartsMut" && args.Count >= 2)
@@ -1375,6 +1399,22 @@ public sealed class LlvmFunctionEmitter
                 {
                     if (args.Count >= 1 && effEnv is { TypeArgs.Length: > 0 })
                         TryEmitDropForResolvedType(ir, args[0].Value, effEnv.TypeArgs[0], nextTemp);
+                    return false;
+                }
+                if (fnSimple is "MemoryCopy" or "MemoryMove" && args.Count >= 3)
+                {
+                    string intrinsic = fnSimple == "MemoryMove" ? "@llvm.memmove.p0.p0.i64" : "@llvm.memcpy.p0.p0.i64";
+                    neededDeclares.Add($"declare void {intrinsic}(ptr, ptr, i64, i1)");
+                    string len64 = args[2].Type.LlvmType == "i64" ? args[2].Value : CoerceIntSimple(ir, args[2].Value, args[2].Type.LlvmType, "i64", nextTemp);
+                    ir.Line($"call void {intrinsic}(ptr {args[0].Value}, ptr {args[1].Value}, i64 {len64}, i1 false)");
+                    return false;
+                }
+                if (fnSimple == "MemorySet" && args.Count >= 3)
+                {
+                    neededDeclares.Add("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)");
+                    string val8 = args[1].Type.LlvmType == "i8" ? args[1].Value : CoerceIntSimple(ir, args[1].Value, args[1].Type.LlvmType, "i8", nextTemp);
+                    string len64 = args[2].Type.LlvmType == "i64" ? args[2].Value : CoerceIntSimple(ir, args[2].Value, args[2].Type.LlvmType, "i64", nextTemp);
+                    ir.Line($"call void @llvm.memset.p0.i64(ptr {args[0].Value}, i8 {val8}, i64 {len64}, i1 false)");
                     return false;
                 }
             }
@@ -1590,6 +1630,62 @@ public sealed class LlvmFunctionEmitter
         return (val, pTy);
     }
 
+    private void ResolvePlacePrefixSliceInfo(
+        EilPlace place,
+        int indexProjPos,
+        Dictionary<uint, LlvmTypeInfo> slotType,
+        out bool isSlice,
+        out LlvmTypeInfo? elemTy)
+    {
+        isSlice = false;
+        elemTy = null;
+        if (indexProjPos <= 0 || place.Projections is null)
+        {
+            if (place.RootKind == EilPlaceRootKind.Var)
+            {
+                if (slotType.TryGetValue(place.VarIndex, out var baseSt) && baseSt.IsSlice)
+                    isSlice = true;
+                if (currentSlotSliceElemTypes.TryGetValue(place.VarIndex, out var et) && !et.IsZst)
+                {
+                    elemTy = et;
+                    isSlice = true;
+                }
+            }
+            return;
+        }
+
+        var prev = place.Projections[indexProjPos - 1];
+        if (prev.Kind is EilPlaceProjKind.Field or EilPlaceProjKind.FieldSpec)
+        {
+            var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
+            if (graph is not null && graph.TryResolveField(module, prev.Token, out var rf))
+            {
+                var rfLayout = ReferenceEquals(rf.Module, module) ? layout : new TargetLayoutEngine(layout.Target, rf.Module, graph);
+                var fieldTy = rfLayout.ResolveBlobType(rf.Row.TypeBlob, typeArgs);
+                isSlice = fieldTy.IsSlice;
+                if (rfLayout.ResolveBlobSliceElemType(rf.Row.TypeBlob, typeArgs) is { IsZst: false } se)
+                    elemTy = se;
+            }
+            else if (prev.Token.Table == TableId.FieldDef && prev.Token.Row < module.Meta.FieldDefs.Length)
+            {
+                uint blob = module.Meta.FieldDefs[(int)prev.Token.Row].TypeBlob;
+                var fieldTy = layout.ResolveBlobType(blob, typeArgs);
+                isSlice = fieldTy.IsSlice;
+                if (layout.ResolveBlobSliceElemType(blob, typeArgs) is { IsZst: false } se)
+                    elemTy = se;
+            }
+            return;
+        }
+
+        if (prev.Kind is EilPlaceProjKind.DerefRef or EilPlaceProjKind.DerefPtr && indexProjPos == 1 && place.RootKind == EilPlaceRootKind.Var)
+        {
+            if (currentSlotPointeeTypes.TryGetValue(place.VarIndex, out var pt) && pt.IsSlice)
+                isSlice = true;
+            if (currentSlotSliceElemTypes.TryGetValue(place.VarIndex, out var et) && !et.IsZst)
+                elemTy = et;
+        }
+    }
+
     private bool IsPointerAddressField(MetaToken tok)
     {
         if (tok.Table == TableId.FieldDef && tok.Row < module.Meta.FieldDefs.Length)
@@ -1604,12 +1700,16 @@ public sealed class LlvmFunctionEmitter
         if (place.Projections is { Length: > 0 } projs)
         {
             var last = projs[^1];
-            if (last.Kind is EilPlaceProjKind.Field or EilPlaceProjKind.FieldSpec &&
-                last.Token.Table == TableId.FieldDef && last.Token.Row < module.Meta.FieldDefs.Length)
+            if (last.Kind is EilPlaceProjKind.Field or EilPlaceProjKind.FieldSpec)
             {
                 var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
-                var ft = layout.ResolveBlobType(module.Meta.FieldDefs[(int)last.Token.Row].TypeBlob, typeArgs);
-                return ft;
+                if (graph is not null && graph.TryResolveField(module, last.Token, out var rf))
+                {
+                    var rfLayout = ReferenceEquals(rf.Module, module) ? layout : new TargetLayoutEngine(layout.Target, rf.Module, graph);
+                    return rfLayout.ResolveBlobType(rf.Row.TypeBlob, typeArgs);
+                }
+                if (last.Token.Table == TableId.FieldDef && last.Token.Row < module.Meta.FieldDefs.Length)
+                    return layout.ResolveBlobType(module.Meta.FieldDefs[(int)last.Token.Row].TypeBlob, typeArgs);
             }
             if (last.Kind is EilPlaceProjKind.DerefRef or EilPlaceProjKind.DerefPtr)
             {
@@ -1621,12 +1721,10 @@ public sealed class LlvmFunctionEmitter
             }
             if (last.Kind == EilPlaceProjKind.Index)
             {
-                if (place.RootKind == EilPlaceRootKind.Var &&
-                    currentSlotSliceElemTypes.TryGetValue(place.VarIndex, out var et) &&
-                    !et.IsZst)
-                    return et;
-                if (place.RootKind == EilPlaceRootKind.Var &&
-                    slotType.TryGetValue(place.VarIndex, out var st) && st.IsSlice)
+                ResolvePlacePrefixSliceInfo(place, projs.Length - 1, slotType, out bool isSlice, out var elemTy);
+                if (elemTy is { IsZst: false })
+                    return elemTy;
+                if (isSlice)
                     return new LlvmTypeInfo("i8", 1, 1);
                 return layout.PtrType;
             }
@@ -1829,8 +1927,9 @@ public sealed class LlvmFunctionEmitter
             return addr;
 
         bool skipFirstDeref = place.RootKind == EilPlaceRootKind.Var && currentDirectRefVars.Contains(place.VarIndex);
-        foreach (var proj in place.Projections)
+        for (int projIdx = 0; projIdx < place.Projections.Length; projIdx++)
         {
+            var proj = place.Projections[projIdx];
             switch (proj.Kind)
             {
                 case EilPlaceProjKind.DerefRef:
@@ -1877,21 +1976,18 @@ public sealed class LlvmFunctionEmitter
                         string idx64 = it.LlvmType == layout.Target.SizeIntType
                             ? iv
                             : CoerceIntSimple(ir, iv, it.LlvmType, layout.Target.SizeIntType, nextTemp);
-                        bool isSliceBase = place.RootKind == EilPlaceRootKind.Var &&
-                            slotType.TryGetValue(place.VarIndex, out var baseSt) && baseSt.IsSlice;
+                        ResolvePlacePrefixSliceInfo(place, projIdx, slotType, out bool isSliceBase, out var elemInfo);
                         string dataPtr = addr;
                         if (isSliceBase)
                         {
-                            string sliceHdr = slotInfo.NeedsAlloca.Contains(place.VarIndex)
-                                ? nextTemp()
-                                : addr;
-                            if (slotInfo.NeedsAlloca.Contains(place.VarIndex))
+                            bool needLoadSlice = projIdx > 0 || place.RootKind != EilPlaceRootKind.Var || slotInfo.NeedsAlloca.Contains(place.VarIndex);
+                            string sliceHdr = needLoadSlice ? nextTemp() : addr;
+                            if (needLoadSlice)
                                 ir.Line($"{sliceHdr} = load {layout.SliceType.LlvmType}, ptr {addr}");
                             dataPtr = nextTemp();
                             ir.Line($"{dataPtr} = extractvalue {layout.SliceType.LlvmType} {sliceHdr}, 0");
                         }
-                        string elemLlvm = place.RootKind == EilPlaceRootKind.Var &&
-                            currentSlotSliceElemTypes.TryGetValue(place.VarIndex, out var elemInfo) && !elemInfo.IsZst
+                        string elemLlvm = elemInfo is { IsZst: false }
                             ? elemInfo.LlvmType
                             : (isSliceBase ? "i8" : "ptr");
                         string next = nextTemp();
@@ -1961,40 +2057,103 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private static string ResolveInlineLlvmAttr(LoadedModule module, MetaToken funcTok)
+    internal static (string RetAttrs, string FnAttrs) GetEishoAllocLlvmAttrs(string llvmName, EhMode ehMode, bool returnsPtr = true, int paramCount = 4)
+    {
+        string nw = ehMode == EhMode.Abort ? " nounwind" : string.Empty;
+        string noalias = returnsPtr ? "noalias " : string.Empty;
+        return llvmName switch
+        {
+            "__eisho_alloc" when returnsPtr && paramCount >= 2 => (noalias, $" allockind(\"alloc,uninitialized,aligned\") allocsize(0){nw}"),
+            "__eisho_alloc_zeroed" when returnsPtr && paramCount >= 2 => (noalias, $" allockind(\"alloc,zeroed,aligned\") allocsize(0){nw}"),
+            "__eisho_dealloc" when paramCount >= 1 => (string.Empty, $" allockind(\"free\"){nw}"),
+            "__eisho_realloc" when returnsPtr && paramCount >= 3 => (string.Empty, $" allockind(\"realloc,aligned\") allocsize(2){nw}"),
+            _ => (string.Empty, string.Empty)
+        };
+    }
+
+    internal static string GetCustomAttributeName(LoadedModule module, MetaToken attrTok)
+        => attrTok.Table switch
+        {
+            TableId.AttrDef when attrTok.Row < module.Meta.AttrDefs.Length => module.GetString(module.Meta.AttrDefs[(int)attrTok.Row].NameStr),
+            TableId.MemberRef when attrTok.Row < module.Meta.MemberRefs.Length => module.GetString(module.Meta.MemberRefs[(int)attrTok.Row].NameStr),
+            _ => module.GetTypeName(attrTok)
+        };
+
+    internal static bool HasCustomAttribute(LoadedModule module, MetaToken targetTok, string expectedName)
     {
         if (!module.Meta.HasTable(TableId.CustomAttribute))
+            return false;
+        var attrs = module.Meta.CustomAttributes;
+        for (int i = 0; i < attrs.Length; i++)
+        {
+            if (attrs[i].Target == targetTok &&
+                string.Equals(GetCustomAttributeName(module, attrs[i].AttrToken), expectedName, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    internal static string ResolveLinkageLlvmPrefix(LoadedModule module, MetaToken funcTok)
+    {
+        if (!TryReadEnumAttributeArg(module, funcTok, "Linkage", out uint kindVal))
             return string.Empty;
+
+        return kindVal switch
+        {
+            1 => "internal ",
+            2 => "weak ",
+            3 => "linkonce_odr ",
+            _ => string.Empty
+        };
+    }
+
+    internal static bool IsWeakLinkage(LoadedModule module, MetaToken funcTok)
+        => TryReadEnumAttributeArg(module, funcTok, "Linkage", out uint kindVal) && kindVal == 2;
+
+    private static string ResolveInlineLlvmAttr(LoadedModule module, MetaToken funcTok)
+    {
+        if (!TryReadEnumAttributeArg(module, funcTok, "Inline", out uint modeVal))
+            return string.Empty;
+
+        return modeVal switch
+        {
+            1 => " inlinehint",
+            2 => " alwaysinline",
+            3 => " noinline",
+            _ => string.Empty
+        };
+    }
+
+    private static bool TryReadEnumAttributeArg(LoadedModule module, MetaToken targetTok, string expectedName, out uint value)
+    {
+        value = 0;
+        if (!module.Meta.HasTable(TableId.CustomAttribute))
+            return false;
 
         var attrs = module.Meta.CustomAttributes;
         for (int i = 0; i < attrs.Length; i++)
         {
             var row = attrs[i];
-            if (row.Target != funcTok)
+            if (row.Target != targetTok)
                 continue;
 
-            string attrName = row.AttrToken.Table switch
-            {
-                TableId.AttrDef when row.AttrToken.Row < module.Meta.AttrDefs.Length => module.GetString(module.Meta.AttrDefs[(int)row.AttrToken.Row].NameStr),
-                TableId.MemberRef when row.AttrToken.Row < module.Meta.MemberRefs.Length => module.GetString(module.Meta.MemberRefs[(int)row.AttrToken.Row].NameStr),
-                _ => module.GetTypeName(row.AttrToken)
-            };
-            if (!string.Equals(attrName, "Inline", StringComparison.Ordinal))
+            string attrName = GetCustomAttributeName(module, row.AttrToken);
+            if (!string.Equals(attrName, expectedName, StringComparison.Ordinal))
                 continue;
 
             var blob = module.Meta.Blobs.GetBlob(row.ValueBlob);
             if (blob.Length == 0)
-                return string.Empty;
+                return false;
 
             var decoded = EishoCodec.Heaps.CustomAttributeCodec.Decode(blob);
             if (decoded.PositionalArgs.Count == 0)
-                return string.Empty;
+                return false;
 
             var arg = decoded.PositionalArgs[0];
             if (arg.Tag == EishoCodec.Heaps.AttrValueTag.Enum && arg.Value is EishoCodec.Heaps.AttrTypedValue inner)
                 arg = inner;
 
-            uint? modeVal = arg.Tag switch
+            uint? parsed = arg.Tag switch
             {
                 EishoCodec.Heaps.AttrValueTag.U32 when arg.Value is uint u => u,
                 EishoCodec.Heaps.AttrValueTag.I32 when arg.Value is int iv => unchecked((uint)iv),
@@ -2004,17 +2163,15 @@ public sealed class LlvmFunctionEmitter
                 EishoCodec.Heaps.AttrValueTag.I8 when arg.Value is sbyte sb => unchecked((uint)sb),
                 _ => null
             };
-
-            return modeVal switch
+            if (parsed is uint p)
             {
-                1 => " inlinehint",
-                2 => " alwaysinline",
-                3 => " noinline",
-                _ => string.Empty
-            };
+                value = p;
+                return true;
+            }
+            return false;
         }
 
-        return string.Empty;
+        return false;
     }
 
     private static bool IsDirectBitcastScalar(string llvmType) =>
@@ -2091,7 +2248,7 @@ public sealed class LlvmFunctionEmitter
             return false;
         if (!currentSlotTypeBlobs.TryGetValue(place.VarIndex, out uint blob) || blob == 0)
             return false;
-        return TryResolveDropTargetFromBlob(blob, out _, out _);
+        return TryResolveResolvedTypeFromBlob(blob, out var resolved) && NeedsDrop(resolved);
     }
 
     private void TryEmitDropForPlace(LlvmIrBuilder ir, EilBodyHeader hdr, EilPlace place, SlotAnalysis slotInfo, Func<string> nextTemp)
@@ -2102,23 +2259,190 @@ public sealed class LlvmFunctionEmitter
             return;
         if (!currentSlotTypeBlobs.TryGetValue(place.VarIndex, out uint blob) || blob == 0)
             return;
-        if (!TryResolveDropTargetFromBlob(blob, out var dropFunc, out var dropEnv))
+        if (!TryResolveResolvedTypeFromBlob(blob, out var resolved) || !NeedsDrop(resolved))
             return;
 
         string ptrVal = SlotAllocaName(hdr, place.VarIndex);
-        EmitDropCall(ir, ptrVal, dropFunc, dropEnv);
+        TryEmitDropForResolvedType(ir, ptrVal, resolved, nextTemp);
     }
 
-    private void TryEmitDropForResolvedType(LlvmIrBuilder ir, string ptrVal, ResolvedTypeArg resolvedType, Func<string> nextTemp)
+    private bool NeedsDrop(ResolvedTypeArg type, HashSet<string>? visiting = null)
+    {
+        if (type.IsTriviallyDrop)
+            return false;
+
+        if (type.Kind is ResolvedTypeArgKind.Nominal or ResolvedTypeArgKind.Generic)
+        {
+            if (graph is null || !type.TryGetBaseNominal(out var nom))
+                return false;
+            if (nom.Row.TypeKind == TypeKind.Trait)
+                return false;
+            if (TryFindDropMethod(nom, out _))
+                return true;
+            if (nom.Row.TypeKind != TypeKind.Struct)
+                return false;
+
+            visiting ??= new HashSet<string>(StringComparer.Ordinal);
+            string key = string.Join('.', type.ToMangleArg().TypeSegments);
+            if (!visiting.Add(key))
+                return false;
+            try
+            {
+                var dropEnv = type.Kind == ResolvedTypeArgKind.Generic && type.Children.Length > 0
+                    ? new GenericEnv(type.Children)
+                    : null;
+                foreach (var (_, fieldArg) in GetStructFieldsWithOffsets(nom, dropEnv))
+                {
+                    if (NeedsDrop(fieldArg, visiting))
+                        return true;
+                }
+                return false;
+            }
+            finally
+            {
+                visiting.Remove(key);
+            }
+        }
+
+        if (type.Kind == ResolvedTypeArgKind.Tuple)
+        {
+            foreach (var child in type.Children)
+            {
+                if (NeedsDrop(child, visiting))
+                    return true;
+            }
+            return false;
+        }
+
+        return false;
+    }
+
+    private List<(int ByteOffset, ResolvedTypeArg FieldType)> GetStructFieldsWithOffsets(ResolvedType nom, GenericEnv? dropEnv)
+    {
+        var result = new List<(int, ResolvedTypeArg)>();
+        if (graph is null || !nom.Module.Meta.HasTable(TableId.TypeDef) || !nom.Module.Meta.HasTable(TableId.FieldDef))
+            return result;
+        if (nom.TypeRow < 0 || nom.TypeRow >= nom.Module.Meta.TypeDefs.Length)
+            return result;
+
+        var types = nom.Module.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+        bool hasSent = types.Length > nom.Module.Meta.TypeDefs.Length;
+        uint start = types[nom.TypeRow].FirstField;
+        uint end = hasSent ? types[nom.TypeRow + 1].FirstField : (uint)nom.Module.Meta.FieldDefs.Length;
+        if (start >= end || end > (uint)nom.Module.Meta.FieldDefs.Length)
+            return result;
+
+        var defLayout = ReferenceEquals(nom.Module, module) ? layout : new TargetLayoutEngine(layout.Target, nom.Module, graph);
+        var typeArgs = dropEnv is not null && !dropEnv.IsEmpty ? dropEnv.TypeArgs : null;
+        int offset = nom.Row.TypeKind == TypeKind.Class ? layout.Target.PointerBytes * 2 : 0;
+
+        for (uint r = start; r < end; r++)
+        {
+            var f = nom.Module.Meta.FieldDefs[(int)r];
+            if (f.Flags.HasFlag(VarFlags.Static))
+                continue;
+            var ft = defLayout.ResolveBlobType(f.TypeBlob, typeArgs);
+            int fieldOffset = offset;
+            if (!ft.IsZst)
+            {
+                int align = Math.Max(1, ft.Align);
+                fieldOffset = TargetLayoutEngine.AlignUp(offset, align);
+                offset = fieldOffset + ft.Size;
+            }
+
+            try
+            {
+                var sig = nom.Module.Meta.Blobs.GetBlob(f.TypeBlob);
+                int pos = 0;
+                if (GenericEnv.TryDecodeOne(nom.Module, graph, sig, ref pos, dropEnv, out var fieldArg))
+                    result.Add((fieldOffset, fieldArg));
+            }
+            catch (System.IO.InvalidDataException)
+            {
+            }
+        }
+        return result;
+    }
+
+    private void TryEmitDropForResolvedType(LlvmIrBuilder ir, string ptrVal, ResolvedTypeArg resolvedType, Func<string> nextTemp, HashSet<string>? visiting = null)
     {
         if (resolvedType.IsTriviallyDrop)
             return;
-        if (resolvedType.TryGetBaseNominal(out var nom) && TryFindDropMethod(nom, out var dropFunc))
+
+        if (resolvedType.Kind is ResolvedTypeArgKind.Nominal or ResolvedTypeArgKind.Generic)
         {
-            var dropEnv = resolvedType.Kind == ResolvedTypeArgKind.Generic && resolvedType.Children.Length > 0
-                ? new GenericEnv(resolvedType.Children)
-                : null;
-            EmitDropCall(ir, ptrVal, dropFunc, dropEnv);
+            if (!resolvedType.TryGetBaseNominal(out var nom) || nom.Row.TypeKind == TypeKind.Trait)
+                return;
+
+            visiting ??= new HashSet<string>(StringComparer.Ordinal);
+            string key = string.Join('.', resolvedType.ToMangleArg().TypeSegments);
+            if (!visiting.Add(key))
+                return;
+            try
+            {
+                var dropEnv = resolvedType.Kind == ResolvedTypeArgKind.Generic && resolvedType.Children.Length > 0
+                    ? new GenericEnv(resolvedType.Children)
+                    : null;
+
+                // Rust drop order: invoke T's own Destructor.Drop first, then recursively drop fields in reverse order.
+                if (TryFindDropMethod(nom, out var dropFunc))
+                    EmitDropCall(ir, ptrVal, dropFunc, dropEnv);
+
+                if (graph is not null && nom.Row.TypeKind == TypeKind.Struct)
+                {
+                    var fields = GetStructFieldsWithOffsets(nom, dropEnv);
+                    for (int i = fields.Count - 1; i >= 0; i--)
+                    {
+                        var (byteOffset, fieldArg) = fields[i];
+                        if (!NeedsDrop(fieldArg, visiting))
+                            continue;
+                        string fieldPtr = ptrVal;
+                        if (byteOffset != 0)
+                        {
+                            fieldPtr = nextTemp();
+                            ir.Line($"{fieldPtr} = getelementptr inbounds i8, ptr {ptrVal}, i64 {byteOffset}");
+                        }
+                        TryEmitDropForResolvedType(ir, fieldPtr, fieldArg, nextTemp, visiting);
+                    }
+                }
+            }
+            finally
+            {
+                visiting.Remove(key);
+            }
+            return;
+        }
+
+        if (resolvedType.Kind == ResolvedTypeArgKind.Tuple && resolvedType.Children.Length > 0)
+        {
+            var offsets = new int[resolvedType.Children.Length];
+            int offset = 0;
+            for (int i = 0; i < resolvedType.Children.Length; i++)
+            {
+                var elemTy = layout.ResolveTypeArg(resolvedType.Children[i]);
+                if (elemTy.IsZst)
+                {
+                    offsets[i] = offset;
+                    continue;
+                }
+                int align = Math.Max(1, elemTy.Align);
+                offset = TargetLayoutEngine.AlignUp(offset, align);
+                offsets[i] = offset;
+                offset += elemTy.Size;
+            }
+            for (int i = resolvedType.Children.Length - 1; i >= 0; i--)
+            {
+                var elemArg = resolvedType.Children[i];
+                if (!NeedsDrop(elemArg, visiting))
+                    continue;
+                string elemPtr = ptrVal;
+                if (offsets[i] != 0)
+                {
+                    elemPtr = nextTemp();
+                    ir.Line($"{elemPtr} = getelementptr inbounds i8, ptr {ptrVal}, i64 {offsets[i]}");
+                }
+                TryEmitDropForResolvedType(ir, elemPtr, elemArg, nextTemp, visiting);
+            }
         }
     }
 
@@ -2135,10 +2459,9 @@ public sealed class LlvmFunctionEmitter
         ir.Line($"call void {LlvmIrBuilder.Global(sym)}(ptr {ptrVal})");
     }
 
-    private bool TryResolveDropTargetFromBlob(uint blob, out ResolvedFunc dropFunc, out GenericEnv? dropEnv)
+    private bool TryResolveResolvedTypeFromBlob(uint blob, out ResolvedTypeArg resolved)
     {
-        dropFunc = default;
-        dropEnv = null;
+        resolved = null!;
         if (graph is null || blob == 0)
             return false;
 
@@ -2146,15 +2469,7 @@ public sealed class LlvmFunctionEmitter
         {
             var sig = module.Meta.Blobs.GetBlob(blob);
             int pos = 0;
-            if (!GenericEnv.TryDecodeOne(module, graph, sig, ref pos, genericEnv, out var arg))
-                return false;
-            if (arg.IsTriviallyDrop || !arg.TryGetBaseNominal(out var nom))
-                return false;
-            if (!TryFindDropMethod(nom, out dropFunc))
-                return false;
-            if (arg.Kind == ResolvedTypeArgKind.Generic && arg.Children.Length > 0)
-                dropEnv = new GenericEnv(arg.Children);
-            return true;
+            return GenericEnv.TryDecodeOne(module, graph, sig, ref pos, genericEnv, out resolved);
         }
         catch (System.IO.InvalidDataException)
         {
@@ -2404,38 +2719,62 @@ public sealed class LlvmFunctionEmitter
 
     private int ComputeFieldByteOffset(MetaToken fieldTok)
     {
-        if (fieldTok.Table != TableId.FieldDef || fieldTok.Row >= module.Meta.FieldDefs.Length)
+        var defMod = module;
+        int targetRow;
+        int ownerRow = -1;
+
+        if (graph is not null && graph.TryResolveField(module, fieldTok, out var rf))
+        {
+            defMod = rf.Module;
+            targetRow = rf.FieldRow;
+            ownerRow = rf.OwnerTypeRow;
+        }
+        else if (fieldTok.Table == TableId.FieldDef && fieldTok.Row < module.Meta.FieldDefs.Length)
+        {
+            targetRow = (int)fieldTok.Row;
+        }
+        else
+        {
+            return 0;
+        }
+
+        if (!defMod.Meta.HasTable(TableId.TypeDef))
             return 0;
 
-        uint targetRow = fieldTok.Row;
-        if (module.Meta.HasTable(TableId.TypeDef))
+        var types = defMod.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+        bool hasSent = types.Length > defMod.Meta.TypeDefs.Length;
+        if (ownerRow < 0)
         {
-            var types = module.Meta.GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
-            bool hasSent = types.Length > module.Meta.TypeDefs.Length;
-            for (int t = 0; t < module.Meta.TypeDefs.Length; t++)
+            for (int t = 0; t < defMod.Meta.TypeDefs.Length; t++)
             {
-                uint start = types[t].FirstField;
-                uint end = hasSent ? types[t + 1].FirstField : (uint)module.Meta.FieldDefs.Length;
-                if (targetRow >= start && targetRow < end)
+                uint s = types[t].FirstField;
+                uint e = hasSent ? types[t + 1].FirstField : (uint)defMod.Meta.FieldDefs.Length;
+                if ((uint)targetRow >= s && (uint)targetRow < e)
                 {
-                    var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
-                    int offset = types[t].TypeKind == TypeKind.Class ? layout.Target.PointerBytes * 2 : 0;
-                    for (uint r = start; r < targetRow; r++)
-                    {
-                        var f = module.Meta.FieldDefs[(int)r];
-                        if (f.Flags.HasFlag(VarFlags.Static))
-                            continue;
-                        var ft = layout.ResolveBlobType(f.TypeBlob, typeArgs);
-                        if (ft.IsZst) continue;
-                        int align = Math.Max(1, ft.Align);
-                        offset = TargetLayoutEngine.AlignUp(offset, align) + ft.Size;
-                    }
-                    var tf = layout.ResolveBlobType(module.Meta.FieldDefs[(int)targetRow].TypeBlob, typeArgs);
-                    return TargetLayoutEngine.AlignUp(offset, Math.Max(1, tf.Align));
+                    ownerRow = t;
+                    break;
                 }
             }
         }
-        return 0;
+        if (ownerRow < 0 || ownerRow >= defMod.Meta.TypeDefs.Length)
+            return 0;
+
+        uint start = types[ownerRow].FirstField;
+        var defLayout = ReferenceEquals(defMod, module) ? layout : new TargetLayoutEngine(layout.Target, defMod, graph);
+        var typeArgs = genericEnv is not null && !genericEnv.IsEmpty ? genericEnv.TypeArgs : null;
+        int offset = types[ownerRow].TypeKind == TypeKind.Class ? layout.Target.PointerBytes * 2 : 0;
+        for (uint r = start; r < (uint)targetRow; r++)
+        {
+            var f = defMod.Meta.FieldDefs[(int)r];
+            if (f.Flags.HasFlag(VarFlags.Static))
+                continue;
+            var ft = defLayout.ResolveBlobType(f.TypeBlob, typeArgs);
+            if (ft.IsZst) continue;
+            int align = Math.Max(1, ft.Align);
+            offset = TargetLayoutEngine.AlignUp(offset, align) + ft.Size;
+        }
+        var tf = defLayout.ResolveBlobType(defMod.Meta.FieldDefs[targetRow].TypeBlob, typeArgs);
+        return TargetLayoutEngine.AlignUp(offset, Math.Max(1, tf.Align));
     }
 
     private void InferSlotTypes(EilBody body, int funcRow, Dictionary<uint, LlvmTypeInfo> slotType, Dictionary<uint, int> minSlotBytes, LlvmTypeInfo returnType)

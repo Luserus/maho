@@ -1154,8 +1154,9 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -p <name>, --project=<name>     Build only the specified project and its dependencies");
         writer.WriteLine("  -w <name>, --workspace=<name>   Build all projects within a specific nested workspace");
         writer.WriteLine("  --profile=<name>        Apply a named profile from .mrws Profiles");
-        writer.WriteLine("  --debug                 Build debug binaries into bin/v<version>/debug/ (default)");
-        writer.WriteLine("  --release               Build release binaries into bin/v<version>/release/");
+        writer.WriteLine("  --debug                 Build debug binaries into bin/v<version>/debug/ (default, -O0)");
+        writer.WriteLine("  --release               Build release binaries into bin/v<version>/release/ (default: Blended/-O2)");
+        writer.WriteLine("  --optimize=<pref>       Optimization preference: blended (-O2), size (-Oz), speed (-O3), or O0..O3/Os/Oz");
         writer.WriteLine("  --all                   Build all projects in the workspace");
         writer.WriteLine("  --exclude=<name>        Exclude specific projects from being built");
         writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr/.mhpr file");

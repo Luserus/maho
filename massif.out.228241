@@ -1,0 +1,351 @@
+desc: --pages-as-heap=yes
+cmd: ./Samples/TestApp/bin/v0.3/release/test-app
+time_unit: i
+#-----------
+snapshot=0
+#-----------
+time=0
+mem_heap_B=4096
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=1
+#-----------
+time=0
+mem_heap_B=32768
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=2
+#-----------
+time=0
+mem_heap_B=40960
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=3
+#-----------
+time=0
+mem_heap_B=49152
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=4
+#-----------
+time=0
+mem_heap_B=53248
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=5
+#-----------
+time=0
+mem_heap_B=229376
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=6
+#-----------
+time=0
+mem_heap_B=270336
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=7
+#-----------
+time=0
+mem_heap_B=286720
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=8
+#-----------
+time=0
+mem_heap_B=290816
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=9
+#-----------
+time=0
+mem_heap_B=294912
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=detailed
+n1: 294912 (page allocation syscalls) mmap/mremap/brk, --alloc-fns, etc.
+ n0: 294912 0x0: ???
+#-----------
+snapshot=10
+#-----------
+time=0
+mem_heap_B=307200
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=11
+#-----------
+time=0
+mem_heap_B=311296
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=12
+#-----------
+time=0
+mem_heap_B=315392
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=13
+#-----------
+time=0
+mem_heap_B=315392
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=detailed
+n2: 315392 (page allocation syscalls) mmap/mremap/brk, --alloc-fns, etc.
+ n0: 311296 0x0: ???
+ n0: 4096 0x401F530: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+#-----------
+snapshot=14
+#-----------
+time=0
+mem_heap_B=311296
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=15
+#-----------
+time=0
+mem_heap_B=311296
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=16
+#-----------
+time=54210
+mem_heap_B=319488
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=17
+#-----------
+time=55119
+mem_heap_B=339968
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=18
+#-----------
+time=55196
+mem_heap_B=344064
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=19
+#-----------
+time=55244
+mem_heap_B=348160
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=20
+#-----------
+time=55292
+mem_heap_B=356352
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=21
+#-----------
+time=57586
+mem_heap_B=487424
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=22
+#-----------
+time=60031
+mem_heap_B=2658304
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=23
+#-----------
+time=60091
+mem_heap_B=4263936
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=detailed
+n3: 4263936 (page allocation syscalls) mmap/mremap/brk, --alloc-fns, etc.
+ n1: 3952640 0x4025D1C: __mmap64 (mmap64.c:58)
+  n4: 3952640 0x4025D1C: mmap (mmap64.c:46)
+   n1: 2191360 0x4007E07: _dl_map_segment (dl-map-segments.h:29)
+    n1: 2191360 0x4007E07: _dl_map_segments (dl-map-segments.h:101)
+     n1: 2191360 0x4007E07: _dl_map_object_from_fd (dl-load.c:1234)
+      n2: 2191360 0x4009518: _dl_map_object (dl-load.c:2244)
+       n1: 2170880 0x4002A2C: openaux (dl-deps.c:64)
+        n1: 2170880 0x400151B: _dl_catch_exception (dl-catch.c:237)
+         n1: 2170880 0x4002E66: _dl_map_object_deps (dl-deps.c:232)
+          n1: 2170880 0x402240B: dl_main (rtld.c:1965)
+           n1: 2170880 0x401EF35: _dl_sysdep_start (dl-sysdep.c:140)
+            n1: 2170880 0x402074D: _dl_start_final (rtld.c:494)
+             n1: 2170880 0x402074D: _dl_start (rtld.c:581)
+              n0: 2170880 0x401F537: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+       n0: 20480 in 1 place, below massif's threshold (1.00%)
+   n1: 1622016 0x4007F68: _dl_map_segments (dl-map-segments.h:139)
+    n1: 1622016 0x4007F68: _dl_map_object_from_fd (dl-load.c:1234)
+     n2: 1622016 0x4009518: _dl_map_object (dl-load.c:2244)
+      n1: 1605632 0x4002A2C: openaux (dl-deps.c:64)
+       n1: 1605632 0x400151B: _dl_catch_exception (dl-catch.c:237)
+        n1: 1605632 0x4002E66: _dl_map_object_deps (dl-deps.c:232)
+         n1: 1605632 0x402240B: dl_main (rtld.c:1965)
+          n1: 1605632 0x401EF35: _dl_sysdep_start (dl-sysdep.c:140)
+           n1: 1605632 0x402074D: _dl_start_final (rtld.c:494)
+            n1: 1605632 0x402074D: _dl_start (rtld.c:581)
+             n0: 1605632 0x401F537: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+      n0: 16384 in 1 place, below massif's threshold (1.00%)
+   n1: 131072 0x400C35C: _dl_sysdep_read_whole_file (dl-misc.c:49)
+    n1: 131072 0x4016C17: _dl_load_cache_lookup (dl-cache.c:411)
+     n1: 131072 0x40097BA: _dl_map_object (dl-load.c:2111)
+      n1: 131072 0x4002A2C: openaux (dl-deps.c:64)
+       n1: 131072 0x400151B: _dl_catch_exception (dl-catch.c:237)
+        n1: 131072 0x4002E66: _dl_map_object_deps (dl-deps.c:232)
+         n1: 131072 0x402240B: dl_main (rtld.c:1965)
+          n1: 131072 0x401EF35: _dl_sysdep_start (dl-sysdep.c:140)
+           n1: 131072 0x402074D: _dl_start_final (rtld.c:494)
+            n1: 131072 0x402074D: _dl_start (rtld.c:581)
+             n0: 131072 0x401F537: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+   n0: 8192 in 1 place, below massif's threshold (1.00%)
+ n0: 311296 0x0: ???
+ n0: 0 in 1 place, below massif's threshold (1.00%)
+#-----------
+snapshot=24
+#-----------
+time=60139
+mem_heap_B=4587520
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=25
+#-----------
+time=60187
+mem_heap_B=4612096
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=26
+#-----------
+time=60521
+mem_heap_B=4665344
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=27
+#-----------
+time=67631
+mem_heap_B=4677632
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=28
+#-----------
+time=150444
+mem_heap_B=4677632
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=peak
+n3: 4677632 (page allocation syscalls) mmap/mremap/brk, --alloc-fns, etc.
+ n1: 4366336 0x4025D1C: __mmap64 (mmap64.c:58)
+  n5: 4366336 0x4025D1C: mmap (mmap64.c:46)
+   n1: 2191360 0x4007E07: _dl_map_segment (dl-map-segments.h:29)
+    n1: 2191360 0x4007E07: _dl_map_segments (dl-map-segments.h:101)
+     n1: 2191360 0x4007E07: _dl_map_object_from_fd (dl-load.c:1234)
+      n2: 2191360 0x4009518: _dl_map_object (dl-load.c:2244)
+       n1: 2170880 0x4002A2C: openaux (dl-deps.c:64)
+        n1: 2170880 0x400151B: _dl_catch_exception (dl-catch.c:237)
+         n1: 2170880 0x4002E66: _dl_map_object_deps (dl-deps.c:232)
+          n1: 2170880 0x402240B: dl_main (rtld.c:1965)
+           n1: 2170880 0x401EF35: _dl_sysdep_start (dl-sysdep.c:140)
+            n1: 2170880 0x402074D: _dl_start_final (rtld.c:494)
+             n1: 2170880 0x402074D: _dl_start (rtld.c:581)
+              n0: 2170880 0x401F537: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+       n0: 20480 in 1 place, below massif's threshold (1.00%)
+   n1: 1970176 0x4007F68: _dl_map_segments (dl-map-segments.h:139)
+    n1: 1970176 0x4007F68: _dl_map_object_from_fd (dl-load.c:1234)
+     n2: 1970176 0x4009518: _dl_map_object (dl-load.c:2244)
+      n1: 1953792 0x4002A2C: openaux (dl-deps.c:64)
+       n1: 1953792 0x400151B: _dl_catch_exception (dl-catch.c:237)
+        n1: 1953792 0x4002E66: _dl_map_object_deps (dl-deps.c:232)
+         n1: 1953792 0x402240B: dl_main (rtld.c:1965)
+          n1: 1953792 0x401EF35: _dl_sysdep_start (dl-sysdep.c:140)
+           n1: 1953792 0x402074D: _dl_start_final (rtld.c:494)
+            n1: 1953792 0x402074D: _dl_start (rtld.c:581)
+             n0: 1953792 0x401F537: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+      n0: 16384 in 1 place, below massif's threshold (1.00%)
+   n1: 131072 0x400C35C: _dl_sysdep_read_whole_file (dl-misc.c:49)
+    n1: 131072 0x4016C17: _dl_load_cache_lookup (dl-cache.c:411)
+     n1: 131072 0x40097BA: _dl_map_object (dl-load.c:2111)
+      n1: 131072 0x4002A2C: openaux (dl-deps.c:64)
+       n1: 131072 0x400151B: _dl_catch_exception (dl-catch.c:237)
+        n1: 131072 0x4002E66: _dl_map_object_deps (dl-deps.c:232)
+         n1: 131072 0x402240B: dl_main (rtld.c:1965)
+          n1: 131072 0x401EF35: _dl_sysdep_start (dl-sysdep.c:140)
+           n1: 131072 0x402074D: _dl_start_final (rtld.c:494)
+            n1: 131072 0x402074D: _dl_start (rtld.c:581)
+             n0: 131072 0x401F537: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+   n1: 53248 0x4008C39: _dl_map_segments (dl-map-segments.h:186)
+    n1: 53248 0x4008C39: _dl_map_object_from_fd (dl-load.c:1234)
+     n1: 53248 0x4009518: _dl_map_object (dl-load.c:2244)
+      n1: 53248 0x4002A2C: openaux (dl-deps.c:64)
+       n1: 53248 0x400151B: _dl_catch_exception (dl-catch.c:237)
+        n1: 53248 0x4002E66: _dl_map_object_deps (dl-deps.c:232)
+         n1: 53248 0x402240B: dl_main (rtld.c:1965)
+          n1: 53248 0x401EF35: _dl_sysdep_start (dl-sysdep.c:140)
+           n1: 53248 0x402074D: _dl_start_final (rtld.c:494)
+            n1: 53248 0x402074D: _dl_start (rtld.c:581)
+             n0: 53248 0x401F537: ??? (in /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2)
+   n0: 20480 in 1 place, below massif's threshold (1.00%)
+ n0: 311296 0x0: ???
+ n0: 0 in 1 place, below massif's threshold (1.00%)
+#-----------
+snapshot=29
+#-----------
+time=150444
+mem_heap_B=4673536
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty
+#-----------
+snapshot=30
+#-----------
+time=152655
+mem_heap_B=4612096
+mem_heap_extra_B=0
+mem_stacks_B=0
+heap_tree=empty

@@ -85,5 +85,33 @@ public struct Windows
     [Import("kernel32", "DeleteFileW")]
     [CallingConvention(CallingAbi.C)]
     public extern unsafeonly func DeleteFileW(lpFileName: UInt16*) -> Int32;
+
+    [Import("ucrtbase", "malloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func malloc(size: NUInt) -> Struct mut*;
+
+    [Import("ucrtbase", "calloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func calloc(nmemb: NUInt, size: NUInt) -> Struct mut*;
+
+    [Import("ucrtbase", "realloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func realloc(ptr: Struct mut*, size: NUInt) -> Struct mut*;
+
+    [Import("ucrtbase", "free")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func free(ptr: Struct mut*) -> ();
+
+    [Import("ucrtbase", "_aligned_malloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func _aligned_malloc(size: NUInt, alignment: NUInt) -> Struct mut*;
+
+    [Import("ucrtbase", "_aligned_realloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func _aligned_realloc(memblock: Struct mut*, size: NUInt, alignment: NUInt) -> Struct mut*;
+
+    [Import("ucrtbase", "_aligned_free")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func _aligned_free(memblock: Struct mut*) -> ();
 }
 

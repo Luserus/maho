@@ -162,10 +162,17 @@ internal sealed partial class IlLowerer
                         return EilOperand.MoveVar(tmp);
                     }
 
+                    if (unary.OperatorToken.Kind == TokenKind.ExclamationMark)
+                    {
+                        uint tmp = s.AllocTemp(bb);
+                        s.Body.EmitCmpIsNull(bb, EilPlace.Var(tmp), operand);
+                        return EilOperand.MoveVar(tmp);
+                    }
+
                     uint opId = unary.OperatorToken.Kind switch
                     {
                         TokenKind.Minus => EilIntrinsicOps.NegWrap,
-                        TokenKind.ExclamationMark or TokenKind.Tilde => EilIntrinsicOps.BitNot,
+                        TokenKind.Tilde => EilIntrinsicOps.BitNot,
                         _ => EilIntrinsicOps.None
                     };
                     if (opId != EilIntrinsicOps.None && s.Ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var fnTok))
@@ -747,7 +754,10 @@ internal sealed partial class IlLowerer
                 }
             }
             uint recvPtr = s.AllocTemp(bb);
-            s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
+            if (boundRecvType.SpecialType is PointerSemanticType)
+                s.Body.EmitAssignInit(bb, EilPlace.Var(recvPtr), EilOperand.CopyOrMove(recvPlace));
+            else
+                s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
             args.Add(EilOperand.MoveVar(recvPtr));
         }
 
@@ -804,8 +814,12 @@ internal sealed partial class IlLowerer
         var fnVal = LowerExpr(s, ref bb, call.Callee);
         if (s.Body.IsBlockTerminated(bb))
             return fnVal;
-        uint indDst = s.AllocTemp(bb);
-        s.Body.EmitCallIndirect(bb, EilPlace.Var(indDst), fnVal, GetUnitTypeToken(s.Ctx), args);
+        TypeRef retType = res.GetExpressionType(call) ?? TypeRef.Unresolved;
+        MetaToken retTok = retType.IsResolved ? ResolveTypeRefToken(s.Ctx, retType, s.IsOpenGeneric) : GetUnitTypeToken(s.Ctx);
+        if (retTok.IsNull)
+            retTok = GetUnitTypeToken(s.Ctx);
+        uint indDst = s.AllocTemp(bb, retType);
+        s.Body.EmitCallIndirect(bb, EilPlace.Var(indDst), fnVal, retTok, args);
         return EilOperand.MoveVar(indDst);
     }
 

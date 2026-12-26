@@ -208,7 +208,7 @@ public static class Program
             var moduleEmitter = new LlvmModuleEmitter();
             var moduleTimings = moduleTimingsFlag ? new Dictionary<string, TimeSpan>(StringComparer.Ordinal) : null;
             var activeDefines = target.BuildDefaultDefines(sysMode, extraDefines);
-            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings, activeDefines);
+            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings, activeDefines, isLibraryBuild: entryMode == EntryMode.Lib);
 
             if (verifyIr)
                 diagnostics.AddRange(LlvmIrVerifier.Verify(moduleIr, graph.Root.ModuleName));

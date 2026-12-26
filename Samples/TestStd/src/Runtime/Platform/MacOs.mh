@@ -245,5 +245,25 @@ public struct MacOs
     [Import("c", "pthread_join")]
     [CallingConvention(CallingAbi.C)]
     public extern unsafeonly func pthread_join(thread: NUInt, retval: (Struct mut*) mut*) -> Int32;
+
+    [Import("c", "malloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func malloc(size: NUInt) -> Struct mut*;
+
+    [Import("c", "calloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func calloc(nmemb: NUInt, size: NUInt) -> Struct mut*;
+
+    [Import("c", "realloc")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func realloc(ptr: Struct mut*, size: NUInt) -> Struct mut*;
+
+    [Import("c", "free")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func free(ptr: Struct mut*) -> ();
+
+    [Import("c", "posix_memalign")]
+    [CallingConvention(CallingAbi.C)]
+    public extern unsafeonly func posix_memalign(memptr: (Struct mut*) mut*, alignment: NUInt, size: NUInt) -> Int32;
 }
 
