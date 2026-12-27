@@ -6,6 +6,16 @@ public struct UInt32 : Addition<UInt32, UInt32>,
                 Multiplication<UInt32, UInt32>,
                 Division<UInt32, UInt32>,
                 Remainder<UInt32, UInt32>,
+               AdditionAssignment<UInt32>,
+               SubtractionAssignment<UInt32>,
+               MultiplicationAssignment<UInt32>,
+               DivisionAssignment<UInt32>,
+               RemainderAssignment<UInt32>,
+               BitwiseAndAssignment<UInt32>,
+               BitwiseOrAssignment<UInt32>,
+               BitwiseXorAssignment<UInt32>,
+               LeftShiftAssignment<UInt32>,
+               RightShiftAssignment<UInt32>,
                 BitwiseAnd<UInt32, UInt32>,
                 BitwiseOr<UInt32, UInt32>,
                 BitwiseXor<UInt32, UInt32>,
@@ -48,6 +58,36 @@ public struct UInt32 : Addition<UInt32, UInt32>,
     func Division.Divide(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.Remainder(UInt32, UInt32)")]
     func Remainder.Remainder(this, rhs: UInt32) -> UInt32;
+
+    [IntrinsicFunction("UInt32.AddAssign(UInt32, UInt32)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.SubAssign(UInt32, UInt32)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.MulAssign(UInt32, UInt32)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.DivAssign(UInt32, UInt32)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.RemAssign(UInt32, UInt32)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.BitAndAssign(UInt32, UInt32)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.BitOrAssign(UInt32, UInt32)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.BitXorAssign(UInt32, UInt32)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.ShlAssign(UInt32, UInt32)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.ShrAssign(UInt32, UInt32)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt32) -> ();
     [IntrinsicFunction("UInt32.BitwiseAnd(UInt32, UInt32)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.BitwiseOr(UInt32, UInt32)")]

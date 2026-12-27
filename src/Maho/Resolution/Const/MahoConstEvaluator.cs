@@ -1025,6 +1025,11 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             TokenKind.AsteriskEquals => TokenKind.Asterisk,
             TokenKind.ForwardSlashEquals => TokenKind.ForwardSlash,
             TokenKind.PercentageEquals => TokenKind.Percentage,
+            TokenKind.AmpersandEquals => TokenKind.Ampersand,
+            TokenKind.VerticalBarEquals => TokenKind.VerticalBar,
+            TokenKind.CaretEquals => TokenKind.Caret,
+            TokenKind.LessThanLessThanEquals => TokenKind.LessThanLessThanSigns,
+            TokenKind.GreaterThanGreaterThanEquals => TokenKind.GreaterThanGreaterThanSigns,
             _ => null
         };
 
@@ -1032,10 +1037,17 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return ConstVal.NoneVal;
 
         var updated = ApplyBinaryOp(binOp.Value, cell.Value.Deref(), rhs, assign, context.GetExpressionType(assign.LhsExpression));
-        if (updated.Kind == ConstValKind.None && !aborted &&
-            TryInvokeResolvedOperator(assign, cell, cell.Value.Deref(), rhs, out var overloadedUpdated, out flow))
+        if (updated.Kind == ConstValKind.None && !aborted)
         {
-            updated = overloadedUpdated;
+            if (TryInvokeResolvedOperator(assign, cell, cell.Value.Deref(), rhs, out var overloadedUpdated, out flow))
+            {
+                if (aborted || flow != FlowControl.None)
+                    return ConstVal.NoneVal;
+                // Explicit *Assignment operator methods mutate `cell` in-place via `this mut&` and return Unit.
+                if (overloadedUpdated.Kind == ConstValKind.Unit)
+                    return ConstVal.UnitVal;
+                updated = overloadedUpdated;
+            }
         }
 
         if (aborted || flow != FlowControl.None || updated.Kind == ConstValKind.None)

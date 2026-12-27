@@ -1305,7 +1305,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (!subs.ContainsKey(gpH) &&
                     context.GetGenericParameterSymbol(gpH) is { ParameterKind: not GenericParameterKind.Lifetime, DefaultType: { IsResolved: true } def })
                 {
-                    subs[gpH] = def;
+                    subs[gpH] = subs.Count > 0 ? def.Substitute(subs, context: context) : def;
                 }
             }
         }
@@ -1339,12 +1339,23 @@ internal sealed partial class ExpressionResolutionPass
             return resolvedArgs;
 
         List<TypeRef>? padded = null;
+        Dictionary<SymbolHandle, TypeRef>? defaultSubs = null;
         for (int i = resolvedArgs.Count; i < genericParams.Count; i++)
         {
             if (context.GetGenericParameterSymbol(genericParams[i]) is { DefaultType: { IsResolved: true } def })
             {
-                padded ??= [.. resolvedArgs];
-                padded.Add(def);
+                if (padded is null)
+                {
+                    padded = [.. resolvedArgs];
+                    defaultSubs = new Dictionary<SymbolHandle, TypeRef>();
+                    for (int j = 0; j < resolvedArgs.Count; j++)
+                        defaultSubs[genericParams[j]] = resolvedArgs[j];
+                }
+                var resolvedDef = defaultSubs is { Count: > 0 }
+                    ? def.Substitute(defaultSubs, context: context)
+                    : def;
+                padded.Add(resolvedDef);
+                defaultSubs![genericParams[i]] = resolvedDef;
             }
             else
             {
@@ -1750,9 +1761,7 @@ internal sealed partial class ExpressionResolutionPass
         var operandType = ResolveExpression(fromEnd.Operand, scope, containingFunction);
         if (operandType.IsLiteral)
         {
-            var target = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuintH)
-                ? TypeRef.Resolved(nuintH)
-                : CollapseLiteralToDefault(operandType);
+            var target = CollapseLiteralToDefault(operandType);
             operandType = CollapseExpression(fromEnd.Operand, target, scope, containingFunction, allowDefaultUnconstrained: true);
         }
 
@@ -1779,9 +1788,6 @@ internal sealed partial class ExpressionResolutionPass
             hintType = UnwrapIndexInnerType(et);
         else if (stepType is { IsLiteral: false, IsError: false, IsUnresolved: false } stp)
             hintType = stp;
-
-        if (hintType is null && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuintH))
-            hintType = TypeRef.Resolved(nuintH);
 
         if (range.Start is not null && startType is { IsLiteral: true } sl)
         {

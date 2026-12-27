@@ -270,14 +270,16 @@ internal sealed partial class Parser
                 // consume combined operator
                 var opTok = ConsumeOperator();
                 int rbp = entry.RightBindingPower;
-                string? context = opTok.Kind is TokenKind.Equals or TokenKind.PlusEquals or TokenKind.MinusEquals 
+                bool isAssignmentOp = opTok.Kind is TokenKind.Equals or TokenKind.PlusEquals or TokenKind.MinusEquals
                     or TokenKind.AsteriskEquals or TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals
-                    ? $"after '{opTok.Value}' in the assignment expression" 
+                    or TokenKind.AmpersandEquals or TokenKind.VerticalBarEquals or TokenKind.CaretEquals
+                    or TokenKind.LessThanLessThanEquals or TokenKind.GreaterThanGreaterThanEquals;
+                string? context = isAssignmentOp
+                    ? $"after '{opTok.Value}' in the assignment expression"
                     : $"after '{opTok.Value}' in the binary expression";
                 var right = ParseExpectedExpression(context: context, anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: rbp);
 
-                if (opTok.Kind is TokenKind.Equals or TokenKind.PlusEquals or TokenKind.MinusEquals 
-                    or TokenKind.AsteriskEquals or TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals)
+                if (isAssignmentOp)
                     left = new AssignmentExpression(left, opTok, right);
                 else
                     left = new BinaryExpression(left, opTok, right);

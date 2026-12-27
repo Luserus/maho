@@ -35,8 +35,11 @@ public sealed class MiryoWorkspaceConfiguration
     /// <summary> Workspace-wide shared configuration inherited by nested workspaces and member projects. </summary>
     public MiryoWorkspaceSharedConfiguration? Shared { get; init; }
 
-    /// <summary> Optional ultimate bin directory where compiled outputs and metadata are staged (defaults to <c>bin</c>). </summary>
+    /// <summary> Optional ultimate bin directory where final compiled outputs are staged (defaults to <c>bin</c>). </summary>
     public string? BinDirectory { get; init; }
+
+    /// <summary> Optional intermediate object/cache directory (defaults to <c>obj</c>). </summary>
+    public string? ObjDirectory { get; init; }
 
     /// <summary> Optional named build profiles (e.g. debug, release). </summary>
     public Dictionary<string, MiryoWorkspaceSharedConfiguration> Profiles { get; init; } = [];

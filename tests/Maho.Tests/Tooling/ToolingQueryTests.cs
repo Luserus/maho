@@ -1689,6 +1689,12 @@ public class ToolingQueryTests : IDisposable
                 func Add(this, rhs: TRight) -> TRet;
             }
 
+            public trait MyAddAssign<TRight>
+            {
+                [OperatorFunction("AdditionAssignment")]
+                func AddAssign(this mut&, rhs: TRight) -> ();
+            }
+
             public trait MyImplicit<TFrom, TTo>
             {
                 [OperatorFunction("ImplicitCast")]
@@ -1712,13 +1718,18 @@ public class ToolingQueryTests : IDisposable
                 }
             }
 
-            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
+            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt>, MyAddAssign<BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
             {
                 public Value: int32;
 
                 func MyAdd.Add(this, rhs: BoxedInt) -> BoxedInt
                 {
                     return new BoxedInt { Value = this.Value };
+                }
+
+                func MyAddAssign.AddAssign(this mut&, rhs: BoxedInt) -> ()
+                {
+                    this->Value = rhs.Value;
                 }
 
                 func MyImplicit.Cast(value: int32) -> BoxedInt
@@ -1779,12 +1790,15 @@ public class ToolingQueryTests : IDisposable
             return src[..idx].Count(c => c == '\n') + 1;
         }
 
-        // 1. Operator usage ('+' and '+=') increments BoxedInt.MyAdd.Add (including inside CallSelf: 'Peek() + x'),
+        // 1. Operator usage ('+') increments BoxedInt.MyAdd.Add, and ('+=') increments BoxedInt.MyAddAssign.AddAssign,
         //    NOT explicitly-implemented trait MyAdd.Add
         var implAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyAdd.Add"));
-        Assert.Equal("2 references", implAddLens.Title);
+        Assert.Equal("1 reference", implAddLens.Title);
         Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a + b;"));
-        Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a += b;"));
+
+        var implAddAssignLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyAddAssign.AddAssign"));
+        Assert.Equal("1 reference", implAddAssignLens.Title);
+        Assert.Contains(implAddAssignLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a += b;"));
 
         var ifaceAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Add(this"));
         Assert.Equal("0 references", ifaceAddLens.Title);

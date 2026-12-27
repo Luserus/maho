@@ -996,6 +996,11 @@ public sealed partial class ParserTests
     [InlineData("a *= b", typeof(AssignmentExpression))]
     [InlineData("a /= b", typeof(AssignmentExpression))]
     [InlineData("a %= b", typeof(AssignmentExpression))]
+    [InlineData("a &= b", typeof(AssignmentExpression))]
+    [InlineData("a |= b", typeof(AssignmentExpression))]
+    [InlineData("a ^= b", typeof(AssignmentExpression))]
+    [InlineData("a <<= b", typeof(AssignmentExpression))]
+    [InlineData("a >>= b", typeof(AssignmentExpression))]
     public void Parse_SpecialExpressionKinds(string source, Type expectedType)
     {
         var stmt = ParseSingleLocal($"let x = {source};", typeof(LocalVariableDeclarationStatement));

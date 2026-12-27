@@ -342,6 +342,15 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             case TopLevelLabelStatement label:
                 context.CreateLabelSymbol(scope, context.GetScopedSymbolPart(label.Identifier), containingFunction, label);
                 break;
+            case TopLevelExpressionStatement exprStmt:
+                DiscoverBlockExpressions(exprStmt.Expression, scope, containingFunction, containingMethod: null);
+                break;
+            case TopLevelReturnStatement retStmt:
+                DiscoverBlockExpressions(retStmt.Statement.Expression, scope, containingFunction, containingMethod: null);
+                break;
+            case TopLevelThrowStatement throwStmt:
+                DiscoverBlockExpressions(throwStmt.Statement.Expression, scope, containingFunction, containingMethod: null);
+                break;
         }
     }
 

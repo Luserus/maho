@@ -6,6 +6,11 @@ public struct Float32 : Addition<Float32, Float32>,
                  Multiplication<Float32, Float32>,
                  Division<Float32, Float32>,
                  Remainder<Float32, Float32>,
+               AdditionAssignment<Float32>,
+               SubtractionAssignment<Float32>,
+               MultiplicationAssignment<Float32>,
+               DivisionAssignment<Float32>,
+               RemainderAssignment<Float32>,
                  Equality<Bool, Float32>,
                  Inequality<Bool, Float32>,
                  LessThan<Bool, Float32>,
@@ -41,6 +46,21 @@ public struct Float32 : Addition<Float32, Float32>,
     func Division.Divide(this, rhs: Float32) -> Float32;
     [IntrinsicFunction("Float32.Remainder(Float32, Float32)")]
     func Remainder.Remainder(this, rhs: Float32) -> Float32;
+
+    [IntrinsicFunction("Float32.AddAssign(Float32, Float32)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.SubAssign(Float32, Float32)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.MulAssign(Float32, Float32)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.DivAssign(Float32, Float32)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.RemAssign(Float32, Float32)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Float32) -> ();
     [IntrinsicFunction("Float32.Equality(Float32, Float32)")]
     func Equality.Equality(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.Inequality(Float32, Float32)")]

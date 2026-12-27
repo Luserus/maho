@@ -112,7 +112,7 @@
         "maho.miryoPath": {
           "type": "string",
           "default": "",
-          "description": "Optional explicit path to the miryo executable used to route 'miryo ls --stdio'."
+          "description": "Optional explicit path to the miryo executable used to route 'miryo ls --stdio' (supports ${workspaceFolder}; workspace-scoped values require Workspace Trust)."
         },
         "maho.trace.server": {
           "type": "string",
@@ -154,15 +154,13 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
-  },
-  "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "compile": "tsc --noEmit -p ./ && npx --yes esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --minify --outfile=out/extension.js",
+    "watch": "npx --yes esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --sourcemap --outfile=out/extension.js --watch"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",
-    "typescript": "^5.4.0"
+    "typescript": "^5.4.0",
+    "vscode-languageclient": "^9.0.1"
   }
 }

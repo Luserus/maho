@@ -60,8 +60,11 @@ public sealed class MahoProjectConfiguration
     /// <summary> Optional optimization preference (<c>Blended</c>, <c>Size</c>, <c>Speed</c>) or explicit LLVM level (<c>O0</c>–<c>O3</c>, <c>Os</c>, <c>Oz</c>). </summary>
     public string? Optimization { get; init; }
 
-    /// <summary> Optional unified bin directory where outputs and metadata are staged (defaults to <c>bin</c>). </summary>
+    /// <summary> Optional unified bin directory where final outputs are staged (defaults to <c>bin</c>). </summary>
     public string? BinDirectory { get; init; }
+
+    /// <summary> Optional intermediate object/cache directory (defaults to <c>obj</c>). </summary>
+    public string? ObjDirectory { get; init; }
 
     /// <summary> Optional target OS hint (for future IL lowering / target-dependent layout). </summary>
     public string? TargetOS { get; init; }

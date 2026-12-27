@@ -155,8 +155,11 @@ internal sealed partial class ExpressionResolutionPass
                     var p1Type = SubstituteIfNeeded(p1.Type, candidateScope.TypeArgs);
                     var litParam = isLhsLiteral ? p0Type : p1Type;
                     var concParam = isLhsLiteral ? p1Type : p0Type;
+                    bool concMatches = isLhsLiteral
+                        ? concParam.IsAssignableFrom(concreteType, context)
+                        : ReceiverMatchesOperator(kind, p0, concParam, concreteType);
 
-                    if (concParam.IsAssignableFrom(concreteType, context) && IsLiteralCompatibleWith(literalType, litParam))
+                    if (concMatches && IsLiteralCompatibleWith(literalType, litParam))
                     {
                         CollapseExpression(literalExpr, litParam, scope, containingFunction);
                         context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
@@ -251,7 +254,7 @@ internal sealed partial class ExpressionResolutionPass
 
                     var p0Type = SubstituteIfNeeded(p0.Type, candidateScope.TypeArgs);
                     var p1Type = SubstituteIfNeeded(p1.Type, candidateScope.TypeArgs);
-                    if (p0Type.IsAssignableFrom(lhs, context) && p1Type.IsAssignableFrom(rhs, context))
+                    if (ReceiverMatchesOperator(kind, p0, p0Type, lhs) && p1Type.IsAssignableFrom(rhs, context))
                     {
                         context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
                         result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
@@ -917,28 +920,73 @@ internal sealed partial class ExpressionResolutionPass
 
         var compoundOp = opToken switch
         {
-            TokenKind.PlusEquals => OperatorKind.Addition,
-            TokenKind.MinusEquals => OperatorKind.Subtraction,
-            TokenKind.AsteriskEquals => OperatorKind.Multiplication,
-            TokenKind.ForwardSlashEquals => OperatorKind.Division,
-            TokenKind.PercentageEquals => OperatorKind.Remainder,
+            TokenKind.PlusEquals => OperatorKind.AdditionAssignment,
+            TokenKind.MinusEquals => OperatorKind.SubtractionAssignment,
+            TokenKind.AsteriskEquals => OperatorKind.MultiplicationAssignment,
+            TokenKind.ForwardSlashEquals => OperatorKind.DivisionAssignment,
+            TokenKind.PercentageEquals => OperatorKind.RemainderAssignment,
+            TokenKind.AmpersandEquals => OperatorKind.BitwiseAndAssignment,
+            TokenKind.VerticalBarEquals => OperatorKind.BitwiseOrAssignment,
+            TokenKind.CaretEquals => OperatorKind.BitwiseXorAssignment,
+            TokenKind.LessThanLessThanEquals => OperatorKind.LeftShiftAssignment,
+            TokenKind.GreaterThanGreaterThanEquals => OperatorKind.RightShiftAssignment,
             _ => OperatorKind.None
         };
 
-        if (compoundOp != OperatorKind.None && !targetType.IsError && !targetType.IsUnresolved && !rhs.IsError && !rhs.IsUnresolved)
+        if (compoundOp != OperatorKind.None && !targetType.IsError && !targetType.IsUnresolved && !targetType.IsInferred &&
+            !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred)
         {
+            bool opResolved = false;
             if (rhs.IsLiteral && !targetType.IsLiteral)
             {
-                TryResolveOneLiteralBinary(compoundOp, assignment, assignment.RhsExpression, rhs, targetType, isLhsLiteral: false, scope, containingFunction, out _);
+                opResolved = TryResolveOneLiteralBinary(compoundOp, assignment, assignment.RhsExpression, rhs, targetType, isLhsLiteral: false, scope, containingFunction, out _);
             }
             else if (!targetType.IsLiteral && !rhs.IsLiteral)
             {
-                if (!TryResolveOperatorOverload(compoundOp, targetType, rhs, assignment, out _))
-                    TryResolveBinaryOperatorViaConformances(compoundOp, targetType, rhs, assignment, out _);
+                opResolved = TryResolveOperatorOverload(compoundOp, targetType, rhs, assignment, out _)
+                    || TryResolveBinaryOperatorViaConformances(compoundOp, targetType, rhs, assignment, out _);
+            }
+            else
+            {
+                opResolved = true;
+            }
+
+            if (!opResolved)
+            {
+                var opName = KnownIntrinsics.GetOperatorName(compoundOp);
+                context.Diagnostics.ReportTypeMismatch(
+                    assignment.EqualsOperator.Span,
+                    assignment.EqualsOperator.Value,
+                    assignment.LhsExpression.GetSpan() ?? default,
+                    targetType.ToQualifiedString(context),
+                    assignment.RhsExpression.GetSpan() ?? default,
+                    rhs.ToQualifiedString(context),
+                    lhsLabel: targetType.ToLabelString(context, scope),
+                    rhsLabel: rhs.ToLabelString(context, scope),
+                    opName: opName,
+                    source: assignment.GetSource());
+                return TypeRef.Error;
             }
         }
 
         return lhs.IsLiteral && !rhs.IsLiteral && !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred ? targetType : lhs;
+    }
+
+    private bool ReceiverMatchesOperator(OperatorKind kind, ParameterSymbol p0, TypeRef p0Type, TypeRef lhs)
+    {
+        if (p0Type.IsAssignableFrom(lhs, context))
+            return true;
+        if (kind is OperatorKind.AdditionAssignment or OperatorKind.SubtractionAssignment
+                or OperatorKind.MultiplicationAssignment or OperatorKind.DivisionAssignment
+                or OperatorKind.RemainderAssignment or OperatorKind.BitwiseAndAssignment
+                or OperatorKind.BitwiseOrAssignment or OperatorKind.BitwiseXorAssignment
+                or OperatorKind.LeftShiftAssignment or OperatorKind.RightShiftAssignment &&
+            p0.IsReceiver &&
+            TypeRef.UnwrapDyn(p0Type).SpecialType is ReferenceSemanticType rf)
+        {
+            return rf.ElementType.IsAssignableFrom(lhs, context);
+        }
+        return false;
     }
 
     private enum PlaceWritability

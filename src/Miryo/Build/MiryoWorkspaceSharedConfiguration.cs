@@ -20,6 +20,9 @@ public sealed class MiryoWorkspaceSharedConfiguration
     /// <summary> Default unified bin directory inherited by inner workspaces and projects. </summary>
     public string? BinDirectory { get; init; }
 
+    /// <summary> Default intermediate object/cache directory inherited by inner workspaces and projects. </summary>
+    public string? ObjDirectory { get; init; }
+
     /// <summary> Default implicit top-level setting for member projects. </summary>
     public bool? ImplicitTopLevel { get; init; }
 

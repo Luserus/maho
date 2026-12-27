@@ -318,6 +318,219 @@ public sealed class EishoReader
         };
     }
 
+    /// <summary>
+    /// Resolves a <see cref="MetaToken"/> (including <c>TypeRef</c>, <c>MemberRef</c>, <c>TypeSpec</c>,
+    /// <c>MethodSpec</c>, <c>FieldSpec</c>, and owner-qualified defs) into a human-readable
+    /// <c>module#id::Namespace::Type::Member</c> symbol name for <c>.eil</c> output.
+    /// </summary>
+    public string ResolveDisplayToken(MetaToken token) => ResolveDisplayToken(token, depth: 0);
+
+    private string FormatModulePrefix(MetaToken modToken)
+    {
+        var strs = Strings;
+        if (modToken.Table == TableId.ModuleDef && modToken.Row < ModuleDefs.Length)
+        {
+            var md = ModuleDefs[(int)modToken.Row];
+            string name = strs.GetString(md.NameStr);
+            if (md.FingerprintGuid != 0 && md.FingerprintGuid < (uint)Guids.Count)
+            {
+                var bytes = Guids.GetBytes(md.FingerprintGuid);
+                return $"{name}#{Convert.ToHexString(bytes[..4]).ToLowerInvariant()}";
+            }
+            return $"{name}#{modToken.Row}";
+        }
+        if (modToken.Table == TableId.ModuleRef && modToken.Row < ModuleRefs.Length)
+        {
+            var mr = ModuleRefs[(int)modToken.Row];
+            string name = strs.GetString(mr.CanonicalNameStr);
+            if (mr.FingerprintGuid != 0 && mr.FingerprintGuid < (uint)Guids.Count)
+            {
+                var bytes = Guids.GetBytes(mr.FingerprintGuid);
+                return $"{name}#{Convert.ToHexString(bytes[..4]).ToLowerInvariant()}";
+            }
+            return $"{name}#{modToken.Row + 1}";
+        }
+        return modToken.ToNamedString();
+    }
+
+    private string CurrentModulePrefix()
+        => ModuleDefs.Length > 0 ? FormatModulePrefix(MetaToken.Make(TableId.ModuleDef, 0)) : string.Empty;
+
+    private string? FindNamespacePathForType(uint typeRow)
+    {
+        if (!HasTable(TableId.Namespace))
+            return null;
+        var ns = GetTableWithSentinel<NamespaceRow>(TableId.Namespace);
+        for (int i = 0; i + 1 < ns.Length; i++)
+        {
+            if (typeRow >= ns[i].FirstType && typeRow < ns[i + 1].FirstType)
+                return i == 0 ? null : FormatNamespacePath((uint)i).Replace(".", "::", StringComparison.Ordinal);
+        }
+        return null;
+    }
+
+    private string? FindNamespacePathForFunc(uint funcRow)
+    {
+        if (!HasTable(TableId.Namespace))
+            return null;
+        var ns = GetTableWithSentinel<NamespaceRow>(TableId.Namespace);
+        for (int i = 0; i + 1 < ns.Length; i++)
+        {
+            if (funcRow >= ns[i].FirstFunc && funcRow < ns[i + 1].FirstFunc)
+                return i == 0 ? null : FormatNamespacePath((uint)i).Replace(".", "::", StringComparison.Ordinal);
+        }
+        return null;
+    }
+
+    private static string JoinQualified(string? prefix, string name)
+        => string.IsNullOrEmpty(prefix) ? name : (string.IsNullOrEmpty(name) ? prefix : $"{prefix}::{name}");
+
+    private string ResolveDisplayToken(MetaToken token, int depth)
+    {
+        if (token.IsNull)
+            return "Null";
+        if (depth > 32)
+            return token.ToNamedString();
+
+        var strs = Strings;
+        uint row = token.Row;
+        switch (token.Table)
+        {
+            case TableId.ModuleDef when row < ModuleDefs.Length:
+            case TableId.ModuleRef when row < ModuleRefs.Length:
+                return FormatModulePrefix(token);
+            case TableId.Namespace:
+                return FormatNamespacePath(row).Replace(".", "::", StringComparison.Ordinal);
+            case TableId.TypeDef when row < TypeDefs.Length:
+            {
+                var td = TypeDefs[(int)row];
+                string name = strs.GetString(td.NameStr);
+                if (td.Owner.Table is TableId.TypeDef or TableId.TypeRef or TableId.TypeSpec or TableId.TypeInst)
+                    return JoinQualified(ResolveDisplayToken(td.Owner, depth + 1), name);
+                string mod = CurrentModulePrefix();
+                string? ns = FindNamespacePathForType(row);
+                return JoinQualified(JoinQualified(mod, ns ?? string.Empty), name);
+            }
+            case TableId.TypeRef when row < TypeRefs.Length:
+            {
+                var tr = TypeRefs[(int)row];
+                string name = strs.GetString(tr.NameStr);
+                string ns = tr.NamespaceStr != 0 ? strs.GetString(tr.NamespaceStr).Replace(".", "::", StringComparison.Ordinal) : string.Empty;
+                string scope = tr.ResolutionScope.Table is TableId.ModuleRef or TableId.ModuleDef
+                    ? FormatModulePrefix(tr.ResolutionScope)
+                    : string.Empty;
+                return JoinQualified(JoinQualified(scope, ns), name);
+            }
+            case TableId.MemberRef when row < MemberRefs.Length:
+            {
+                var mr = MemberRefs[(int)row];
+                string name = strs.GetString(mr.NameStr);
+                if (mr.Parent.IsNull)
+                    return name;
+                return JoinQualified(ResolveDisplayToken(mr.Parent, depth + 1), name);
+            }
+            case TableId.FuncDef when row < FuncDefs.Length:
+            {
+                var fd = FuncDefs[(int)row];
+                string name = strs.GetString(fd.NameStr);
+                if (fd.Owner.Table is TableId.TypeDef or TableId.TypeRef or TableId.TypeSpec or TableId.TypeInst)
+                    return JoinQualified(ResolveDisplayToken(fd.Owner, depth + 1), name);
+                string mod = CurrentModulePrefix();
+                string? ns = FindNamespacePathForFunc(row);
+                return JoinQualified(JoinQualified(mod, ns ?? string.Empty), name);
+            }
+            case TableId.FieldDef when row < FieldDefs.Length:
+                return strs.GetString(FieldDefs[(int)row].NameStr);
+            case TableId.VariantDef when row < VariantDefs.Length:
+            {
+                string name = strs.GetString(VariantDefs[(int)row].NameStr);
+                if (HasTable(TableId.TypeDef))
+                {
+                    var types = GetTableWithSentinel<TypeDefRow>(TableId.TypeDef);
+                    for (int t = 0; t + 1 < types.Length; t++)
+                    {
+                        if (row >= types[t].FirstVariant && row < types[t + 1].FirstVariant)
+                            return JoinQualified(ResolveDisplayToken(MetaToken.Make(TableId.TypeDef, (uint)t), depth + 1), name);
+                    }
+                }
+                return name;
+            }
+            case TableId.ConstDef when row < ConstDefs.Length:
+            {
+                var cd = ConstDefs[(int)row];
+                string name = strs.GetString(cd.NameStr);
+                if (cd.Owner.Table is TableId.TypeDef or TableId.TypeRef or TableId.TypeSpec or TableId.TypeInst)
+                    return JoinQualified(ResolveDisplayToken(cd.Owner, depth + 1), name);
+                return JoinQualified(CurrentModulePrefix(), name);
+            }
+            case TableId.GlobalDef when row < GlobalDefs.Length:
+                return JoinQualified(CurrentModulePrefix(), strs.GetString(GlobalDefs[(int)row].NameStr));
+            case TableId.AttrDef when row < AttrDefs.Length:
+                return strs.GetString(AttrDefs[(int)row].NameStr);
+            case TableId.PropertyDef when row < PropertyDefs.Length:
+                return strs.GetString(PropertyDefs[(int)row].NameStr);
+            case TableId.ParamDef when row < ParamDefs.Length:
+                return strs.GetString(ParamDefs[(int)row].NameStr);
+            case TableId.GenericParamDef when row < GenericParamDefs.Length:
+                return strs.GetString(GenericParamDefs[(int)row].NameStr);
+            case TableId.AliasDef when row < AliasDefs.Length:
+                return strs.GetString(AliasDefs[(int)row].NameStr);
+            case TableId.TypeSpec when row < TypeSpecs.Length:
+            {
+                var blob = Blobs.GetBlob(TypeSpecs[(int)row].SignatureBlob);
+                try
+                {
+                    return TypeSignatureFormatter.Format(blob, t => ResolveDisplayToken(t, depth + 1));
+                }
+                catch (InvalidDataException)
+                {
+                    return token.ToNamedString();
+                }
+            }
+            case TableId.MethodSpec when row < MethodSpecs.Length:
+            {
+                var ms = MethodSpecs[(int)row];
+                string methodName = ResolveDisplayToken(ms.MethodToken, depth + 1);
+                if (ms.InstantiationBlob == 0)
+                    return methodName;
+                var blob = Blobs.GetBlob(ms.InstantiationBlob);
+                try
+                {
+                    string args = TypeSignatureFormatter.FormatTypeArgList(blob, t => ResolveDisplayToken(t, depth + 1));
+                    return string.IsNullOrEmpty(args) ? methodName : $"{methodName}<{args}>";
+                }
+                catch (InvalidDataException)
+                {
+                    return methodName;
+                }
+            }
+            case TableId.FieldSpec when row < FieldSpecs.Length:
+            {
+                var fs = FieldSpecs[(int)row];
+                string ownerName = fs.OwnerType.IsNull ? string.Empty : ResolveDisplayToken(fs.OwnerType, depth + 1);
+                string fieldName = ResolveDisplayToken(fs.FieldOrGlobalToken, depth + 1);
+                if (fs.InstantiationBlob != 0)
+                {
+                    var blob = Blobs.GetBlob(fs.InstantiationBlob);
+                    try
+                    {
+                        string args = TypeSignatureFormatter.FormatTypeArgList(blob, t => ResolveDisplayToken(t, depth + 1));
+                        if (!string.IsNullOrEmpty(args))
+                            fieldName = $"{fieldName}<{args}>";
+                    }
+                    catch (InvalidDataException) { }
+                }
+                return JoinQualified(ownerName, fieldName);
+            }
+            case TableId.TypeInst when row < TypeInsts.Length && TypeInsts[(int)row].MangledNameStr != 0:
+                return strs.GetString(TypeInsts[(int)row].MangledNameStr);
+            case TableId.FuncInst when row < FuncInsts.Length && FuncInsts[(int)row].MangledNameStr != 0:
+                return strs.GetString(FuncInsts[(int)row].MangledNameStr);
+            default:
+                return token.ToNamedString();
+        }
+    }
+
     public string FormatNamespacePath(uint nsRow)
     {
         var ns = Namespaces;

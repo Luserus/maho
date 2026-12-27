@@ -41,8 +41,11 @@ public sealed class MiryoWorkspace
     /// <summary> Map of project names to member projects. </summary>
     public IReadOnlyDictionary<string, MahoProject> ProjectsByName { get; }
 
-    /// <summary> Unified bin directory where compiled outputs and metadata are collected. </summary>
+    /// <summary> Unified bin directory where final compiled outputs are collected. </summary>
     public string BinDirectory { get; }
+
+    /// <summary> Intermediate object and cache directory for builds. </summary>
+    public string ObjDirectory { get; }
 
     /// <summary> Dependency graph and topological build scheduler for member projects. </summary>
     public ProjectDependencyGraph DependencyGraph { get; }
@@ -64,7 +67,8 @@ public sealed class MiryoWorkspace
         IReadOnlyList<MahoProject>? directProjects = null,
         string? effectiveVersion = null,
         string? effectiveToolchainVersion = null,
-        string? effectiveBinDirectory = null)
+        string? effectiveBinDirectory = null,
+        string? effectiveObjDirectory = null)
     {
         Name = name;
         IsRoot = configuration.Root;
@@ -89,6 +93,14 @@ public sealed class MiryoWorkspace
         BinDirectory = Path.IsPathRooted(binDir)
             ? Path.GetFullPath(binDir)
             : Path.GetFullPath(Path.Combine(workspaceDirectory, binDir));
+
+        string objDir = effectiveObjDirectory
+            ?? configuration.ObjDirectory
+            ?? "obj";
+
+        ObjDirectory = Path.IsPathRooted(objDir)
+            ? Path.GetFullPath(objDir)
+            : Path.GetFullPath(Path.Combine(workspaceDirectory, objDir));
 
         DependencyGraph = new ProjectDependencyGraph(projects, resolveExternalReferences: true);
     }

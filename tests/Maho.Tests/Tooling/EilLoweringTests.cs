@@ -33,7 +33,7 @@ public sealed class EilLoweringTests
         var result = Lowerer.Lower(comp, EishoEmitOptions.AotJit, emitIlText: true);
         Assert.NotNull(result.IlText);
         Assert.Contains("; Eisho IL (.eil)", result.IlText);
-        Assert.Contains("func Constant", result.IlText);
+        Assert.Contains("func IlDemo#0::IlDemo::Constant", result.IlText);
 
         var reader = new EishoReader(result.MetadataBytes);
         Assert.Empty(reader.Validate());

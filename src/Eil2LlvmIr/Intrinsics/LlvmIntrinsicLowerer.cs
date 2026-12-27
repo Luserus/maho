@@ -44,6 +44,42 @@ public sealed class LlvmIntrinsicLowerer
         out LlvmTypeInfo emittedType)
     {
         emittedType = dstType;
+        // In-place compound assignment intrinsics (void return, args[0] is mutable `this` ptr, args[1] is rhs value).
+        if (args.Count >= 2 && IsCompoundAssignOp(opId))
+        {
+            var ptrArg = args[0];
+            var rhsArg = args[1];
+            string elemTy = rhsArg.Type.LlvmType;
+            string cur = nextTemp();
+            string res = nextTemp();
+            ir.Line($"{cur} = load {elemTy}, ptr {ptrArg.Value}");
+            string opExpr = opId switch
+            {
+                EilIntrinsicOps.AddAssignWrap => $"add {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.SubAssignWrap => $"sub {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.MulAssignWrap => $"mul {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.DivAssignS => $"sdiv {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.DivAssignU => $"udiv {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.RemAssignS => $"srem {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.RemAssignU => $"urem {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.FAddAssign => $"fadd {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.FSubAssign => $"fsub {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.FMulAssign => $"fmul {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.FDivAssign => $"fdiv {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.FRemAssign => $"frem {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.BitAndAssign => $"and {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.BitOrAssign => $"or {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.BitXorAssign => $"xor {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.ShlAssign => $"shl {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.ShrLAssign => $"lshr {elemTy} {cur}, {rhsArg.Value}",
+                EilIntrinsicOps.ShrAAssign => $"ashr {elemTy} {cur}, {rhsArg.Value}",
+                _ => throw new InvalidOperationException($"Unhandled compound assign intrinsic op 0x{opId:X}")
+            };
+            ir.Line($"{res} = {opExpr}");
+            ir.Line($"store {elemTy} {res}, ptr {ptrArg.Value}");
+            emittedType = LlvmTypeInfo.Void();
+            return true;
+        }
         // Pure ALU / bitwise / comparisons / conversions
         if (TryEmitAluOrCmp(ir, opId, dstLocal, dstType, args, nextTemp, out emittedType))
             return true;
@@ -363,6 +399,15 @@ public sealed class LlvmIntrinsicLowerer
             ? $"fpext {src.LlvmType} {val} to {dst.LlvmType}"
             : $"fptrunc {src.LlvmType} {val} to {dst.LlvmType}";
     }
+
+    internal static bool IsCompoundAssignOp(uint opId) => opId is
+        EilIntrinsicOps.AddAssignWrap or EilIntrinsicOps.SubAssignWrap or EilIntrinsicOps.MulAssignWrap
+        or EilIntrinsicOps.DivAssignS or EilIntrinsicOps.DivAssignU
+        or EilIntrinsicOps.RemAssignS or EilIntrinsicOps.RemAssignU
+        or EilIntrinsicOps.FAddAssign or EilIntrinsicOps.FSubAssign or EilIntrinsicOps.FMulAssign
+        or EilIntrinsicOps.FDivAssign or EilIntrinsicOps.FRemAssign
+        or EilIntrinsicOps.BitAndAssign or EilIntrinsicOps.BitOrAssign or EilIntrinsicOps.BitXorAssign
+        or EilIntrinsicOps.ShlAssign or EilIntrinsicOps.ShrLAssign or EilIntrinsicOps.ShrAAssign;
 
     private static bool IsFloatOp(uint opId) => opId is
         EilIntrinsicOps.FAdd or EilIntrinsicOps.FSub or EilIntrinsicOps.FMul or EilIntrinsicOps.FDiv or EilIntrinsicOps.FRem

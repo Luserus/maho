@@ -43,6 +43,7 @@ public sealed class MahoProjectFileParser
         string[] exclude = [];
         MiryoWorkspaceSharedConfiguration? shared = null;
         string? binDirectory = null;
+        string? objDirectory = null;
         Dictionary<string, MiryoWorkspaceSharedConfiguration> profiles = [];
         HashSet<string> seenProperties = new(StringComparer.OrdinalIgnoreCase);
 
@@ -91,6 +92,10 @@ public sealed class MahoProjectFileParser
                 case "BinDir":
                     binDirectory = ParseString($"for {propName}");
                     break;
+                case "ObjDirectory":
+                case "ObjDir":
+                    objDirectory = ParseString($"for {propName}");
+                    break;
                 case "Profiles":
                     profiles = ParseProfilesMap("for Profiles");
                     break;
@@ -112,6 +117,7 @@ public sealed class MahoProjectFileParser
             Exclude = exclude,
             Shared = shared,
             BinDirectory = binDirectory,
+            ObjDirectory = objDirectory,
             Profiles = profiles
         };
     }
@@ -159,6 +165,7 @@ public sealed class MahoProjectFileParser
         string? toolchainVersion = null;
         MahoOutputType? outputType = null;
         string? binDirectory = null;
+        string? objDirectory = null;
         bool? implicitTopLevel = null;
         bool? allowManaged = null;
         bool? globalUnsafeEnabled = null;
@@ -207,6 +214,10 @@ public sealed class MahoProjectFileParser
                 case "BinDirectory":
                 case "BinDir":
                     binDirectory = ParseString($"for {key} in Shared");
+                    break;
+                case "ObjDirectory":
+                case "ObjDir":
+                    objDirectory = ParseString($"for {key} in Shared");
                     break;
                 case "ImplicitTopLevel":
                 case "AllowImplicitTopLevel":
@@ -279,6 +290,7 @@ public sealed class MahoProjectFileParser
             ToolchainVersion = toolchainVersion,
             OutputType = outputType,
             BinDirectory = binDirectory,
+            ObjDirectory = objDirectory,
             ImplicitTopLevel = implicitTopLevel,
             AllowManaged = allowManaged,
             GlobalUnsafeEnabled = globalUnsafeEnabled,
@@ -318,6 +330,7 @@ public sealed class MahoProjectFileParser
         string? targetOS = null;
         string? targetArch = null;
         string? binDirectory = null;
+        string? objDirectory = null;
         ProjectReferenceEntry[] references = [];
         Dictionary<string, string> globalAliases = [];
         string[] defines = [];
@@ -389,6 +402,10 @@ public sealed class MahoProjectFileParser
                 case "BinDir":
                     binDirectory = ParseString($"for {propName}");
                     break;
+                case "ObjDirectory":
+                case "ObjDir":
+                    objDirectory = ParseString($"for {propName}");
+                    break;
                 case "References":
                 case "ProjectsReferenced":
                     if (references.Length > 0)
@@ -458,6 +475,7 @@ public sealed class MahoProjectFileParser
             TargetOS = targetOS,
             TargetArch = targetArch,
             BinDirectory = binDirectory,
+            ObjDirectory = objDirectory,
             References = references,
             GlobalAliases = globalAliases,
             Defines = defines,

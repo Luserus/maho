@@ -968,11 +968,14 @@ public static partial class MiryoCommandLine
                 }
 
                 TryClean(ws.BinDirectory);
+                TryClean(ws.ObjDirectory);
 
                 foreach (var proj in ws.Projects)
                 {
                     TryClean(Path.Combine(proj.ProjectDirectory, "bin"));
                     TryClean(Path.Combine(proj.ProjectDirectory, "obj"));
+                    if (proj.ObjDirectory is not null)
+                        TryClean(proj.ObjDirectory);
                 }
 
                 stdout.WriteLine($"cleaned {wsCleanedCount} build artifact directories.");
@@ -1160,16 +1163,17 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  -p <name>, --project=<name>     Build only the specified project and its dependencies");
         writer.WriteLine("  -w <name>, --workspace=<name>   Build all projects within a specific nested workspace");
         writer.WriteLine("  --profile=<name>        Apply a named profile from .mrws Profiles");
-        writer.WriteLine("  --debug                 Build debug binaries into bin/v<version>/debug/ (default, -O0)");
-        writer.WriteLine("  --release               Build release binaries into bin/v<version>/release/ (default: Blended/-O2)");
+        writer.WriteLine("  --debug                 Build debug binaries into bin/debug/ (default, -O0)");
+        writer.WriteLine("  --release               Build release binaries into bin/release/ (default: Blended/-O2)");
         writer.WriteLine("  --optimize=<pref>       Optimization preference: blended (-O2), size (-Oz), speed (-O3), or O0..O3/Os/Oz");
+        writer.WriteLine("  --trim                  Internalize non-entry functions, gc unused sections, and strip symbols from the final executable");
         writer.WriteLine("  --all                   Build all projects in the workspace");
         writer.WriteLine("  --exclude=<name>        Exclude specific projects from being built");
         writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr/.mhpr file");
         writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
-        writer.WriteLine("  --emit-meta             Emit unified Eisho module (.eim: metadata + binary IL) into bin/meta/ (or -o/--output=)");
-        writer.WriteLine("  --emit-il               Emit human-readable Eisho IL text (.eil) into bin/meta/ (or -o/--output=)");
-        writer.WriteLine("  --emit-ll               Emit LLVM IR (.ll + eirt.ll) into bin/meta/ (or -o/--output=, skipping native link)");
+        writer.WriteLine("  --emit-meta             Emit unified Eisho module (.eim: metadata + binary IL) into obj/<config>/meta/ (or -o/--output=)");
+        writer.WriteLine("  --emit-il               Emit human-readable Eisho IL text (.eil) into obj/<config>/il/ (or -o/--output=)");
+        writer.WriteLine("  --emit-ll               Emit LLVM IR (.ll + eirt.ll) into obj/<config>/llvm/ (or -o/--output=, skipping native link)");
         writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
         writer.WriteLine("  --timings               Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC)");
         writer.WriteLine("  -o <dir>, --output=<dir> Set output directory destination");
@@ -1239,9 +1243,9 @@ public static partial class MiryoCommandLine
         return success ? FormatSuccess(text, useColors) : FormatFailed(text, useColors);
     }
 
-    /// <summary> Returns the unified bin output subdirectory for a build configuration (e.g. <c>v0.2/debug</c> or <c>v0.2/release</c>). </summary>
-    private static string GetBuildBinSubdir(bool isRelease, string runtimeVersion) =>
-        Path.Combine(MahoPaths.FormatVersionDir(runtimeVersion), isRelease ? "release" : "debug");
+    /// <summary> Returns the unified bin/obj output subdirectory for a build configuration (<c>debug</c> or <c>release</c>). </summary>
+    private static string GetBuildBinSubdir(bool isRelease) =>
+        isRelease ? "release" : "debug";
 
     private const int PipelineStageColumnWidth = 42;
 

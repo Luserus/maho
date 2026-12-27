@@ -1203,10 +1203,10 @@ public sealed partial class ExpressionResolutionTests
                 let s8: int32[]& = arr[..=b];
                 let s9: int32[]& = arr[..];
 
-                let st1: SteppingRange<nuint, nuint, nuint> = 0..10..2;
-                let st2: SteppingRangeInclusive<nuint, nuint, nuint> = 0..=10..2;
-                let st3: SteppingRange<nuint, nuint, nuint> = ..10..2;
-                let st4: SteppingRangeInclusive<nuint, nuint, nuint> = ..=10..2;
+                let st1: SteppingRange<int32, int32, int32> = 0..10..2;
+                let st2: SteppingRangeInclusive<int32, int32, int32> = 0..=10..2;
+                let st3: SteppingRange<int32, int32, int32> = ..10..2;
+                let st4: SteppingRangeInclusive<int32, int32, int32> = ..=10..2;
 
                 let r = a..b;
                 let (from, to) = ResolveBounds(r, 10);
@@ -1243,6 +1243,165 @@ public sealed partial class ExpressionResolutionTests
             """);
 
         Assert.True(comp.HasErrors, $"Expected compile-time error for {expr}");
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH2001");
+    }
+
+    [Fact]
+    public void CompoundAssignment_AllTenOperators_ResolveOnPrimitives_AndRejectMismatchedTypes()
+    {
+        var valid = CompilerTestBed.CompileWithStdCore("""
+            using Std;
+
+            public func CheckAll() -> ()
+            {
+                let mut x: Int32 = 10;
+                x += 5;
+                x -= 2;
+                x *= 3;
+                x /= 2;
+                x %= 7;
+                x &= 15;
+                x |= 4;
+                x ^= 1;
+                x <<= 2;
+                x >>= 1;
+
+                let mut b: Bool = true;
+                b &= false;
+                b |= true;
+                b ^= true;
+
+                let mut f: Float32 = 1.0;
+                f += 2.0;
+                f -= 1.0;
+                f *= 3.0;
+                f /= 2.0;
+                f %= 2.0;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var bad = CompilerTestBed.CompileWithStdCore("""
+            using Std;
+
+            public func CheckBad() -> ()
+            {
+                let mut sum: Int32 = 0;
+                let n: NUInt = 10;
+                sum += n;
+            }
+            """);
+
+        Assert.True(bad.HasErrors);
+        Assert.Contains(bad.Diagnostics, d => d.Code == "MH2001");
+    }
+
+    [Fact]
+    public void CompoundAssignment_ReportsTypeMismatchWhenUnderlyingOperatorMissing()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public func Bad() -> ()
+            {
+                let mut sum: int32 = 0;
+                let n: nuint = 10;
+                sum += n;
+            }
+            """);
+
+        Assert.True(comp.HasErrors);
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH2001");
+    }
+
+    [Fact]
+    public void CompoundAssignment_RequiresExplicitAdditionAssignment_NotAddition()
+    {
+        var missing = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public unsealed trait Addition<TResult, TRight>
+            {
+                [OperatorFunction("Addition")]
+                func Add(this, rhs: TRight) -> TResult;
+            }
+
+            public struct Vec2 : Addition<Vec2, int32>
+            {
+                public x: int32;
+                func Addition.Add(this, rhs: int32) -> Vec2 => new Vec2 { x = rhs };
+            }
+
+            public func Bad() -> ()
+            {
+                let mut v = new Vec2 { x = 1 };
+                v += 2;
+            }
+            """);
+
+        Assert.True(missing.HasErrors);
+        Assert.Contains(missing.Diagnostics, d => d.Code == "MH2001");
+
+        var valid = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            public unsealed trait AdditionAssignment<TRight>
+            {
+                [OperatorFunction("AdditionAssignment")]
+                func AddAssign(this mut&, rhs: TRight) -> ();
+            }
+
+            public struct Vec2 : AdditionAssignment<int32>
+            {
+                public x: int32;
+                func AdditionAssignment.AddAssign(this mut&, rhs: int32) -> ()
+                {
+                    this->x = rhs;
+                }
+            }
+
+            public func Good() -> ()
+            {
+                let mut v = new Vec2 { x = 1 };
+                let x: int32 = 2;
+                v += 2;
+                v += x;
+            }
+            """);
+
+        Assert.False(valid.HasErrors, string.Join("\n", valid.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void RangeAndIndex_UnconstrainedLiterals_CollapseToInt32_AndRequireUserResolveIndexForIndexer()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            {{RangeIndexPrelude}}
+
+            public struct CustomBuf
+            {
+                public data: int32[];
+            }
+
+            public extension<I> CustomBuf : IndexerGetter<I, int32> where I : ResolveIndex<nuint>
+            {
+                func IndexerGetter.Get(this&, index: I) -> int32 => 0;
+            }
+
+            public func Check(buf: CustomBuf&) -> ()
+            {
+                let r: Range<int32, int32> = 1..10;
+                let rInc: RangeInclusive<int32, int32> = 1..=10;
+                let fe: Index<int32, true> = ^1;
+                let badIdx: int32 = buf[0];
+                let badFromEnd: int32 = buf[^1];
+            }
+            """);
+
+        Assert.True(comp.HasErrors);
         Assert.Contains(comp.Diagnostics, d => d.Code == "MH2001");
     }
 

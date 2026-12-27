@@ -6,6 +6,16 @@ public struct Int16 : Addition<Int16, Int16>,
                Multiplication<Int16, Int16>,
                Division<Int16, Int16>,
                Remainder<Int16, Int16>,
+               AdditionAssignment<Int16>,
+               SubtractionAssignment<Int16>,
+               MultiplicationAssignment<Int16>,
+               DivisionAssignment<Int16>,
+               RemainderAssignment<Int16>,
+               BitwiseAndAssignment<Int16>,
+               BitwiseOrAssignment<Int16>,
+               BitwiseXorAssignment<Int16>,
+               LeftShiftAssignment<Int16>,
+               RightShiftAssignment<Int16>,
                BitwiseAnd<Int16, Int16>,
                BitwiseOr<Int16, Int16>,
                BitwiseXor<Int16, Int16>,
@@ -47,6 +57,36 @@ public struct Int16 : Addition<Int16, Int16>,
     func Division.Divide(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.Remainder(Int16, Int16)")]
     func Remainder.Remainder(this, rhs: Int16) -> Int16;
+
+    [IntrinsicFunction("Int16.AddAssign(Int16, Int16)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.SubAssign(Int16, Int16)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.MulAssign(Int16, Int16)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.DivAssign(Int16, Int16)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.RemAssign(Int16, Int16)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.BitAndAssign(Int16, Int16)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.BitOrAssign(Int16, Int16)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.BitXorAssign(Int16, Int16)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.ShlAssign(Int16, Int16)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.ShrAssign(Int16, Int16)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: Int16) -> ();
     [IntrinsicFunction("Int16.BitwiseAnd(Int16, Int16)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.BitwiseOr(Int16, Int16)")]

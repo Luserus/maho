@@ -72,6 +72,8 @@ internal sealed partial class Parser
         ("==", TokenKind.EqualsEquals),
         ("!=", TokenKind.ExclamationEquals),
         ("=>", TokenKind.EqualsGreaterThan),
+        ("<<=", TokenKind.LessThanLessThanEquals),
+        (">>=", TokenKind.GreaterThanGreaterThanEquals),
         ("<<", TokenKind.LessThanLessThanSigns),
         (">>", TokenKind.GreaterThanGreaterThanSigns),
         ("<=", TokenKind.LessThanEquals),
@@ -85,6 +87,9 @@ internal sealed partial class Parser
         ("*=", TokenKind.AsteriskEquals),
         ("/=", TokenKind.ForwardSlashEquals),
         ("%=", TokenKind.PercentageEquals),
+        ("&=", TokenKind.AmpersandEquals),
+        ("|=", TokenKind.VerticalBarEquals),
+        ("^=", TokenKind.CaretEquals),
         ("->", TokenKind.MinusGreaterThan),
         ("+", TokenKind.Plus),
         ("-", TokenKind.Minus),
@@ -150,6 +155,11 @@ internal sealed partial class Parser
         { TokenKind.AsteriskEquals, new OperatorEntry(TokenKind.AsteriskEquals, OperatorRole.Infix, 10, 9) },
         { TokenKind.ForwardSlashEquals, new OperatorEntry(TokenKind.ForwardSlashEquals, OperatorRole.Infix, 10, 9) },
         { TokenKind.PercentageEquals, new OperatorEntry(TokenKind.PercentageEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.AmpersandEquals, new OperatorEntry(TokenKind.AmpersandEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.VerticalBarEquals, new OperatorEntry(TokenKind.VerticalBarEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.CaretEquals, new OperatorEntry(TokenKind.CaretEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.LessThanLessThanEquals, new OperatorEntry(TokenKind.LessThanLessThanEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.GreaterThanGreaterThanEquals, new OperatorEntry(TokenKind.GreaterThanGreaterThanEquals, OperatorRole.Infix, 10, 9) },
     };
 
     private static readonly OperatorTrieNode operatorTrie;

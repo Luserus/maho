@@ -24,6 +24,7 @@ public static class Program
         string? entryModeArg = null;
         bool verifyIr = false;
         bool dumpMono = false;
+        bool internalize = false;
         bool verbose = false;
         bool moduleTimingsFlag = false;
         var searchPaths = new List<string>();
@@ -91,6 +92,9 @@ public static class Program
                     break;
                 case "--dump-mono":
                     dumpMono = true;
+                    break;
+                case "--internalize":
+                    internalize = true;
                     break;
                 case string vEq when vEq.StartsWith("--verbosity=", StringComparison.OrdinalIgnoreCase):
                     string vVal = vEq["--verbosity=".Length..];
@@ -208,7 +212,7 @@ public static class Program
             var moduleEmitter = new LlvmModuleEmitter();
             var moduleTimings = moduleTimingsFlag ? new Dictionary<string, TimeSpan>(StringComparer.Ordinal) : null;
             var activeDefines = target.BuildDefaultDefines(sysMode, extraDefines);
-            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings, activeDefines, isLibraryBuild: entryMode == EntryMode.Lib);
+            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings, activeDefines, isLibraryBuild: entryMode == EntryMode.Lib, internalize: internalize);
 
             if (verifyIr)
                 diagnostics.AddRange(LlvmIrVerifier.Verify(moduleIr, graph.Root.ModuleName));
@@ -318,6 +322,7 @@ public static class Program
             "  --emit-rt=<path>              Emit companion pure LLVM IR core runtime (eirt.ll / libeirt)\n" +
             "  --verify-ir                   Run structural LLVM IR verification checks\n" +
             "  --define=<SYM>                Define a symbol for deferred #if/target.defined checks\n" +
+            "  --internalize                 Emit non-entry functions with internal linkage for dead-code stripping\n" +
             "  --dump-mono                   Print monomorphization / graph summary\n" +
             "  -h, --help                    Show this help");
     }

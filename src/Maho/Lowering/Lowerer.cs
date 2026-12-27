@@ -41,9 +41,14 @@ public sealed class Lowerer
         IlLowerer.Lower(loweringContext);
 
         byte[] eim = loweringContext.Builder.BuildMetadata(effectiveOptions);
-        string? ilText = emitIlText
-            ? EishoBuilder.FormatIlText(new EishoReader(eim, verifyCrc: false))
-            : null;
+        string? ilText = null;
+        if (emitIlText)
+        {
+            var scopes = new System.Collections.Generic.List<EishoCodec.Tables.LocalScopeRow>(loweringContext.Builder.LocalScopes.Count);
+            for (int i = 0; i < loweringContext.Builder.LocalScopes.Count; i++)
+                scopes.Add(loweringContext.Builder.LocalScopes[i]);
+            ilText = EishoBuilder.FormatIlText(new EishoReader(eim, verifyCrc: false), localScopes: scopes);
+        }
         byte[]? debug = effectiveOptions.DebugLevel != EishoDebugLevel.None
             ? loweringContext.Builder.BuildDebug(effectiveOptions.DebugLevel)
             : null;

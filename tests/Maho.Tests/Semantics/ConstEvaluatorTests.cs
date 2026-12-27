@@ -371,14 +371,20 @@ public sealed class ConstEvaluatorTests
             {{Prelude}}
 
             public trait Neg<T> { [OperatorFunction("UnaryNegation")] func Neg(this) -> T; }
+            public trait AddAssign<T> { [OperatorFunction("AdditionAssignment")] func AddAssign(this mut&, rhs: T) -> (); }
 
-            public struct Counter : Add<Counter>, Neg<Counter>
+            public struct Counter : Add<Counter>, AddAssign<Counter>, Neg<Counter>
             {
                 public Value: int32;
 
                 const func Add.Add(this, rhs: Counter) -> Counter
                 {
                     return new Counter { Value = this.Value + rhs.Value };
+                }
+
+                const func AddAssign.AddAssign(this mut&, rhs: Counter) -> ()
+                {
+                    (*this).Value = (*this).Value + rhs.Value;
                 }
 
                 const func Neg.Neg(this) -> Counter

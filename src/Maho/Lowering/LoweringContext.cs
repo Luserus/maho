@@ -33,7 +33,6 @@ internal sealed class LoweringContext
     public MetaToken ModuleInitFuncToken { get; set; } = MetaToken.Null;
     public FunctionSymbol? ModuleInitSymbol { get; set; }
     public MetaToken TupleTypeDefToken { get; set; } = MetaToken.Null;
-    public MetaToken EmptyTupleTypeInstToken { get; set; } = MetaToken.Null;
     public MetaToken NeverTypeToken { get; set; } = MetaToken.Null;
     public MetaToken BoolTypeToken { get; set; } = MetaToken.Null;
     public MetaToken I32TypeToken { get; set; } = MetaToken.Null;

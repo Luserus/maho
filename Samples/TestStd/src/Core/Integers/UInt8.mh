@@ -6,6 +6,16 @@ public struct UInt8 : Addition<UInt8, UInt8>,
                Multiplication<UInt8, UInt8>,
                Division<UInt8, UInt8>,
                Remainder<UInt8, UInt8>,
+               AdditionAssignment<UInt8>,
+               SubtractionAssignment<UInt8>,
+               MultiplicationAssignment<UInt8>,
+               DivisionAssignment<UInt8>,
+               RemainderAssignment<UInt8>,
+               BitwiseAndAssignment<UInt8>,
+               BitwiseOrAssignment<UInt8>,
+               BitwiseXorAssignment<UInt8>,
+               LeftShiftAssignment<UInt8>,
+               RightShiftAssignment<UInt8>,
                BitwiseAnd<UInt8, UInt8>,
                BitwiseOr<UInt8, UInt8>,
                BitwiseXor<UInt8, UInt8>,
@@ -47,6 +57,36 @@ public struct UInt8 : Addition<UInt8, UInt8>,
     func Division.Divide(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.Remainder(UInt8, UInt8)")]
     func Remainder.Remainder(this, rhs: UInt8) -> UInt8;
+
+    [IntrinsicFunction("UInt8.AddAssign(UInt8, UInt8)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.SubAssign(UInt8, UInt8)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.MulAssign(UInt8, UInt8)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.DivAssign(UInt8, UInt8)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.RemAssign(UInt8, UInt8)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.BitAndAssign(UInt8, UInt8)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.BitOrAssign(UInt8, UInt8)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.BitXorAssign(UInt8, UInt8)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.ShlAssign(UInt8, UInt8)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.ShrAssign(UInt8, UInt8)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt8) -> ();
     [IntrinsicFunction("UInt8.BitwiseAnd(UInt8, UInt8)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.BitwiseOr(UInt8, UInt8)")]

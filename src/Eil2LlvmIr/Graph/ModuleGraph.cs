@@ -812,7 +812,8 @@ public sealed class ModuleGraph
                 {
                     var tr = fromModule.Meta.TypeRefs[(int)mr.Parent.Row];
                     string parentName = fromModule.GetString(tr.NameStr);
-                    if (parentName.StartsWith("$ext_", StringComparison.Ordinal))
+                    if (parentName.StartsWith("$ext_", StringComparison.Ordinal) ||
+                        parentName.StartsWith("<ext:", StringComparison.Ordinal))
                     {
                         string[] candidateTargets =
                         [

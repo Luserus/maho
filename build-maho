@@ -141,6 +141,16 @@ if [ "$debug_mode" = true ]; then
     debug_props=("-p:DebugType=portable" "-p:GenerateDependencyFile=true")
 fi
 
+prune_rid_bin() {
+    local proj_file="$1"
+    local rid="$2"
+    if [ "$single_file" = true ] && [ -n "$rid" ]; then
+        local proj_dir
+        proj_dir="$(dirname "$proj_file")"
+        rm -rf "$proj_dir/bin/$config"/*/"$rid" 2>/dev/null || true
+    fi
+}
+
 publish_target() {
     local rid="$1"
     local out_dir="$2"
@@ -215,7 +225,9 @@ publish_target() {
 
     # 1. Publish miryo tools: miryo and miryo-update into miryo/
     "$DOTNET_BIN" publish "$MIRYO_PROJECT" -c "$config" -o "$miryo_dir" "${bin_args[@]}" --nologo -v q
+    prune_rid_bin "$MIRYO_PROJECT" "$rid"
     "$DOTNET_BIN" publish "$MIRYO_UPDATE_PROJECT" -c "$config" -o "$miryo_dir" "${bin_args[@]}" --nologo -v q
+    prune_rid_bin "$MIRYO_UPDATE_PROJECT" "$rid"
     cat > "$miryo_dir/manifest.json" <<EOF
 {
   "version": "$miryo_version",
@@ -227,7 +239,9 @@ EOF
 
     # 2. Publish versioned tools: mahoc and maho-server into maho/tools/v{version}
     "$DOTNET_BIN" publish "$CLI_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
+    prune_rid_bin "$CLI_PROJECT" "$rid"
     "$DOTNET_BIN" publish "$SERVER_HOST_PROJECT" -c "$config" -o "$tools_dir" "${tools_args[@]}" --nologo -v q
+    prune_rid_bin "$SERVER_HOST_PROJECT" "$rid"
     cat > "$tools_dir/manifest.json" <<EOF
 {
   "version": "$tool_version",
@@ -251,6 +265,7 @@ EOF
     # 4. Publish server components: MahoServer.dll and server-manager into maho/server/
     "$DOTNET_BIN" publish "$SERVER_PROJECT" -c "$config" -o "$server_dir" "${debug_props[@]}" --nologo -v q
     "$DOTNET_BIN" publish "$SERVER_MANAGER_PROJECT" -c "$config" -o "$server_dir" "${server_mgr_args[@]}" --nologo -v q
+    prune_rid_bin "$SERVER_MANAGER_PROJECT" "$rid"
     cat > "$server_dir/manifest.json" <<EOF
 {
   "activeCompilerVersion": "$layout_version",
@@ -261,7 +276,9 @@ EOF
 
     # 5. Publish independent Eisho runtime tools and codec library into eisho/
     "$DOTNET_BIN" publish "$EISHO_DUMP_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
+    prune_rid_bin "$EISHO_DUMP_PROJECT" "$rid"
     "$DOTNET_BIN" publish "$EIL2LLVMIR_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
+    prune_rid_bin "$EIL2LLVMIR_PROJECT" "$rid"
     cat > "$eisho_tools_dir/manifest.json" <<EOF
 {
   "version": "$eisho_version",

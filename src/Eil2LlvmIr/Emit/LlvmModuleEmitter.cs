@@ -40,7 +40,8 @@ public sealed class LlvmModuleEmitter
         ModuleGraph? graph = null,
         Dictionary<string, TimeSpan>? moduleTimings = null,
         HashSet<string>? activeDefines = null,
-        bool isLibraryBuild = false)
+        bool isLibraryBuild = false,
+        bool internalize = false)
     {
         activeDefines ??= target.BuildDefaultDefines(sysMode);
         var layout = new TargetLayoutEngine(target, module, graph);
@@ -308,6 +309,14 @@ public sealed class LlvmModuleEmitter
             var fnEmitter = new LlvmFunctionEmitter(
                 rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env, activeDefines);
             selectedHookLinkageOverrides.TryGetValue((rf.Module, rf.FuncRow), out string? linkageOverride);
+            if (internalize && linkageOverride is null &&
+                rf.Row.SpecialKind != SpecialFunctionKind.ModuleInit &&
+                !emitName.StartsWith("__eisho_init_", StringComparison.Ordinal) &&
+                emitName != "main" &&
+                string.IsNullOrEmpty(LlvmFunctionEmitter.ResolveLinkageLlvmPrefix(rf.Module, rf.Token)))
+            {
+                linkageOverride = "internal ";
+            }
             fnEmitter.EmitFunction(bodyIr, rf.FuncRow, rfBody, emitName, linkageOverride);
             if (moduleTimings is not null)
                 moduleTimings[rf.Module.ModuleName] = moduleTimings.GetValueOrDefault(rf.Module.ModuleName) + Stopwatch.GetElapsedTime(fnStart);

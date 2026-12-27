@@ -32,6 +32,7 @@ public sealed class MahoProject
     public string? TargetOS { get; }
     public string? TargetArch { get; }
     public string? BinDirectory { get; }
+    public string? ObjDirectory { get; }
     public IReadOnlyList<string> Defines { get; }
     public IReadOnlyList<string> CompilerArgs { get; }
     public IReadOnlyList<string> ProjectsReferenced { get; }
@@ -65,6 +66,7 @@ public sealed class MahoProject
         bool warningsAsErrors = false,
         string? optimization = null,
         string? binDirectory = null,
+        string? objDirectory = null,
         IReadOnlyList<string>? defines = null,
         IReadOnlyList<string>? compilerArgs = null,
         IReadOnlyList<ProjectReferenceEntry>? references = null,
@@ -96,6 +98,7 @@ public sealed class MahoProject
         TargetOS = targetOS ?? configuration.TargetOS;
         TargetArch = targetArch ?? configuration.TargetArch;
         BinDirectory = binDirectory ?? configuration.BinDirectory;
+        ObjDirectory = objDirectory ?? configuration.ObjDirectory;
         Defines = defines ?? configuration.Defines;
         CompilerArgs = compilerArgs ?? configuration.CompilerArgs;
         ProjectsReferenced = projectsReferenced;
@@ -493,6 +496,10 @@ public static class MiryoBuildSystem
             ? (Path.IsPathRooted(config.BinDirectory) ? Path.GetFullPath(config.BinDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.BinDirectory)))
             : null;
 
+        string? resolvedObj = config.ObjDirectory is not null
+            ? (Path.IsPathRooted(config.ObjDirectory) ? Path.GetFullPath(config.ObjDirectory) : Path.GetFullPath(Path.Combine(projectDir, config.ObjDirectory)))
+            : null;
+
         return new MahoProject(
             projectName,
             projectDir,
@@ -510,6 +517,7 @@ public static class MiryoBuildSystem
             warningsAsErrors: config.WarningsAsErrors ?? false,
             optimization: config.Optimization,
             binDirectory: resolvedBin,
+            objDirectory: resolvedObj,
             defines: config.Defines,
             compilerArgs: config.CompilerArgs,
             references: config.References,

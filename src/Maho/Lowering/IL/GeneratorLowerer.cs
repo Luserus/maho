@@ -343,6 +343,7 @@ internal static class GeneratorLowerer
         try
         {
         uint firstLocalVar = hoistedCount > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        var hoistedNames = hoistedCount > 0 ? new List<string?>(hoistedCount) : null;
         var remappedHoisted = new List<(uint Slot, MetaToken FieldToken, TypeRef Type, bool IsParam, MetaToken InitFlagFieldToken)>(hoistedCount);
         for (int i = 0; i < hoistedCount; i++)
         {
@@ -353,6 +354,7 @@ internal static class GeneratorLowerer
 
             uint typeBlob = fieldType.IsResolved ? MetadataLowerer.EncodeType(ctx, fieldType, isMethod: false) : 0;
             b.LocalVarDefs.Add(new LocalVarDefRow { TypeBlob = typeBlob, Flags = VarFlags.Mut });
+            string? slotName = null;
 
             if (isParam && origSlot < (uint)parameters.Count)
             {
@@ -361,6 +363,7 @@ internal static class GeneratorLowerer
                 {
                     varSlots[ps.Name.Text] = nextSlot;
                     varByHandle[ph] = nextSlot;
+                    slotName = ps.Name.Text;
                 }
             }
             else if (!isParam)
@@ -371,10 +374,12 @@ internal static class GeneratorLowerer
                     var ls = locals[localIdx];
                     varSlots[ls.Name.Text] = nextSlot;
                     varByHandle[ResolutionContext.GetHandle(ls)] = nextSlot;
+                    slotName = ls.Name.Text;
                     if (ls.Syntax is { } declSyntax)
                         varSlotsBySyntax[declSyntax] = nextSlot;
                 }
             }
+            hoistedNames!.Add(slotName);
         }
 
         var remappedInfo = info with { HoistedSlots = remappedHoisted };
@@ -390,10 +395,8 @@ internal static class GeneratorLowerer
             Generator = genState
         };
 
-        // Load hoisted state in initialBb (state == 0).
+        // Load hoisted state in initialBb (state == 0). Declared slots start live at entry.
         uint curBb = initialBb;
-        for (int i = 0; i < remappedHoisted.Count; i++)
-            body.EmitVarLive(curBb, remappedHoisted[i].Slot);
         ReloadHoistedSlots(state, curBb, paramsOnly: true);
 
         // Lower original generator body with yield interception active.
@@ -421,7 +424,7 @@ internal static class GeneratorLowerer
             cases.Add(rc);
         body.EmitSwitch(dispatchBb, EilOperand.Copy(statePlace), doneBb, [.. cases]);
 
-        IlLowerer.FinalizeBodyForGenerator(ctx, remappedInfo.NextFuncToken, body, firstLocalVar, isOpenGeneric: info.IsOpenGeneric, pendingOpenOffsets);
+        IlLowerer.FinalizeBodyForGenerator(ctx, remappedInfo.NextFuncToken, body, firstLocalVar, isOpenGeneric: info.IsOpenGeneric, pendingOpenOffsets, hoistedNames);
         }
         finally
         {
@@ -456,11 +459,11 @@ internal static class GeneratorLowerer
         body.EmitAssign(curCleanup, statePlace, EilOperand.Constant(EilConst.Int(ctx.I32TypeToken, DoneState)));
         body.EmitBr(curCleanup, exitBb);
 
-        var unitTok = ctx.EmptyTupleTypeInstToken;
+        var unitTok = ctx.TupleTypeDefToken;
         if (!unitTok.IsNull)
         {
             uint u = body.AddTemp();
-            body.EmitAggStruct(exitBb, EilPlace.Var(u), unitTok, []);
+            body.EmitAggTuple(exitBb, EilPlace.Var(u), unitTok, []);
             body.EmitRet(exitBb, EilOperand.MoveVar(u));
         }
         else

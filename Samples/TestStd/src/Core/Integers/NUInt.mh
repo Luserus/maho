@@ -6,6 +6,16 @@ public struct NUInt : Addition<NUInt, NUInt>,
                Multiplication<NUInt, NUInt>,
                Division<NUInt, NUInt>,
                Remainder<NUInt, NUInt>,
+               AdditionAssignment<NUInt>,
+               SubtractionAssignment<NUInt>,
+               MultiplicationAssignment<NUInt>,
+               DivisionAssignment<NUInt>,
+               RemainderAssignment<NUInt>,
+               BitwiseAndAssignment<NUInt>,
+               BitwiseOrAssignment<NUInt>,
+               BitwiseXorAssignment<NUInt>,
+               LeftShiftAssignment<NUInt>,
+               RightShiftAssignment<NUInt>,
                BitwiseAnd<NUInt, NUInt>,
                BitwiseOr<NUInt, NUInt>,
                BitwiseXor<NUInt, NUInt>,
@@ -51,6 +61,36 @@ public struct NUInt : Addition<NUInt, NUInt>,
 
     [IntrinsicFunction("NUInt.Remainder(NUInt, NUInt)")]
     func Remainder.Remainder(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.AddAssign(NUInt, NUInt)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.SubAssign(NUInt, NUInt)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.MulAssign(NUInt, NUInt)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.DivAssign(NUInt, NUInt)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.RemAssign(NUInt, NUInt)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.BitAndAssign(NUInt, NUInt)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.BitOrAssign(NUInt, NUInt)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.BitXorAssign(NUInt, NUInt)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.ShlAssign(NUInt, NUInt)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.ShrAssign(NUInt, NUInt)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("NUInt.BitwiseAnd(NUInt, NUInt)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: NUInt) -> NUInt;

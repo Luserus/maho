@@ -2470,10 +2470,8 @@ internal sealed partial class ExpressionResolutionPass
 
                 if (argType.IsLiteral)
                 {
-                    var nuintTarget = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuH)
-                        ? TypeRef.Resolved(nuH)
-                        : CollapseLiteralToDefault(argType);
-                    argType = CollapseExpression(argExpr, nuintTarget, scope, containingFunction, allowDefaultUnconstrained: true);
+                    var target = CollapseLiteralToDefault(argType);
+                    argType = CollapseExpression(argExpr, target, scope, containingFunction, allowDefaultUnconstrained: true);
                     argTypes[0] = argType;
                 }
 
@@ -2606,7 +2604,7 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef singleArg = argTypes.Count == 1 ? argTypes[0] : TypeRef.Unresolved;
         Expression? singleArgExpr = index.Arguments.Count == 1 ? index.Arguments[0] : null;
 
-        // First pass: exact/trait-bounded matches without collapsing literals; second pass: collapse literal to parameter type (or NUInt for ResolveIndex).
+        // First pass: exact/trait-bounded matches without collapsing literals; second pass: collapse literal to default type.
         for (int pass = 0; pass < 2; pass++)
         {
             foreach (var (candScope, ext) in candidateEntries)
@@ -2652,13 +2650,12 @@ internal sealed partial class ExpressionResolutionPass
                         if (paramType.Handle is { Kind: SymbolKind.GenericParameter } indexGpH &&
                             context.GetGenericParameterSymbol(indexGpH) is { } indexGp)
                         {
-                            if (candidateArg.IsLiteral && pass == 1 &&
-                                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuH))
+                            if (candidateArg.IsLiteral && pass == 1)
                             {
-                                var nuintType = TypeRef.Resolved(nuH);
-                                if (TypeSatisfiesConstraints(nuintType, indexGp.Constraints))
+                                var defaultType = CollapseLiteralToDefault(candidateArg);
+                                if (TypeSatisfiesConstraints(defaultType, indexGp.Constraints))
                                 {
-                                    candidateArg = CollapseExpression(singleArgExpr!, nuintType, scope, containingFunction, allowDefaultUnconstrained: true);
+                                    candidateArg = CollapseExpression(singleArgExpr!, defaultType, scope, containingFunction, allowDefaultUnconstrained: true);
                                     argTypes[0] = candidateArg;
                                 }
                             }

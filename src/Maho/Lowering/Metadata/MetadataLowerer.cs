@@ -540,7 +540,7 @@ internal sealed class MetadataLowerer
 
             b.TypeDefs.Add(new TypeDefRow
             {
-                NameStr = b.Strings.Add(t.Name.Text),
+                NameStr = b.Strings.Add(FormatMetadataTypeName(t.Name.Text)),
                 Owner = ownerTok,
                 PackedFlags = TypeDefRow.Pack(eishoFlags, MapTypeKind(tKind), 0),
                 FirstGenericParam = firstGp,
@@ -1010,8 +1010,8 @@ internal sealed class MetadataLowerer
                     uint accSigBlob = b.Blobs.Add(accSigEnc.ToBytes());
 
                     string mangled = isSetter
-                        ? EilMangler.MangleSetter(ownerPath, prop.Name.Text)
-                        : EilMangler.MangleGetter(ownerPath, prop.Name.Text);
+                        ? $"<set:{prop.Name.Text}>"
+                        : $"<get:{prop.Name.Text}>";
                     var fTok = b.FuncDefs.Add(new FuncDefRow
                     {
                         NameStr = b.Strings.Add(mangled),
@@ -2068,8 +2068,8 @@ internal sealed class MetadataLowerer
         var ownerTok = prop.Parent is { } ph ? ResolveOwnerToken(ctx, ph) : MetaToken.Null;
         string[] ownerPath = BuildOwnerPath(ctx.Resolution, prop.Parent);
         string mangled = isSetter
-            ? EilMangler.MangleSetter(ownerPath, prop.Name.Text)
-            : EilMangler.MangleGetter(ownerPath, prop.Name.Text);
+            ? $"<set:{prop.Name.Text}>"
+            : $"<get:{prop.Name.Text}>";
         var refTok = ctx.Builder.MemberRefs.Add(new MemberRefRow
         {
             Parent = ownerTok,
@@ -2137,8 +2137,7 @@ internal sealed class MetadataLowerer
                 case TupleSemanticType tup:
                     if (tup.Elements.Count == 0)
                     {
-                        if (!ctx.EmptyTupleTypeInstToken.IsNull) enc.Nominal(ctx.EmptyTupleTypeInstToken);
-                        else if (!ctx.TupleTypeDefToken.IsNull) enc.Generic(ctx.TupleTypeDefToken, []);
+                        if (!ctx.TupleTypeDefToken.IsNull) enc.Generic(ctx.TupleTypeDefToken, []);
                         else enc.Tuple([]);
                         return;
                     }
@@ -2237,8 +2236,7 @@ internal sealed class MetadataLowerer
             return;
         }
 
-        if (!ctx.EmptyTupleTypeInstToken.IsNull) enc.Nominal(ctx.EmptyTupleTypeInstToken);
-        else if (!ctx.TupleTypeDefToken.IsNull) enc.Generic(ctx.TupleTypeDefToken, []);
+        if (!ctx.TupleTypeDefToken.IsNull) enc.Generic(ctx.TupleTypeDefToken, []);
         else enc.Tuple([]);
     }
 
@@ -2281,11 +2279,20 @@ internal sealed class MetadataLowerer
         {
             ResolutionScope = scopeTok,
             NamespaceStr = ctx.Builder.Strings.Add(nsPath),
-            NameStr = ctx.Builder.Strings.Add(sym.Name.Text),
+            NameStr = ctx.Builder.Strings.Add(FormatMetadataTypeName(sym.Name.Text)),
             GenericArity = (ushort)sym.Name.Arity
         });
         ctx.ExternalTypeRefs[handle] = refTok;
         return refTok;
+    }
+
+    private static string FormatMetadataTypeName(string rawName)
+    {
+        if (rawName.StartsWith("$ext_", StringComparison.Ordinal))
+            return $"<ext:{rawName["$ext_".Length..]}>";
+        if (rawName.StartsWith("__Closure_", StringComparison.Ordinal))
+            return $"<closure:{rawName["__Closure_".Length..]}>";
+        return rawName;
     }
 
     private static string FormatNsPath(NamespaceTrieNode? node)

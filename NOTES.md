@@ -63,4 +63,29 @@ Currently, `yield` / `yield break` inside `try`, `catch`, or `finally` blocks em
 - Track active exception-handling region IDs alongside generator suspension states in `GeneratorLowerer.cs`.
 - Synthesize cleanup edges on early `Drop` and exception propagation so `finally` blocks execute on suspend-abort and `catch` blocks stay isolated per state range.
 
+## LLVM IR Layout & Optimization Pass (Enums, Sum Types, ABI)
+
+Single-payload scalar enums (including `Optional<T>` for `i1`, `i8`, `i16`, `i32`, `i64`, `float`, `double`, `ptr`) now lower to typed `{ i32, T }` via `TargetLayoutEngine.MakeTaggedPayloadLayout` with direct `insertvalue` in `AggVariant` and alignment-aware payload offsets (`4` vs `8`), enabling LLVM `SROA`/`ScalarEvolution` to fold simple iterator loops (e.g. `0..10000` sum folded to constant `49995000` and ASCII digits under `-O3`).
+
+Multi-payload enums/unions (e.g. `Result<T, E>`) and non-scalar struct/tuple payloads still fall back to `{ i32, [N x i8] }`, which causes `SROA` byte-shredding (`trunc`/`lshr`/`insertvalue [N x i8]` and `extractvalue`/`zext`/`shl`/`add`) and leaves 8-byte payloads aligned to 4 instead of 8.
+
+### Todo for the IR optimization & bug-fixing pass
+- **Aligned word carriers for multi-payload enums/unions:**
+  - When all payload variants share the same type `T`, emit `{ <tag>, T }` directly.
+  - When variants differ, replace `[N x i8]` with an aligned word carrier matching the max variant alignment (e.g. `[M x i64]` or `i64`/`i128` for ≤16 bytes) instead of `[N x i8]` (align 1), so LLVM keeps whole-word moves/bitcasts without byte-shredding.
+  - Keep the discriminant minimal (e.g. `i8` for ≤256 variants, `i16` for ≤65,536) rather than widening the tag to `i64` — e.g. `{ i8, [M x i64] }` lets LLVM insert 7 bytes of padding for 8-byte payloads while keeping `{ i8, i32 }` at 8 bytes and `{ i8, i8 }` at 2 bytes.
+- **Direct typed struct/tuple payloads:**
+  - Store exact `payloadOffset = AlignUp(tagSize, elem.Align)` on `LlvmTypeInfo` (instead of hardcoded `4`/`8` checks in `EilPlaceProjKind.Variant`) so single-payload enums wrapping structs or tuples (e.g. `Optional<(Int32, Int32)>`) lower cleanly to `{ <tag>, <StructType> }` with direct `insertvalue`/`extractvalue`.
+- **Niche optimization (zero-byte tag):**
+  - `Optional<T&>`, `Optional<Box<T>>`, and non-null classes → bare `ptr` (`null` = `None`).
+  - `Optional<Bool>` → `i8` (`0` = `false`, `1` = `true`, `2` = `None`).
+  - Consider packing outer enum `i8` tags into inner struct/enum padding bytes once ABI layout stabilizes.
+- **`sret` / pointer-passing for large aggregates & enums (>16 bytes):**
+  - Pass and return large enums/structs via `sret` pointer with typed `load`/`store` at aligned payload offsets instead of returning giant by-value aggregates that trigger `SROA` shredding.
+- **Audit implicit-cast & width lowering in `IlLowerer` / `LlvmFunctionEmitter`:**
+  - Compound assignment intrinsics now coerce `rhs` to the target method's parameter width (`sext`/`zext`/`fpext`/`fptrunc`). Audit remaining intrinsic/operator call paths for any similar mismatches.
+  - Emit proper `ret`/`call` coercions if a fallback `{ i32, [N x i8] }` ever meets a typed `{ i32, T }` (currently safe when `AggVariant` matches `slotType`).
+- **Slice/Array indexing consistency:**
+  - Built-in `Slice`/`Array` range slicing still checks `TryGetRangeIntrinsicKind` for direct intrinsic lowering rather than going through `RangeBounds<NUInt>`; evaluate whether to unify or validate bounds types once the IR pass runs.
+
 

@@ -665,7 +665,7 @@ public sealed class ExplicitThisAndArrowTests
                 public StepAndGet: Int32 {
                     get(this mut&)
                     {
-                        this->val += 1;
+                        this->val = 1;
                         return this->val;
                     }
                 }
@@ -707,7 +707,7 @@ public sealed class ExplicitThisAndArrowTests
                 public StepAndGet: Int32 {
                     get(this mut&)
                     {
-                        this->val += 1;
+                        this->val = 1;
                         return this->val;
                     }
                 }

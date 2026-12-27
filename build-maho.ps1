@@ -78,6 +78,18 @@ function Find-Binary([string]$dir, [string]$name = "mahoc") {
     return $exePath
 }
 
+function Remove-IntermediateRidBin([string]$projFile, [string]$config, [string]$rid) {
+    if ($SingleFile -and $rid) {
+        $projBinConfig = Join-Path (Split-Path -Parent $projFile) "bin\$config"
+        if (Test-Path $projBinConfig) {
+            Get-ChildItem -Path $projBinConfig -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                $ridDir = Join-Path $_.FullName $rid
+                if (Test-Path $ridDir) { Remove-Item -Recurse -Force $ridDir -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+}
+
 function Publish-Target([string]$rid, [string]$outDir) {
     $config = if ($Debug) { "Debug" } else { "Release" }
     $toolVersion = (Select-String -Path $CliProject -Pattern "<Version>(.*?)</Version>").Matches.Groups[1].Value.Trim()
@@ -133,11 +145,15 @@ function Publish-Target([string]$rid, [string]$outDir) {
     }
 
     dotnet publish "$MiryoProject" -c $config -o "$miryoDir" @binArgs --nologo -v q
+    Remove-IntermediateRidBin $MiryoProject $config $rid
     dotnet publish "$MiryoUpdateProject" -c $config -o "$miryoDir" @binArgs --nologo -v q
+    Remove-IntermediateRidBin $MiryoUpdateProject $config $rid
     Set-Content -Path (Join-Path $miryoDir "manifest.json") -Value "{`n  `"version`": `"$miryoVersion`",`n  `"miryo`": `"miryo`",`n  `"miryoUpdate`": `"miryo-update`",`n  `"channel`": `"stable`"`n}"
 
     dotnet publish "$CliProject" -c $config -o "$toolsDir" @toolsArgs --nologo -v q
+    Remove-IntermediateRidBin $CliProject $config $rid
     dotnet publish "$ServerHostProject" -c $config -o "$toolsDir" @toolsArgs --nologo -v q
+    Remove-IntermediateRidBin $ServerHostProject $config $rid
     Set-Content -Path (Join-Path $toolsDir "manifest.json") -Value "{`n  `"version`": `"$toolVersion`",`n  `"targetCompilerVersion`": `"$layoutVersion`",`n  `"tools`": { `"mahoc`": `"mahoc`", `"maho-server`": `"maho-server`" }`n}"
 
     dotnet publish "$MahoProject" -c $config -o "$compilerDir" @baseArgs --nologo -v q
@@ -145,10 +161,13 @@ function Publish-Target([string]$rid, [string]$outDir) {
 
     dotnet publish "$ServerProject" -c $config -o "$serverDir" @baseArgs --nologo -v q
     dotnet publish "$ServerManagerProject" -c $config -o "$serverDir" @serverMgrArgs --nologo -v q
+    Remove-IntermediateRidBin $ServerManagerProject $config $rid
     Set-Content -Path (Join-Path $serverDir "manifest.json") -Value "{`n  `"activeCompilerVersion`": `"$layoutVersion`",`n  `"installedTools`": [`"$layoutVersion`"],`n  `"installedCompilers`": [`"$layoutVersion`"]`n}"
 
     dotnet publish "$EishoDumpProject" -c $config -o "$eishoToolsDir" @binArgs --nologo -v q
+    Remove-IntermediateRidBin $EishoDumpProject $config $rid
     dotnet publish "$Eil2LlvmIrProject" -c $config -o "$eishoToolsDir" @binArgs --nologo -v q
+    Remove-IntermediateRidBin $Eil2LlvmIrProject $config $rid
     Set-Content -Path (Join-Path $eishoToolsDir "manifest.json") -Value "{`n  `"version`": `"$eishoVersion`",`n  `"tools`": { `"eisho-dump`": `"eisho-dump`", `"eil2llvmir`": `"eil2llvmir`" }`n}"
 
     dotnet publish "$EishoCodecProject" -c $config -o "$eishoCodecDir" @baseArgs --nologo -v q

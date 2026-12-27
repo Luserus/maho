@@ -279,6 +279,47 @@ public static class TypeSignatureFormatter
         return sb.ToString();
     }
 
+    /// <summary>Formats a sequence of back-to-back encoded type signatures (e.g. a <c>MethodSpec</c> instantiation blob).</summary>
+    public static string FormatTypeArgList(ReadOnlySpan<byte> sig, Func<MetaToken, string>? tokenResolver = null)
+    {
+        if (sig.IsEmpty)
+            return string.Empty;
+        int pos = 0;
+        var sb = new StringBuilder();
+        int count = 0;
+        while (pos < sig.Length)
+        {
+            if (count > 0) sb.Append(", ");
+            FormatOne(sig, ref pos, sb, tokenResolver, depth: 0);
+            count++;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Extracts and formats the return type of a <see cref="TypeSigTag.Function"/> signature blob.</summary>
+    public static string? FormatFunctionReturnType(ReadOnlySpan<byte> sig, Func<MetaToken, string>? tokenResolver = null)
+    {
+        if (sig.IsEmpty || (TypeSigTag)sig[0] != TypeSigTag.Function)
+            return null;
+        try
+        {
+            int pos = 2; // skip Function tag + CallingConvention byte
+            if (pos >= sig.Length)
+                return null;
+            uint paramCount = VarInt.ReadUInt32(sig, ref pos);
+            var discard = new StringBuilder();
+            for (uint i = 0; i < paramCount; i++)
+                FormatOne(sig, ref pos, discard, tokenResolver, depth: 0);
+            var retSb = new StringBuilder();
+            FormatOne(sig, ref pos, retSb, tokenResolver, depth: 0);
+            return retSb.ToString();
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     public static bool Validate(ReadOnlySpan<byte> sig)
     {
         if (sig.IsEmpty)

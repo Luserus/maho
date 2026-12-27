@@ -265,9 +265,34 @@ internal sealed partial class IlLowerer
 
             case AssignmentExpression assign:
                 {
-                    var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
-                    if (s.Body.IsBlockTerminated(bb))
-                        return rhs;
+                    bool isCompound = assign.EqualsOperator.Kind is TokenKind.PlusEquals or TokenKind.MinusEquals
+                        or TokenKind.AsteriskEquals or TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals
+                        or TokenKind.AmpersandEquals or TokenKind.VerticalBarEquals or TokenKind.CaretEquals
+                        or TokenKind.LessThanLessThanEquals or TokenKind.GreaterThanGreaterThanEquals;
+                    if (isCompound)
+                    {
+                        if (TryLowerPlace(s, ref bb, assign.LhsExpression, out var cPlace, out var cType))
+                        {
+                            var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
+                            if (s.Body.IsBlockTerminated(bb))
+                                return rhs;
+                            if (res.ResolvedTree.TryGetReference(assign, out var opHandle))
+                            {
+                                uint recvPtr = s.AllocTemp(bb);
+                                s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), cPlace, EilBorrowKind.EphemeralCall);
+                                uint tmp = s.AllocTemp(bb);
+                                EmitResolvedCall(s, bb, EilPlace.Var(tmp), opHandle, [EilOperand.MoveVar(recvPtr), rhs]);
+                                s.Body.EmitBorrowEnd(bb, recvPtr);
+                            }
+                            else
+                            {
+                                s.Ctx.Diagnostics.ReportMissingLoweringTarget($"compound assignment '{assign.EqualsOperator.Value}'", assign.EqualsOperator.Span, assign.GetSource());
+                            }
+                            return s.ReadPlace(cPlace, cType);
+                        }
+                        s.Ctx.Diagnostics.ReportMissingLoweringTarget($"compound assignment target '{assign.EqualsOperator.Value}'", assign.GetSpan() ?? default, assign.GetSource());
+                        return LowerExpr(s, ref bb, assign.RhsExpression);
+                    }
 
                     // Property setter call (static properties omit receiver `this`)
                     if (assign.LhsExpression is MemberAccessExpression propMa &&
@@ -279,6 +304,9 @@ internal sealed partial class IlLowerer
                         if (!setterTok.IsNull)
                         {
                             bool isStaticProp = setPropSym.Flags.HasFlag(FunctionFlags.Static) || setPropSym.SetterFlags.HasFlag(FunctionFlags.Static);
+                            var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
+                            if (s.Body.IsBlockTerminated(bb))
+                                return rhs;
                             uint tmp = s.AllocTemp(bb);
                             if (isStaticProp)
                             {
@@ -300,6 +328,9 @@ internal sealed partial class IlLowerer
                     if (assign.LhsExpression is GenericIndexExpression gi &&
                         res.ResolvedTree.TryGetGenericSetterMethod(gi, out var gSet))
                     {
+                        var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return rhs;
                         var recvPlace = LowerToPlace(s, ref bb, gi.Expression, out _);
                         uint recvPtr = s.AllocTemp(bb);
                         s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
@@ -314,6 +345,9 @@ internal sealed partial class IlLowerer
                         res.ResolvedTree.TryGetReference(idxAssign, out var setH) &&
                         setH.Kind is SymbolKind.Method or SymbolKind.Function)
                     {
+                        var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return rhs;
                         var recvPlace = LowerToPlace(s, ref bb, idxAssign.Expression, out _);
                         uint recvPtr = s.AllocTemp(bb);
                         s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
@@ -330,6 +364,9 @@ internal sealed partial class IlLowerer
                     // General place assignment (local, global, field, deref, array index, tuple elem)
                     if (TryLowerPlace(s, ref bb, assign.LhsExpression, out var dstPlace, out var dstType))
                     {
+                        var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return rhs;
                         EmitAssignWithLifecycle(s, bb, dstPlace, rhs, dstType);
                         return s.ReadPlace(dstPlace, dstType);
                     }
@@ -337,12 +374,15 @@ internal sealed partial class IlLowerer
                     if (assign.LhsExpression is IdentifierNameExpression lhsId)
                     {
                         uint slot = s.EnsureVar(bb, lhsId.Identifier.Value);
+                        var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return rhs;
                         s.Body.EmitAssign(bb, EilPlace.Var(slot), rhs);
                         return s.ReadPlace(EilPlace.Var(slot));
                     }
 
                     s.Ctx.Diagnostics.ReportMissingLoweringTarget("assignment target", assign.GetSpan() ?? default, assign.GetSource());
-                    return rhs;
+                    return LowerExpr(s, ref bb, assign.RhsExpression);
                 }
 
             case MemberAccessExpression ma:
@@ -602,7 +642,7 @@ internal sealed partial class IlLowerer
                     {
                         var unitTok = GetUnitTypeToken(s.Ctx);
                         uint u = s.AllocTemp(bb);
-                        s.Body.EmitAggStruct(bb, EilPlace.Var(u), unitTok, []);
+                        s.Body.EmitAggTuple(bb, EilPlace.Var(u), unitTok, []);
                         return EilOperand.MoveVar(u);
                     }
                     var elems = new List<EilOperand>(tuple.Arguments.Count);

@@ -23,12 +23,6 @@ internal sealed partial class IlLowerer
         bool includeOpenGenerics = ctx.Options.OpenGenerics != EishoFilterScope.None;
         var classifier = new OwnershipTypeClassifier(res);
 
-        // Materialize Std::Tuple<> TypeInst if Tuple<TElements...> exists in this compilation.
-        if (!ctx.TupleTypeDefToken.IsNull && ctx.EmptyTupleTypeInstToken.IsNull)
-        {
-            ctx.EmptyTupleTypeInstToken = GetOrCreateEmptyTupleTypeInst(ctx, ctx.TupleTypeDefToken);
-        }
-
         // Map callable simple names to FuncDef tokens as a last-resort lookup only when ResolvedTree lacks a binding.
         var callableByName = new Dictionary<string, MetaToken>(StringComparer.Ordinal);
         foreach (var (tok, sym) in ctx.LoweredFunctions)
@@ -208,12 +202,14 @@ internal sealed partial class IlLowerer
         }
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        var localNames = locals.Count > 0 ? new List<string?>(locals.Count) : null;
         for (int i = 0; i < locals.Count; i++)
         {
             uint slot = (uint)(parameters.Count + i);
             var localSym = locals[i];
             varSlots[localSym.Name.Text] = slot;
             varByHandle[ResolutionContext.GetHandle(localSym)] = slot;
+            localNames!.Add(localSym.Name.Text);
             if (localSym.Syntax is { } lDecl)
             {
                 varSlotsBySyntax[lDecl] = slot;
@@ -254,9 +250,6 @@ internal sealed partial class IlLowerer
             body.EmitCall(curBb, EilPlace.Var(initRes), ctx.ModuleInitFuncToken, []);
         }
 
-        for (int i = 0; i < locals.Count; i++)
-            body.EmitVarLive(curBb, (uint)(parameters.Count + i));
-
         if (fnBody is FunctionBlockBody blockBody)
             PredeclareLabels(state, blockBody.Locals);
 
@@ -272,7 +265,7 @@ internal sealed partial class IlLowerer
             state.PopScopeOnly();
         }
 
-        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets);
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets, localNames);
     }
 
     private static void LowerPropertyAccessor(
@@ -314,6 +307,7 @@ internal sealed partial class IlLowerer
         }
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        var propLocalNames = locals.Count > 0 ? new List<string?>(locals.Count) : null;
         for (int i = 0; i < locals.Count; i++)
         {
             uint slot = (uint)(paramCount + i);
@@ -322,6 +316,7 @@ internal sealed partial class IlLowerer
                 varSlots[ls.Name.Text] = slot;
                 varByHandle[locals[i]] = slot;
                 varTypes[slot] = ls.Type;
+                propLocalNames!.Add(ls.Name.Text);
                 b.LocalVarDefs.Add(new LocalVarDefRow
                 {
                     TypeBlob = ls.Type.IsResolved ? MetadataLowerer.EncodeType(ctx, ls.Type, isOpenGeneric) : 0,
@@ -330,6 +325,7 @@ internal sealed partial class IlLowerer
             }
             else
             {
+                propLocalNames!.Add(null);
                 b.LocalVarDefs.Add(new LocalVarDefRow());
             }
         }
@@ -339,9 +335,6 @@ internal sealed partial class IlLowerer
         {
             LocalDefines = BuildLocalDefines(ctx, accessor.Body)
         };
-        for (int i = 0; i < locals.Count; i++)
-            body.EmitVarLive(curBb, (uint)(paramCount + i));
-
         if (accessor.Body is FunctionBlockBody blk)
             PredeclareLabels(state, blk.Locals);
 
@@ -357,7 +350,7 @@ internal sealed partial class IlLowerer
             state.PopScopeOnly();
         }
 
-        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets);
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets, propLocalNames);
     }
 
     private static void LowerModuleInit(
@@ -380,6 +373,7 @@ internal sealed partial class IlLowerer
         var varTypes = new Dictionary<uint, TypeRef>();
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        var modLocalNames = locals.Count > 0 ? new List<string?>(locals.Count) : null;
         for (int i = 0; i < locals.Count; i++)
         {
             uint slot = (uint)i;
@@ -387,6 +381,7 @@ internal sealed partial class IlLowerer
             varSlots[ls.Name.Text] = slot;
             varByHandle[ResolutionContext.GetHandle(ls)] = slot;
             varTypes[slot] = ls.Type;
+            modLocalNames!.Add(ls.Name.Text);
             b.LocalVarDefs.Add(new LocalVarDefRow
             {
                 TypeBlob = ls.Type.IsResolved ? MetadataLowerer.EncodeType(ctx, ls.Type, isMethod: false) : 0,
@@ -396,9 +391,6 @@ internal sealed partial class IlLowerer
 
         uint curBb = body.DefineBlock();
         var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric: false);
-        for (int i = 0; i < locals.Count; i++)
-            body.EmitVarLive(curBb, (uint)i);
-
         state.PushScope();
 
         // Initialize non-generic static fields with initializers (e.g., Console.stdinBacking / outBacking) in declaration order.
@@ -467,7 +459,7 @@ internal sealed partial class IlLowerer
             state.PopScopeOnly();
         }
 
-        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric: false, state.PendingClauses, pendingOpenOffsets);
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric: false, state.PendingClauses, pendingOpenOffsets, modLocalNames);
     }
 
     private static bool TryUnwrapTraitTarget(ResolutionContext res, TypeRef type, out SymbolHandle traitHandle)
@@ -508,7 +500,8 @@ internal sealed partial class IlLowerer
         uint firstLocalVar,
         bool isOpenGeneric,
         List<PendingExceptionClause> pendingClauses,
-        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets,
+        IReadOnlyList<string?>? localNames = null)
     {
         var b = ctx.Builder;
         byte[] bytecode = body.ToBytes();
@@ -559,6 +552,31 @@ internal sealed partial class IlLowerer
 
         if (isOpenGeneric)
             pendingOpenOffsets.Add((bodyRowIndex, relOffset));
+
+        if (localNames is { Count: > 0 })
+        {
+            var offsets = new uint[localNames.Count];
+            bool anyNamed = false;
+            for (int i = 0; i < localNames.Count; i++)
+            {
+                string? name = localNames[i];
+                if (IsUnsynthesizedLocalName(name))
+                {
+                    offsets[i] = b.Strings.Add(name!);
+                    anyNamed = true;
+                }
+            }
+            if (anyNamed)
+            {
+                b.LocalScopes.Add(new LocalScopeRow
+                {
+                    FuncBodyRow = bodyRowIndex,
+                    StartIl = 0,
+                    EndIl = length,
+                    NamesBlob = b.Blobs.Add(EilLocalNamesCodec.Encode(offsets))
+                });
+            }
+        }
 
         int funcRowIdx = (int)funcTok.Row;
         if (funcRowIdx >= 0 && funcRowIdx < b.FuncDefs.Count)
@@ -688,42 +706,7 @@ internal sealed partial class IlLowerer
         public void PopScopeOnly() { if (Scopes.Count > 0) Scopes.RemoveAt(Scopes.Count - 1); }
     }
 
-    private static MetaToken GetOrCreateEmptyTupleTypeInst(LoweringContext ctx, MetaToken tupleTypeDefToken)
-    {
-        var b = ctx.Builder;
-        string mangled = EilMangler.Mangle(["Std", "Tuple"], []);
-        ulong instHash = EilMangler.ComputeInstHash(mangled);
-        uint mangledOff = b.Strings.Add(mangled);
-
-        for (int i = 0; i < b.TypeInsts.Count; i++)
-        {
-            var existing = b.TypeInsts[i];
-            if (existing.InstHash == instHash &&
-                existing.GenericType == tupleTypeDefToken &&
-                existing.MangledNameStr == mangledOff)
-            {
-                return MetaToken.Make(TableId.TypeInst, (uint)i);
-            }
-        }
-
-        return b.TypeInsts.Add(new TypeInstRow
-        {
-            GenericType = tupleTypeDefToken,
-            GenericArgsBlob = 0,
-            MangledNameStr = mangledOff,
-            Flags = TypeInstFlags.IsFullySpecialized | TypeInstFlags.IsComdat | TypeInstFlags.IsCopy | TypeInstFlags.IsTriviallyDrop,
-            InstHash = instHash,
-            LayoutRow = EishoFormat.NoneIndex,
-            VTableRow = EishoFormat.NoneIndex,
-            FirstFieldInst = (uint)b.FieldInsts.Count,
-            FirstMethodInst = (uint)b.FuncInsts.Count,
-            FirstConformance = (uint)b.TraitConformances.Count,
-            FirstNestedInst = (uint)b.TypeInsts.Count
-        });
-    }
-
-    private static MetaToken GetUnitTypeToken(LoweringContext ctx)
-        => !ctx.EmptyTupleTypeInstToken.IsNull ? ctx.EmptyTupleTypeInstToken : ctx.TupleTypeDefToken;
+    private static MetaToken GetUnitTypeToken(LoweringContext ctx) => ctx.TupleTypeDefToken;
 
     private static bool IsOwnerGeneric(ResolutionContext res, SymbolHandle? owner)
         => owner is { } h && (
@@ -742,14 +725,29 @@ internal sealed partial class IlLowerer
     internal static bool LowerStatementForGenerator(LowerState s, ref uint bb, LocalStatement stmt)
         => LowerStatement(s, ref bb, stmt);
 
+    private static bool IsUnsynthesizedLocalName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        if (name[0] is '<' or '$')
+            return false;
+        if (name.StartsWith("__init_", StringComparison.Ordinal) ||
+            name.StartsWith("__drop", StringComparison.Ordinal) ||
+            name.StartsWith("__tmp", StringComparison.Ordinal) ||
+            name.StartsWith("__gen", StringComparison.Ordinal))
+            return false;
+        return name.IndexOf('$') < 0;
+    }
+
     internal static void FinalizeBodyForGenerator(
         LoweringContext ctx,
         MetaToken funcTok,
         EilBodyBuilder body,
         uint firstLocalVar,
         bool isOpenGeneric,
-        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
-        => FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, [], pendingOpenOffsets);
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets,
+        IReadOnlyList<string?>? localNames = null)
+        => FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, [], pendingOpenOffsets, localNames);
 
     private static void EmitUnitReturn(LowerState s, uint bb)
     {
@@ -757,7 +755,7 @@ internal sealed partial class IlLowerer
         if (!unitTok.IsNull)
         {
             uint u = s.AllocTemp(bb);
-            s.Body.EmitAggStruct(bb, EilPlace.Var(u), unitTok, []);
+            s.Body.EmitAggTuple(bb, EilPlace.Var(u), unitTok, []);
             s.Body.EmitRet(bb, EilOperand.MoveVar(u));
         }
         else

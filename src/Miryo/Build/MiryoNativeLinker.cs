@@ -105,7 +105,9 @@ public static class MiryoNativeLinker
         string? cacheDir,
         string? cacheConfigTag,
         string? optimizationFlag = null,
-        IReadOnlyList<string>? defines = null)
+        IReadOnlyList<string>? defines = null,
+        string? toolchainVersion = null,
+        bool trim = false)
     {
         if (string.IsNullOrWhiteSpace(cacheDir))
             return false;
@@ -119,7 +121,7 @@ public static class MiryoNativeLinker
         string optFlag = string.IsNullOrWhiteSpace(optimizationFlag) ? "-O0" : optimizationFlag!;
         string stampPath = Path.Combine(cacheDir, $"{baseName}-{SanitizeCacheTag(tag)}.stamp");
         string artifactPath = GetArtifactPath(outputDir, projectName, artifactName);
-        string key = ComputeBackendCacheKey(rootBundlePath, bundleSearchDir, eil2llvmir, clang, tag, optFlag, projectName, baseName, projectDir, linkConfig, defines);
+        string key = ComputeBackendCacheKey(rootBundlePath, bundleSearchDir, eil2llvmir, clang, tag, optFlag, projectName, baseName, projectDir, linkConfig, defines, toolchainVersion, trim);
         return IsCacheHit(stampPath, key, artifactPath);
     }
 
@@ -137,7 +139,9 @@ public static class MiryoNativeLinker
         string? cacheDir = null,
         string? cacheConfigTag = null,
         bool forceRun = false,
-        IReadOnlyList<string>? defines = null)
+        IReadOnlyList<string>? defines = null,
+        string? toolchainVersion = null,
+        bool trim = false)
     {
         string? eil2llvmir = MahoPaths.FindEil2LlvmIr(miryoConfig);
         if (eil2llvmir is null)
@@ -152,7 +156,7 @@ public static class MiryoNativeLinker
         if (useCache)
         {
             stampPath = Path.Combine(cacheDir!, $"{baseName}-{SanitizeCacheTag(tag)}-lower.stamp");
-            lowerKey = ComputeLowerCacheKey(rootBundlePath, dependencyBundlePaths, eil2llvmir, tag, emitRt, defines);
+            lowerKey = ComputeLowerCacheKey(rootBundlePath, dependencyBundlePaths, eil2llvmir, tag, emitRt, defines, toolchainVersion, trim);
             if (!forceRun && IsLowerCacheHit(stampPath, lowerKey))
                 return new LowerResult(true, null, null, null, WasCached: true);
         }
@@ -168,6 +172,8 @@ public static class MiryoNativeLinker
             "-L", bundleSearchDir,
             "--verify-ir"
         };
+        if (trim)
+            eilArgs.Add("--internalize");
         if (defines is { Count: > 0 })
         {
             foreach (string def in defines)
@@ -213,7 +219,9 @@ public static class MiryoNativeLinker
         string? cacheConfigTag = null,
         Action<bool, TimeSpan, bool>? onComplete = null,
         string? optimizationFlag = null,
-        IReadOnlyList<string>? defines = null)
+        IReadOnlyList<string>? defines = null,
+        string? toolchainVersion = null,
+        bool trim = false)
     {
         string baseName = !string.IsNullOrWhiteSpace(artifactName) ? artifactName! : ToKebabCase(projectName);
         string artifactPath = GetArtifactPath(outputDir, projectName, artifactName);
@@ -231,7 +239,7 @@ public static class MiryoNativeLinker
             {
                 var cacheTimer = Stopwatch.StartNew();
                 stampPath = Path.Combine(cacheDir!, $"{baseName}-{SanitizeCacheTag(tag)}.stamp");
-                cacheKey = ComputeBackendCacheKey(rootBundlePath, bundleSearchDir, eil2llvmir!, clang!, tag, optFlag, projectName, baseName, projectDir, linkConfig, defines);
+                cacheKey = ComputeBackendCacheKey(rootBundlePath, bundleSearchDir, eil2llvmir!, clang!, tag, optFlag, projectName, baseName, projectDir, linkConfig, defines, toolchainVersion, trim);
                 if (IsCacheHit(stampPath, cacheKey, artifactPath))
                 {
                     cacheTimer.Stop();
@@ -263,6 +271,21 @@ public static class MiryoNativeLinker
                 "-o", artifactPath,
                 moduleLlPath
             };
+            if (trim)
+            {
+                clangArgs.Add("-ffunction-sections");
+                clangArgs.Add("-fdata-sections");
+                if (OperatingSystem.IsMacOS())
+                {
+                    clangArgs.Add("-Wl,-dead_strip");
+                    clangArgs.Add("-Wl,-x");
+                }
+                else if (!OperatingSystem.IsWindows())
+                {
+                    clangArgs.Add("-Wl,--gc-sections");
+                    clangArgs.Add("-Wl,--strip-all");
+                }
+            }
             if (!string.IsNullOrEmpty(rtLlPath) && File.Exists(rtLlPath))
                 clangArgs.Add(rtLlPath);
 
@@ -302,7 +325,9 @@ public static class MiryoNativeLinker
         string eil2llvmirPath,
         string configTag,
         bool emitRt,
-        IReadOnlyList<string>? defines)
+        IReadOnlyList<string>? defines,
+        string? toolchainVersion,
+        bool trim)
     {
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void HashString(string s)
@@ -333,9 +358,12 @@ public static class MiryoNativeLinker
                 hasher.AppendData(buffer.AsSpan(0, read));
         }
 
-        HashString("miryo-lower-cache-v2");
+        HashString("miryo-lower-cache-v4");
         HashString(configTag);
+        if (!string.IsNullOrWhiteSpace(toolchainVersion))
+            HashString("V:" + toolchainVersion);
         hasher.AppendData(BitConverter.GetBytes(emitRt));
+        hasher.AppendData(BitConverter.GetBytes(trim));
         if (defines is { Count: > 0 })
         {
             var sortedDefs = new List<string>(defines);
@@ -404,7 +432,9 @@ public static class MiryoNativeLinker
         string baseName,
         string projectDir,
         MiryoLinkConfiguration? linkConfig,
-        IReadOnlyList<string>? defines)
+        IReadOnlyList<string>? defines,
+        string? toolchainVersion,
+        bool trim)
     {
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void HashString(string s)
@@ -421,9 +451,12 @@ public static class MiryoNativeLinker
             hasher.AppendData(BitConverter.GetBytes(fi.Exists ? fi.LastWriteTimeUtc.Ticks : 0L));
         }
 
-        HashString("miryo-backend-cache-v3");
+        HashString("miryo-backend-cache-v5");
         HashString(configTag);
+        if (!string.IsNullOrWhiteSpace(toolchainVersion))
+            HashString("V:" + toolchainVersion);
         HashString(optimizationFlag);
+        hasher.AppendData(BitConverter.GetBytes(trim));
         if (defines is { Count: > 0 })
         {
             var sortedDefs = new List<string>(defines);

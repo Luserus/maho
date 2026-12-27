@@ -157,3 +157,15 @@ public extension<T, A> Deque<T, A> : Iterable<T&, RingIter<T>>, IterableMut<T mu
     }
 }
 
+public extension<T, A, I> Deque<T, A> : IndexerGetter<I, T&>
+    where T : Struct, Sized
+    where A : Allocator, Struct
+    where I : ResolveIndex<NUInt>
+{
+    func IndexerGetter.Get(this&, index: I) -> T&
+    {
+        let cap: NUInt = this.buf->Length;
+        let idx: NUInt = (this.head + index.Resolve(this.count)) % cap;
+        return SliceBorrowAt::<T>(this.buf, idx);
+    }
+}

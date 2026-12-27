@@ -44,6 +44,7 @@ public static partial class MiryoCommandLine
         bool emitMeta = false;
         bool emitIl = false;
         bool emitLl = false;
+        bool trimExecutable = false;
         bool showTimings = false;
         bool? explicitRelease = null;
         string? explicitOptimize = null;
@@ -92,6 +93,9 @@ public static partial class MiryoCommandLine
                     break;
                 case "--emit-ll":
                     emitLl = true;
+                    break;
+                case "--trim":
+                    trimExecutable = true;
                     break;
                 case "--check":
                     checkOnly = true;
@@ -231,20 +235,25 @@ public static partial class MiryoCommandLine
         bool needsModuleDir = wantsNativeBuild || emitLl;
         string? effectiveEmitDir = outputDir is null ? null : Path.GetFullPath(outputDir);
         string targetRootDir = Directory.Exists(fullTargetPath) ? fullTargetPath : (Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory());
-        string defaultMetaDir = Path.Combine(targetRootDir, "bin", "meta");
+        string defaultObjConfigSubdir = GetBuildBinSubdir(isRelease);
+        string defaultObjRoot = Path.Combine(targetRootDir, "obj");
+        string defaultObjConfigDir = Path.Combine(defaultObjRoot, defaultObjConfigSubdir);
+        string defaultMetaDir = Path.Combine(defaultObjConfigDir, "meta");
+        string defaultIlDir = Path.Combine(defaultObjConfigDir, "il");
+        string defaultLlDir = Path.Combine(defaultObjConfigDir, "llvm");
         string? tempMetaDir = null;
         bool createdMetaDir = false;
         if (needsModuleDir && !emitMeta)
         {
-            string baseDir = effectiveEmitDir ?? defaultMetaDir;
-            createdMetaDir = !Directory.Exists(baseDir);
-            tempMetaDir = baseDir;
+            // Stage temporary .eim modules under obj/ so explicit --emit-ll -o <dir> stays free of temp .eim files.
+            createdMetaDir = !Directory.Exists(defaultMetaDir);
+            tempMetaDir = defaultMetaDir;
             Directory.CreateDirectory(tempMetaDir);
         }
 
         string? emitMetaPath = emitMeta ? (effectiveEmitDir ?? defaultMetaDir) : tempMetaDir;
-        string? emitIlPath = emitIl ? (effectiveEmitDir ?? defaultMetaDir) : null;
-        string? keepLlDir = emitLl ? (effectiveEmitDir ?? defaultMetaDir) : null;
+        string? emitIlPath = emitIl ? (effectiveEmitDir ?? defaultIlDir) : null;
+        string? keepLlDir = emitLl ? (effectiveEmitDir ?? defaultLlDir) : null;
         HashSet<string>? preExistingModules = tempMetaDir is not null
             ? new HashSet<string>(Directory.EnumerateFiles(tempMetaDir, "*.eim"), StringComparer.OrdinalIgnoreCase)
             : null;
@@ -285,7 +294,8 @@ public static partial class MiryoCommandLine
                         runNativeLink: wantsNativeBuild && !emitLl,
                         isRelease: isRelease,
                         explicitOptimize: explicitOptimize,
-                        progress: progress);
+                        progress: progress,
+                        trimExecutable: trimExecutable);
                 }
             }
 
@@ -295,7 +305,7 @@ public static partial class MiryoCommandLine
                 emitMetaPath, emitIlPath, keepLlDir,
                 showTimings, outputDir, colorMode, targetProjects, targetWorkspaces, excludedProjects, buildAll,
                 useColors, invocation?.RelativePaths ?? true, effectiveToolchain, config, invocation, buildOut, stderr,
-                buildTimer, miryoConfigLoadTicks, isRelease, explicitOptimize, progress);
+                buildTimer, miryoConfigLoadTicks, isRelease, explicitOptimize, progress, trimExecutable);
         }
         finally
         {
@@ -310,12 +320,22 @@ public static partial class MiryoCommandLine
                     catch (IOException) { }
                 }
 
-                // Clean up temporary bin/meta/ if nothing was explicitly emitted into it.
+                // Clean up temporary obj/<config>/meta/ if nothing was explicitly emitted into it.
                 if (createdMetaDir && !emitMeta && !emitIl && !emitLl &&
                     !Directory.EnumerateFileSystemEntries(tempMetaDir).Any())
                 {
                     try { Directory.Delete(tempMetaDir); }
                     catch (IOException) { }
+                    if (Directory.Exists(defaultObjConfigDir) && !Directory.EnumerateFileSystemEntries(defaultObjConfigDir).Any())
+                    {
+                        try { Directory.Delete(defaultObjConfigDir); }
+                        catch (IOException) { }
+                    }
+                    if (Directory.Exists(defaultObjRoot) && !Directory.EnumerateFileSystemEntries(defaultObjRoot).Any())
+                    {
+                        try { Directory.Delete(defaultObjRoot); }
+                        catch (IOException) { }
+                    }
                 }
             }
         }
@@ -355,7 +375,8 @@ public static partial class MiryoCommandLine
         long miryoConfigLoadTicks,
         bool isRelease = false,
         string? explicitOptimize = null,
-        MiryoBuildProgress? progress = null)
+        MiryoBuildProgress? progress = null,
+        bool trimExecutable = false)
     {
         if (!noProject)
         {
@@ -619,7 +640,8 @@ public static partial class MiryoCommandLine
                             return 1;
                         }
 
-                        string depOutDir = outputDir ?? Path.Combine(depProj.BinDirectory ?? Path.Combine(depProj.ProjectDirectory, "bin"), "meta");
+                        string depConfigSubdir = GetBuildBinSubdir(isRelease);
+                        string depOutDir = outputDir ?? Path.Combine(depProj.ObjDirectory ?? Path.Combine(depProj.ProjectDirectory, "obj"), depConfigSubdir, "meta");
                         var depResult = CompileProject(
                             depMahoc,
                             depProj,
@@ -856,11 +878,12 @@ public static partial class MiryoCommandLine
                         : (Path.GetDirectoryName(fullTargetPath) ?? Directory.GetCurrentDirectory());
                     string projDir = loadedSingleProject?.ProjectDirectory ?? fallbackProjDir;
                     string baseBinDir = loadedSingleProject?.BinDirectory ?? Path.Combine(projDir, "bin");
-                    string configSubdir = GetBuildBinSubdir(isRelease, effectiveVersion);
+                    string baseObjDir = loadedSingleProject?.ObjDirectory ?? Path.Combine(projDir, "obj");
+                    string configSubdir = GetBuildBinSubdir(isRelease);
                     string finalOutDir = outputDir is not null
                         ? Path.GetFullPath(outputDir)
                         : Path.Combine(baseBinDir, configSubdir);
-                    string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
+                    string? cacheDir = outputDir is null ? Path.Combine(baseObjDir, configSubdir, ".cache") : null;
                     string workDir = keepLlDir is not null ? Path.GetFullPath(keepLlDir) : Path.GetFullPath(emitMetaPath);
                     bool keepLl = keepLlDir is not null;
                     string? rawOpt = explicitOptimize ?? loadedSingleProject?.Configuration.Optimization;
@@ -876,7 +899,8 @@ public static partial class MiryoCommandLine
                     }
                     bool linkCacheHit = !emitLl && !keepLl && MiryoNativeLinker.IsLinkCacheValid(
                         rootModule, emitMetaPath, finalOutDir, projName, loadedSingleProject?.Configuration.ArtifactName,
-                        projDir, loadedSingleProject?.Configuration.Link, config, cacheDir, configSubdir, optFlag, loadedSingleProject?.Defines);
+                        projDir, loadedSingleProject?.Configuration.Link, config, cacheDir, configSubdir, optFlag, loadedSingleProject?.Defines,
+                        toolchainVersion: effectiveVersion, trim: trimExecutable);
 
                     var depModulePaths = new List<string>();
                     if (Directory.Exists(emitMetaPath))
@@ -908,7 +932,9 @@ public static partial class MiryoCommandLine
                         cacheDir: cacheDir,
                         cacheConfigTag: configSubdir,
                         forceRun: !emitLl && !linkCacheHit,
-                        defines: loadedSingleProject?.Defines);
+                        defines: loadedSingleProject?.Defines,
+                        toolchainVersion: effectiveVersion,
+                        trim: trimExecutable);
                     lowerTimer.Stop();
                     lowerStage.Complete(lowerResult.Success, lowerTimer.Elapsed);
 
@@ -944,7 +970,9 @@ public static partial class MiryoCommandLine
                             cacheConfigTag: configSubdir,
                             onComplete: (ok, elapsed, _) => linkStage.Complete(ok, elapsed),
                             optimizationFlag: optFlag,
-                            defines: loadedSingleProject?.Defines);
+                            defines: loadedSingleProject?.Defines,
+                            toolchainVersion: effectiveVersion,
+                            trim: trimExecutable);
                         if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
                         {
                             progress?.Clear();
@@ -1096,7 +1124,8 @@ public static partial class MiryoCommandLine
         bool runNativeLink = false,
         bool isRelease = false,
         string? explicitOptimize = null,
-        MiryoBuildProgress? progress = null)
+        MiryoBuildProgress? progress = null,
+        bool trimExecutable = false)
     {
         bool useColors = ShouldUseColors(colorMode);
         bool useRelativePaths = invocation?.RelativePaths ?? true;
@@ -1250,7 +1279,7 @@ public static partial class MiryoCommandLine
 
         var failedProjects = new HashSet<MahoProject>();
         var projectDiagnostics = new List<(MahoProject Project, string Diagnostics, int Errors, int Warnings, int Infos)>();
-        var loweredBins = new Dictionary<MahoProject, (string RootBundle, string? ModuleLlPath, string? RtLlPath, string FinalOutDir, string? CacheDir, string ConfigSubdir)>();
+        var loweredBins = new Dictionary<MahoProject, (string RootBundle, string? ModuleLlPath, string? RtLlPath, string FinalOutDir, string? CacheDir, string ConfigSubdir, string ToolchainVersion)>();
         var tempLlFiles = new List<string>();
         var collectedProfiles = showTimings ? new List<(CompilerProfileReport Profile, MiryoProjectTimings? Miryo)>() : null;
         long planningTicks = showTimings ? Stopwatch.GetElapsedTime(planningStart).Ticks : 0;
@@ -1346,11 +1375,17 @@ public static partial class MiryoCommandLine
                 continue;
             }
 
+            string projRuntimeVer = hasExplicitCliVersion
+                ? invocation!.TargetVersion
+                : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
+            string configSubdir = GetBuildBinSubdir(isRelease);
+            string baseObjDir = project.ObjDirectory ?? workspace.ObjDirectory;
+
             using var compileStage = BeginPipelineStage(stdout, "Compiling project...", "Compiled project", useColors, isStageTty);
             var compileResult = CompileProject(
                 projMahoc,
                 project,
-                outputDir ?? Path.Combine(project.BinDirectory ?? workspace.BinDirectory, "meta"),
+                outputDir ?? Path.Combine(baseObjDir, configSubdir, "meta"),
                 checkOnly,
                 stopAtIl,
                 showTimings,
@@ -1384,14 +1419,10 @@ public static partial class MiryoCommandLine
                     bool isBin = project.OutputType == MahoOutputType.Bin;
                     bool keepLl = keepLlDir is not null;
                     string baseBinDir = project.BinDirectory ?? workspace.BinDirectory;
-                    string projRuntimeVer = hasExplicitCliVersion
-                        ? invocation!.TargetVersion
-                        : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
-                    string configSubdir = GetBuildBinSubdir(isRelease, projRuntimeVer);
                     string finalOutDir = outputDir is not null
                         ? Path.GetFullPath(outputDir)
                         : Path.Combine(baseBinDir, configSubdir);
-                    string? cacheDir = outputDir is null ? Path.Combine(baseBinDir, ".cache") : null;
+                    string? cacheDir = outputDir is null ? Path.Combine(baseObjDir, configSubdir, ".cache") : null;
                     string workDir = keepLl ? Path.GetFullPath(keepLlDir!) : Path.GetFullPath(emitMetaPath);
 
                     string? rawOpt = explicitOptimize ?? project.Configuration.Optimization;
@@ -1407,7 +1438,8 @@ public static partial class MiryoCommandLine
                     {
                         forceRun = !MiryoNativeLinker.IsLinkCacheValid(
                             rootModule, emitMetaPath, finalOutDir, project.ProjectName, project.Configuration.ArtifactName,
-                            project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir, optFlag, project.Defines);
+                            project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir, optFlag, project.Defines,
+                            toolchainVersion: projRuntimeVer, trim: trimExecutable);
                     }
 
                     using var lowerStage = BeginPipelineStage(
@@ -1430,7 +1462,9 @@ public static partial class MiryoCommandLine
                         cacheDir: cacheDir,
                         cacheConfigTag: configSubdir,
                         forceRun: forceRun,
-                        defines: project.Defines);
+                        defines: project.Defines,
+                        toolchainVersion: projRuntimeVer,
+                        trim: trimExecutable);
                     lowerTimer.Stop();
                     lowerStage.Complete(lowerResult.Success, lowerTimer.Elapsed);
 
@@ -1442,7 +1476,7 @@ public static partial class MiryoCommandLine
                     }
                     else if (isBin && runNativeLink)
                     {
-                        loweredBins[project] = (rootModule, lowerResult.ModuleLlPath, lowerResult.RtLlPath, finalOutDir, cacheDir, configSubdir);
+                        loweredBins[project] = (rootModule, lowerResult.ModuleLlPath, lowerResult.RtLlPath, finalOutDir, cacheDir, configSubdir, projRuntimeVer);
                         if (!keepLl)
                         {
                             if (!string.IsNullOrEmpty(lowerResult.ModuleLlPath))
@@ -1567,7 +1601,9 @@ public static partial class MiryoCommandLine
                     cacheConfigTag: entry.ConfigSubdir,
                     onComplete: (ok, elapsed, _) => linkStage.Complete(ok, elapsed),
                     optimizationFlag: optFlag,
-                    defines: project.Defines);
+                    defines: project.Defines,
+                    toolchainVersion: entry.ToolchainVersion,
+                    trim: trimExecutable);
                 if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
                 {
                     progress?.Clear();

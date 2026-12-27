@@ -137,6 +137,66 @@ public unsealed trait Remainder<TResult, TRight>
     func Remainder(this, rhs: TRight) -> TResult;
 }
 
+public unsealed trait AdditionAssignment<TRight>
+{
+    [OperatorFunction("AdditionAssignment")]
+    func AddAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait SubtractionAssignment<TRight>
+{
+    [OperatorFunction("SubtractionAssignment")]
+    func SubAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait MultiplicationAssignment<TRight>
+{
+    [OperatorFunction("MultiplicationAssignment")]
+    func MulAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait DivisionAssignment<TRight>
+{
+    [OperatorFunction("DivisionAssignment")]
+    func DivAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait RemainderAssignment<TRight>
+{
+    [OperatorFunction("RemainderAssignment")]
+    func RemAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait BitwiseAndAssignment<TRight>
+{
+    [OperatorFunction("BitwiseAndAssignment")]
+    func BitAndAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait BitwiseOrAssignment<TRight>
+{
+    [OperatorFunction("BitwiseOrAssignment")]
+    func BitOrAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait BitwiseXorAssignment<TRight>
+{
+    [OperatorFunction("BitwiseXorAssignment")]
+    func BitXorAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait LeftShiftAssignment<TRight>
+{
+    [OperatorFunction("LeftShiftAssignment")]
+    func ShlAssign(this mut&, rhs: TRight) -> ();
+}
+
+public unsealed trait RightShiftAssignment<TRight>
+{
+    [OperatorFunction("RightShiftAssignment")]
+    func ShrAssign(this mut&, rhs: TRight) -> ();
+}
+
 public unsealed trait BitwiseAnd<TResult, TRight>
 {
     [OperatorFunction("BitwiseAnd")]

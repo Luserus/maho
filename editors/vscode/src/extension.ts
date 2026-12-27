@@ -20,28 +20,50 @@ function getHoverSettings() {
   };
 }
 
-function resolveMiryoExecutable(): string {
+function resolveConfiguredMiryoPath(): string | undefined {
   const config = vscode.workspace.getConfiguration("maho");
-  const configured = config.get<string>("miryoPath")?.trim();
+  const inspected = config.inspect<string>("miryoPath");
+  const workspaceValue =
+    inspected?.workspaceFolderValue?.trim() || inspected?.workspaceValue?.trim();
+  const userValue = inspected?.globalValue?.trim();
+
+  // Only honor workspace-scoped executable paths in trusted workspaces.
+  const raw =
+    vscode.workspace.isTrusted && workspaceValue ? workspaceValue : userValue;
+  if (!raw) {
+    return undefined;
+  }
+
+  const firstFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  if (firstFolder && raw.includes("${workspaceFolder}")) {
+    return raw.replace(/\$\{workspaceFolder\}/g, firstFolder);
+  }
+  return raw;
+}
+
+function resolveMiryoExecutable(): string {
+  const configured = resolveConfiguredMiryoPath();
   if (configured) {
     return configured;
   }
 
   const exeName = process.platform === "win32" ? "miryo.exe" : "miryo";
+  const shimName = process.platform === "win32" ? "miryo.cmd" : "miryo";
 
-  // Check workspace-local built toolchain (bin/miryo/miryo) first
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    const localMiryo = path.join(folder.uri.fsPath, "bin", "miryo", exeName);
-    if (fs.existsSync(localMiryo)) {
-      return localMiryo;
+  // Check user installation ($MIRYO_HOME or ~/.miryo / %LOCALAPPDATA%\Miryo): direct binary first, then shim.
+  const defaultMiryoHome =
+    process.platform === "win32" && process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Miryo")
+      : path.join(os.homedir(), ".miryo");
+  const miryoHome = process.env.MIRYO_HOME?.trim() || defaultMiryoHome;
+  const installedCandidates = [
+    path.join(miryoHome, "miryo", exeName),
+    path.join(miryoHome, "shims", shimName),
+  ];
+  for (const candidate of installedCandidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
     }
-  }
-
-  // Check user installation (~/.maho/bin/miryo)
-  const home = process.env.MAHO_HOME || path.join(os.homedir(), ".maho");
-  const installedMiryo = path.join(home, "bin", exeName);
-  if (fs.existsSync(installedMiryo)) {
-    return installedMiryo;
   }
 
   // Fall back to PATH

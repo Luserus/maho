@@ -1553,7 +1553,10 @@ internal sealed class SemanticTokenClassifier
         TokenKind.AmpersandAmpersand or TokenKind.VerticalBarVerticalBar or
         TokenKind.PlusPlus or TokenKind.MinusMinus or
         TokenKind.PlusEquals or TokenKind.MinusEquals or TokenKind.AsteriskEquals or
-        TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals or TokenKind.MinusGreaterThan;
+        TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals
+        or TokenKind.AmpersandEquals or TokenKind.VerticalBarEquals or TokenKind.CaretEquals
+        or TokenKind.LessThanLessThanEquals or TokenKind.GreaterThanGreaterThanEquals
+        or TokenKind.MinusGreaterThan;
 
     // --- Stage 6: Split Multiline Spans & Deduplicate Overlaps ---
 

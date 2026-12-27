@@ -53,3 +53,179 @@ public extension NUInt : ResolveIndex<NUInt>, ImplicitCast<Index<NUInt, false>>
     func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => *this;
     func ImplicitCast.ImplicitCast(this&) -> Index<NUInt, false> => new Index<NUInt, false>(*this);
 }
+
+public extension Index<Int8, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<Int8, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension Int8 : ResolveIndex<NUInt>, ImplicitCast<Index<Int8, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<Int8, false> => new Index<Int8, false>(*this);
+}
+
+public extension Index<Int16, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<Int16, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension Int16 : ResolveIndex<NUInt>, ImplicitCast<Index<Int16, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<Int16, false> => new Index<Int16, false>(*this);
+}
+
+public extension Index<Int32, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<Int32, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension Int32 : ResolveIndex<NUInt>, ImplicitCast<Index<Int32, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<Int32, false> => new Index<Int32, false>(*this);
+}
+
+public extension Index<Int64, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<Int64, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension Int64 : ResolveIndex<NUInt>, ImplicitCast<Index<Int64, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<Int64, false> => new Index<Int64, false>(*this);
+}
+
+public extension Index<Int128, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<Int128, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension Int128 : ResolveIndex<NUInt>, ImplicitCast<Index<Int128, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<Int128, false> => new Index<Int128, false>(*this);
+}
+
+public extension Index<NInt, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<NInt, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension NInt : ResolveIndex<NUInt>, ImplicitCast<Index<NInt, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<NInt, false> => new Index<NInt, false>(*this);
+}
+
+public extension Index<UInt8, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<UInt8, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension UInt8 : ResolveIndex<NUInt>, ImplicitCast<Index<UInt8, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<UInt8, false> => new Index<UInt8, false>(*this);
+}
+
+public extension Index<UInt16, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<UInt16, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension UInt16 : ResolveIndex<NUInt>, ImplicitCast<Index<UInt16, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<UInt16, false> => new Index<UInt16, false>(*this);
+}
+
+public extension Index<UInt32, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<UInt32, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension UInt32 : ResolveIndex<NUInt>, ImplicitCast<Index<UInt32, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<UInt32, false> => new Index<UInt32, false>(*this);
+}
+
+public extension Index<UInt64, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<UInt64, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension UInt64 : ResolveIndex<NUInt>, ImplicitCast<Index<UInt64, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<UInt64, false> => new Index<UInt64, false>(*this);
+}
+
+public extension Index<UInt128, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value as NUInt;
+}
+
+public extension Index<UInt128, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - (this.value as NUInt);
+}
+
+public extension UInt128 : ResolveIndex<NUInt>, ImplicitCast<Index<UInt128, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => (*this) as NUInt;
+    func ImplicitCast.ImplicitCast(this&) -> Index<UInt128, false> => new Index<UInt128, false>(*this);
+}

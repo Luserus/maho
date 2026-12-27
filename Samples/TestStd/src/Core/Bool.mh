@@ -4,6 +4,9 @@ namespace Std;
 public struct Bool : BitwiseAnd<Bool, Bool>,
                    BitwiseOr<Bool, Bool>,
                    BitwiseXor<Bool, Bool>,
+                   BitwiseAndAssignment<Bool>,
+                   BitwiseOrAssignment<Bool>,
+                   BitwiseXorAssignment<Bool>,
                    BitwiseNot<Bool>,
                    LogicalAnd<Bool, Bool>,
                    LogicalOr<Bool, Bool>,
@@ -20,6 +23,15 @@ public struct Bool : BitwiseAnd<Bool, Bool>,
 
     [IntrinsicFunction("Bool.Xor")]
     func BitwiseXor.BitwiseXor(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.BitAndAssign(Bool, Bool)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Bool) -> ();
+
+    [IntrinsicFunction("Bool.BitOrAssign(Bool, Bool)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Bool) -> ();
+
+    [IntrinsicFunction("Bool.BitXorAssign(Bool, Bool)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Bool) -> ();
 
     [IntrinsicFunction("Bool.Not")]
     func BitwiseNot.BitwiseNot(this) -> Bool;

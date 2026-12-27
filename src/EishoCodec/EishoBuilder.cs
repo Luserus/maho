@@ -316,11 +316,14 @@ public sealed class EishoBuilder
             IncludeIntrinsics = true,
             IncludeParamNames = true
         });
-        return FormatIlText(new EishoReader(eim, verifyCrc: false), rawTokens);
+        var scopes = new List<LocalScopeRow>(LocalScopes.Count);
+        for (int i = 0; i < LocalScopes.Count; i++)
+            scopes.Add(LocalScopes[i]);
+        return FormatIlText(new EishoReader(eim, verifyCrc: false), rawTokens, scopes);
     }
 
     /// <summary>Formats the <c>#IL</c> section of an <see cref="EishoReader"/> (<c>.eim</c>) into human-readable <c>.eil</c> text.</summary>
-    public static string FormatIlText(EishoReader reader, bool rawTokens = false)
+    public static string FormatIlText(EishoReader reader, bool rawTokens = false, IReadOnlyList<LocalScopeRow>? localScopes = null)
     {
         var sb = new StringBuilder();
         string modName = reader.ModuleDefs.Length > 0 ? reader.Strings.GetString(reader.ModuleDefs[0].NameStr) : "Module";
@@ -331,22 +334,12 @@ public sealed class EishoBuilder
         if (ilBytes.IsEmpty)
             return sb.ToString();
 
-        string ResolveToken(MetaToken tok)
+        Dictionary<uint, LocalScopeRow>? scopesByBody = null;
+        if (localScopes is { Count: > 0 })
         {
-            if (tok.IsNull) return "Null";
-            if (tok.Table == TableId.TypeDef && tok.Row < reader.TypeDefs.Length)
-                return reader.Strings.GetString(reader.TypeDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.FuncDef && tok.Row < reader.FuncDefs.Length)
-                return reader.Strings.GetString(reader.FuncDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.FieldDef && tok.Row < reader.FieldDefs.Length)
-                return reader.Strings.GetString(reader.FieldDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.VariantDef && tok.Row < reader.VariantDefs.Length)
-                return reader.Strings.GetString(reader.VariantDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.FuncInst && tok.Row < reader.FuncInsts.Length)
-                return reader.Strings.GetString(reader.FuncInsts[(int)tok.Row].MangledNameStr);
-            if (tok.Table == TableId.TypeInst && tok.Row < reader.TypeInsts.Length)
-                return reader.Strings.GetString(reader.TypeInsts[(int)tok.Row].MangledNameStr);
-            return tok.ToNamedString();
+            scopesByBody = new Dictionary<uint, LocalScopeRow>(localScopes.Count);
+            for (int i = 0; i < localScopes.Count; i++)
+                scopesByBody[localScopes[i].FuncBodyRow] = localScopes[i];
         }
 
         if (reader.HasTable(TableId.FuncDef) && reader.HasTable(TableId.FunctionBody))
@@ -362,8 +355,70 @@ public sealed class EishoBuilder
                 if (fb.IlLength == 0 || fb.IlOffset + fb.IlLength > (ulong)ilBytes.Length)
                     continue;
                 var body = EilReader.Decode(ilBytes.Slice((int)fb.IlOffset, (int)fb.IlLength));
-                string fnName = reader.Strings.GetString(fd.NameStr);
-                sb.Append(EilTextFormatter.FormatBody(body, fnName, ResolveToken, off => reader.UserStrings.GetString(off), rawTokens));
+                string fnName = rawTokens
+                    ? reader.Strings.GetString(fd.NameStr)
+                    : reader.ResolveDisplayToken(MetaToken.Make(TableId.FuncDef, (uint)i));
+
+                string?[]? varNames = null;
+                string?[]? varTypes = null;
+                string? returnType = null;
+                if (!rawTokens)
+                {
+                    var pSpan = reader.HasTable(TableId.ParamDef) ? reader.GetParamsOfFunc(i) : ReadOnlySpan<ParamDefRow>.Empty;
+                    uint[] localOffsets = scopesByBody is not null && scopesByBody.TryGetValue(fd.BodyRow, out var scope) && scope.NamesBlob != 0
+                        ? EilLocalNamesCodec.Decode(reader.Blobs.GetBlob(scope.NamesBlob))
+                        : [];
+                    var lvSpan = reader.HasTable(TableId.LocalVarDef) ? reader.LocalVarDefs : ReadOnlySpan<LocalVarDefRow>.Empty;
+                    if (!pSpan.IsEmpty || localOffsets.Length > 0)
+                    {
+                        varNames = new string?[body.Header.NamedVarCount];
+                        int pCount = Math.Min(pSpan.Length, Math.Min((int)body.Header.ParamCount, varNames.Length));
+                        for (int p = 0; p < pCount; p++)
+                        {
+                            if (pSpan[p].NameStr != 0)
+                                varNames[p] = reader.Strings.GetString(pSpan[p].NameStr);
+                        }
+                        for (int l = 0; l < localOffsets.Length; l++)
+                        {
+                            int slot = body.Header.ParamCount + l;
+                            if (slot < varNames.Length && localOffsets[l] != 0)
+                                varNames[slot] = reader.Strings.GetString(localOffsets[l]);
+                        }
+                    }
+
+                    if (!pSpan.IsEmpty || (!lvSpan.IsEmpty && fb.FirstLocalVar != EishoFormat.NoneIndex))
+                    {
+                        varTypes = new string?[body.Header.NamedVarCount];
+                        int pCount = Math.Min(pSpan.Length, Math.Min((int)body.Header.ParamCount, varTypes.Length));
+                        for (int p = 0; p < pCount; p++)
+                        {
+                            if (pSpan[p].TypeBlob != 0)
+                            {
+                                try { varTypes[p] = TypeSignatureFormatter.Format(reader.Blobs.GetBlob(pSpan[p].TypeBlob), reader.ResolveDisplayToken); }
+                                catch (System.IO.InvalidDataException) { }
+                            }
+                        }
+                        if (!lvSpan.IsEmpty && fb.FirstLocalVar != EishoFormat.NoneIndex)
+                        {
+                            int localCount = body.Header.NamedVarCount - body.Header.ParamCount;
+                            for (int l = 0; l < localCount; l++)
+                            {
+                                int lvIdx = (int)fb.FirstLocalVar + l;
+                                if (lvIdx < 0 || lvIdx >= lvSpan.Length) break;
+                                if (lvSpan[lvIdx].TypeBlob != 0)
+                                {
+                                    try { varTypes[body.Header.ParamCount + l] = TypeSignatureFormatter.Format(reader.Blobs.GetBlob(lvSpan[lvIdx].TypeBlob), reader.ResolveDisplayToken); }
+                                    catch (System.IO.InvalidDataException) { }
+                                }
+                            }
+                        }
+                    }
+
+                    if (fd.SignatureBlob != 0)
+                        returnType = TypeSignatureFormatter.FormatFunctionReturnType(reader.Blobs.GetBlob(fd.SignatureBlob), reader.ResolveDisplayToken);
+                }
+
+                sb.Append(EilTextFormatter.FormatBody(body, fnName, reader.ResolveDisplayToken, off => reader.UserStrings.GetString(off), rawTokens, varNames, varTypes, returnType));
                 sb.AppendLine();
             }
         }

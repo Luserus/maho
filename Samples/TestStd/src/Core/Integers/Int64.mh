@@ -6,6 +6,16 @@ public struct Int64 : Addition<Int64, Int64>,
                Multiplication<Int64, Int64>,
                Division<Int64, Int64>,
                Remainder<Int64, Int64>,
+               AdditionAssignment<Int64>,
+               SubtractionAssignment<Int64>,
+               MultiplicationAssignment<Int64>,
+               DivisionAssignment<Int64>,
+               RemainderAssignment<Int64>,
+               BitwiseAndAssignment<Int64>,
+               BitwiseOrAssignment<Int64>,
+               BitwiseXorAssignment<Int64>,
+               LeftShiftAssignment<Int64>,
+               RightShiftAssignment<Int64>,
                BitwiseAnd<Int64, Int64>,
                BitwiseOr<Int64, Int64>,
                BitwiseXor<Int64, Int64>,
@@ -49,6 +59,36 @@ public struct Int64 : Addition<Int64, Int64>,
     func Division.Divide(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.Remainder(Int64, Int64)")]
     func Remainder.Remainder(this, rhs: Int64) -> Int64;
+
+    [IntrinsicFunction("Int64.AddAssign(Int64, Int64)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.SubAssign(Int64, Int64)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.MulAssign(Int64, Int64)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.DivAssign(Int64, Int64)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.RemAssign(Int64, Int64)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.BitAndAssign(Int64, Int64)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.BitOrAssign(Int64, Int64)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.BitXorAssign(Int64, Int64)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.ShlAssign(Int64, Int64)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.ShrAssign(Int64, Int64)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: Int64) -> ();
     [IntrinsicFunction("Int64.BitwiseAnd(Int64, Int64)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.BitwiseOr(Int64, Int64)")]

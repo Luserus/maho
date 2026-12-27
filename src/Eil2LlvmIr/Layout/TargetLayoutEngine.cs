@@ -160,6 +160,8 @@ public sealed class TargetLayoutEngine
             if (td.TypeKind == TypeKind.Enum)
             {
                 bool hasPayload = false;
+                int payloadCount = 0;
+                LlvmTypeInfo? singlePayloadType = null;
                 int maxPayload = 0;
                 var variants = module.Meta.GetVariantsOfType((int)token.Row);
                 for (int i = 0; i < variants.Length; i++)
@@ -167,12 +169,16 @@ public sealed class TargetLayoutEngine
                     if (variants[i].PayloadRef != 0)
                     {
                         hasPayload = true;
-                        var pt = ResolveBlobType(variants[i].PayloadRef);
+                        payloadCount++;
+                        var pt = ResolveBlobType(variants[i].PayloadRef, typeArgs: null, genericArgInfos: genericArgInfos);
+                        singlePayloadType = pt;
                         if (pt.Size > maxPayload) maxPayload = pt.Size;
                     }
                 }
                 if (!hasPayload)
                     return new LlvmTypeInfo("i32", 4, 4, IsSigned: false);
+                if (payloadCount == 1 && singlePayloadType is { } spt)
+                    return MakeTaggedPayloadLayout(spt);
                 int payloadAligned = Math.Max(8, maxPayload);
                 return new LlvmTypeInfo($"{{ i32, [{payloadAligned} x i8] }}", 4 + payloadAligned, 4);
             }
@@ -260,11 +266,7 @@ public sealed class TargetLayoutEngine
                 return new LlvmTypeInfo($"{{ {string.Join(", ", elems.ConvertAll(e => e.LlvmType))} }}", AlignUp(offset, maxAlign), maxAlign);
             }
             case ResolvedTypeArgKind.Optional:
-            {
-                var elem = ResolveTypeArg(arg.Element!);
-                int payload = Math.Max(8, elem.IsZst ? 0 : elem.Size);
-                return new LlvmTypeInfo($"{{ i32, [{payload} x i8] }}", 4 + payload, 4);
-            }
+                return MakeTaggedPayloadLayout(ResolveTypeArg(arg.Element!));
             case ResolvedTypeArgKind.Generic:
             {
                 var bt = arg.NominalType;
@@ -765,14 +767,23 @@ public sealed class TargetLayoutEngine
                 return DynType;
             }
             case TypeSigTag.Optional:
-            {
-                var elem = DecodeOne(sig, ref pos, typeArgs);
-                int payload = Math.Max(8, elem.IsZst ? 0 : elem.Size);
-                return new LlvmTypeInfo($"{{ i32, [{payload} x i8] }}", 4 + payload, 4);
-            }
+                return MakeTaggedPayloadLayout(DecodeOne(sig, ref pos, typeArgs, genericArgInfos));
             default:
                 return PtrType;
         }
+    }
+
+    private static LlvmTypeInfo MakeTaggedPayloadLayout(LlvmTypeInfo elem)
+    {
+        if (!elem.IsZst && elem.Size > 0 &&
+            (elem.LlvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "float" or "double" or "ptr"))
+        {
+            int align = Math.Max(4, elem.Align);
+            int payOff = AlignUp(4, Math.Max(1, elem.Align));
+            return new LlvmTypeInfo($"{{ i32, {elem.LlvmType} }}", AlignUp(payOff + elem.Size, align), align);
+        }
+        int payload = Math.Max(8, elem.IsZst ? 0 : elem.Size);
+        return new LlvmTypeInfo($"{{ i32, [{payload} x i8] }}", 4 + payload, 4);
     }
 
     private static void SkipOne(ReadOnlySpan<byte> sig, ref int pos)

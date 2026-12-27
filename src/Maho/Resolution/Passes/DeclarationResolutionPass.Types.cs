@@ -747,14 +747,24 @@ internal sealed partial class DeclarationResolutionPass
         var genericParams = GetGenericParameters(targetH);
         if (typeArgs.Count < genericParams.Count)
         {
+            Dictionary<SymbolHandle, TypeRef>? defaultSubs = null;
             for (int i = typeArgs.Count; i < genericParams.Count; i++)
             {
                 var gp = context.GetGenericParameterSymbol(genericParams[i]);
                 if (gp?.DefaultType is { IsResolved: true } def)
                 {
-                    typeArgs.Add(implicitThisTarget is { } selfDef && def.ContainsSelf()
-                        ? def.SubstituteSelf(selfDef, context)
-                        : def);
+                    if (defaultSubs is null && i > 0)
+                    {
+                        defaultSubs = new Dictionary<SymbolHandle, TypeRef>();
+                        for (int j = 0; j < typeArgs.Count; j++)
+                            defaultSubs[genericParams[j]] = typeArgs[j];
+                    }
+                    var resolvedDef = defaultSubs is { Count: > 0 }
+                        ? def.Substitute(defaultSubs, implicitThisTarget, context)
+                        : (implicitThisTarget is { } selfDef && def.ContainsSelf() ? def.SubstituteSelf(selfDef, context) : def);
+                    typeArgs.Add(resolvedDef);
+                    if (defaultSubs is not null)
+                        defaultSubs[genericParams[i]] = resolvedDef;
                 }
                 else
                 {

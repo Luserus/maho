@@ -579,13 +579,10 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        string effectiveVer = hasExplicitCliVersion
-            ? invocation!.TargetVersion
-            : (runProject.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(runProject.ToolchainVersion) : defaultRuntimeVer);
         string baseBinDir = runProject.BinDirectory ?? runWorkspace?.BinDirectory ?? Path.Combine(runProject.ProjectDirectory, "bin");
         string artifactDir = outputDir is not null
             ? Path.GetFullPath(outputDir)
-            : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease, effectiveVer));
+            : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease));
         string exePath = MiryoNativeLinker.GetArtifactPath(artifactDir, runProject.ProjectName, runProject.Configuration.ArtifactName);
 
         if (!File.Exists(exePath))
