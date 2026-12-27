@@ -18,15 +18,15 @@ public sealed class CollectionExpressionTests
         public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64<v: int>; }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -48,7 +48,7 @@ public sealed class CollectionExpressionTests
         {
             data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(v: str) -> Str&'static;
+            public literal s<v: str> -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]

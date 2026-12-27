@@ -693,9 +693,9 @@ public class ToolingQueryTests : IDisposable
             public struct char : Sized;
             public struct LitKindDemo
             {
-                public literal km(v: int) => default;
-                public literal txt(v: str) => default;
-                public literal ch(v: char) => default;
+                public literal km<v: int> => default;
+                public literal txt<v: str> => default;
+                public literal ch<v: char> => default;
             }
             public func TakeCharStruct(c: char) -> () { }
             """;
@@ -1556,7 +1556,7 @@ public class ToolingQueryTests : IDisposable
                     return new Distance { meters = km };
                 }
 
-                public literal km(v: int) => Distance.FromKm(v);
+                public literal km<v: int> => Distance.FromKm(v);
             }
 
             public func TakeText(s: Str&) -> () { }

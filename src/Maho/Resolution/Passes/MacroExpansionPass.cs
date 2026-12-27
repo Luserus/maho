@@ -1043,6 +1043,33 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 return unary;
             }
 
+            case FromEndExpression fromEnd:
+            {
+                var operand = ExpandExpression(fromEnd.Operand, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(operand, fromEnd.Operand)) fromEnd.Operand = operand;
+                return fromEnd;
+            }
+
+            case RangeExpression range:
+            {
+                if (range.Start is not null)
+                {
+                    var start = ExpandExpression(range.Start, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                    if (!ReferenceEquals(start, range.Start)) range.Start = start;
+                }
+                if (range.End is not null)
+                {
+                    var end = ExpandExpression(range.End, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                    if (!ReferenceEquals(end, range.End)) range.End = end;
+                }
+                if (range.Step is not null)
+                {
+                    var step = ExpandExpression(range.Step, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                    if (!ReferenceEquals(step, range.Step)) range.Step = step;
+                }
+                return range;
+            }
+
             case ParenthesizedExpression paren:
             {
                 var inner = ExpandExpression(paren.Expression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);

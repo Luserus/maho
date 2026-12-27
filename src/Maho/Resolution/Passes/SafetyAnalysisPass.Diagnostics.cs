@@ -355,6 +355,14 @@ internal sealed partial class SafetyAnalysisPass
             case UnaryExpression unary:
                 CollectUsageFromExpr(unary.Operand, readLocals, readParams, firstEventByLocal, trackFirstEvent);
                 break;
+            case FromEndExpression fromEnd:
+                CollectUsageFromExpr(fromEnd.Operand, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case RangeExpression range:
+                if (range.Start is not null) CollectUsageFromExpr(range.Start, readLocals, readParams, firstEventByLocal, false);
+                if (range.End is not null) CollectUsageFromExpr(range.End, readLocals, readParams, firstEventByLocal, false);
+                if (range.Step is not null) CollectUsageFromExpr(range.Step, readLocals, readParams, firstEventByLocal, false);
+                break;
             case CallExpression call:
                 CollectUsageFromExpr(call.Callee, readLocals, readParams, firstEventByLocal, false);
                 foreach (var arg in call.Arguments)

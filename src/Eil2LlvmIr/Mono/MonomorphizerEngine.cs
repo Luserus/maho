@@ -160,6 +160,11 @@ public sealed class MonomorphizerEngine
             case EilOpCode.AggSlice: dst.EmitAggSlice(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0]), O(inst.Operands[1])); break;
             case EilOpCode.AggSlicePtr: dst.EmitAggSlicePtr(bb, P(inst.Dst), O(inst.Operands[0])); break;
             case EilOpCode.AggSliceLen: dst.EmitAggSliceLen(bb, P(inst.Dst), O(inst.Operands[0])); break;
+            case EilOpCode.PtrOffset: dst.EmitPtrOffset(bb, P(inst.Dst), O(inst.Operands[0]), O(inst.Operands[1]), Sub(inst.Token)); break;
+            case EilOpCode.CastBit: dst.EmitCast(bb, EilOpCode.CastBit, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token)); break;
+            case EilOpCode.CastPtr: dst.EmitCast(bb, EilOpCode.CastPtr, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token)); break;
+            case EilOpCode.CastPtrInt: dst.EmitCast(bb, EilOpCode.CastPtrInt, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token), inst.Flags); break;
+            case EilOpCode.AggUntagged: dst.EmitAggUntagged(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0])); break;
             case EilOpCode.TypeSizeOf: dst.EmitTypeQuery(bb, EilOpCode.TypeSizeOf, P(inst.Dst), Sub(inst.Token)); break;
             case EilOpCode.TypeAlignOf: dst.EmitTypeQuery(bb, EilOpCode.TypeAlignOf, P(inst.Dst), Sub(inst.Token)); break;
             case EilOpCode.TypeStrideOf: dst.EmitTypeQuery(bb, EilOpCode.TypeStrideOf, P(inst.Dst), Sub(inst.Token)); break;

@@ -27,7 +27,7 @@ public struct Cursor : Reader, Writer, Seeker
     }
 
     public func Position(this&) -> NUInt => this->pos;
-    public func Length(this&) -> NUInt => this->data.Len;
+    public func Length(this&) -> NUInt => this->data.Length;
     public func AsBytes(this&) -> UInt8[]& => this->data as UInt8[]&;
 
     public func SetPosition(this mut&, pos: NUInt) -> ()
@@ -43,10 +43,10 @@ public struct Cursor : Reader, Writer, Seeker
 
     public func Read(this mut&, dst: UInt8[] mut&) -> Result<NUInt, IoError>
     {
-        if (this->pos >= this->data.Len || dst->Length == 0)
+        if (this->pos >= this->data.Length || dst->Length == 0)
             return Result<NUInt, IoError>.Ok(0);
 
-        let avail: NUInt = this->data.Len - this->pos;
+        let avail: NUInt = this->data.Length - this->pos;
         let toCopy: NUInt = if (avail < dst->Length) { avail } else { dst->Length };
         unsafe
         {
@@ -68,7 +68,7 @@ public struct Cursor : Reader, Writer, Seeker
         while (i < n)
         {
             let b: UInt8 = src[i];
-            if (this->pos < this->data.Len)
+            if (this->pos < this->data.Length)
             {
                 let mut slice: UInt8[] mut& = this->data as UInt8[] mut&;
                 slice[this->pos] = b;
@@ -91,7 +91,7 @@ public struct Cursor : Reader, Writer, Seeker
         {
             Start => 0,
             Current => this->pos as Int64,
-            End => this->data.Len as Int64
+            End => this->data.Length as Int64
         };
         let nextPos: Int64 = basePos + offset;
         if (nextPos < 0)

@@ -577,6 +577,22 @@ public sealed class TargetLayoutEngine
             var paramTypes = new LlvmTypeInfo[paramCount];
             for (uint i = 0; i < paramCount; i++)
                 paramTypes[i] = DecodeOne(sig, ref pos, typeArgs);
+            // Instance methods owned by Str / Slice (or extensions targeting Str / Slice) receive `this&`
+            // as a thin pointer to the { ptr, len } fat slice (matching IlLowerer's borrow.shared $0).
+            // Free functions (like SliceWriteUninit(buf: T[] mut&, ...)) and non-receiver params pass { ptr, len } by value.
+            if (!fd.Flags.HasFlag(FuncFlags.Static) &&
+                fd.Flags.HasFlag(FuncFlags.HasBody) &&
+                paramCount > 0 &&
+                paramTypes[0].IsSlice)
+            {
+                string ownerName = fd.Owner.Table == TableId.TypeDef
+                    ? module.GetTypeName(fd.Owner)
+                    : (fd.Owner.Table == TableId.ExtensionDef && fd.Owner.Row < module.Meta.ExtensionDefs.Length
+                        ? module.GetTypeName(module.Meta.ExtensionDefs[(int)fd.Owner.Row].TargetTypeToken)
+                        : string.Empty);
+                if (ownerName is "Str" or "Slice" or "Std::Str" or "Std::Slice")
+                    paramTypes[0] = PtrType;
+            }
             var retType = DecodeOne(sig, ref pos, typeArgs);
             return new LlvmFuncSignature(retType, paramTypes, abi == CallingConventionKind.Default ? fd.CallingConvention : abi, isVarArgs);
         }
@@ -610,7 +626,7 @@ public sealed class TargetLayoutEngine
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0)
                     SkipOne(sig, ref pos); // lifetime
-                var inner = DecodeOne(sig, ref pos, typeArgs);
+                var inner = DecodeOne(sig, ref pos, typeArgs, genericArgInfos);
                 // Maho Str& and T[]& are fat slices { ptr, len }; Trait& / Trait mut& are dyn fat pointers { ptr, ptr }.
                 if (inner.IsSlice)
                     return SliceType;
@@ -670,8 +686,27 @@ public sealed class TargetLayoutEngine
                     decodedArgs![i] = argTy;
                 }
                 string baseName = module.GetTypeName(baseTok);
-                if (baseName is "Tuple" or "Std::Tuple" && argCount == 0)
-                    return LlvmTypeInfo.Void();
+                if (baseName is "Tuple" or "Std::Tuple")
+                {
+                    if (argCount == 0)
+                        return LlvmTypeInfo.Void();
+                    if (argCount == 1 && decodedArgs![0].LlvmType.StartsWith("{ ") && decodedArgs[0].LlvmType.EndsWith(" }"))
+                        return decodedArgs[0];
+                    var nonZst = new List<LlvmTypeInfo>(decodedArgs!.Length);
+                    int tOff = 0;
+                    int tAlign = 1;
+                    foreach (var e in decodedArgs)
+                    {
+                        if (e.IsZst) continue;
+                        int a = Math.Max(1, e.Align);
+                        tOff = AlignUp(tOff, a) + e.Size;
+                        if (a > tAlign) tAlign = a;
+                        nonZst.Add(e);
+                    }
+                    if (nonZst.Count == 0)
+                        return LlvmTypeInfo.Void();
+                    return new LlvmTypeInfo($"{{ {string.Join(", ", nonZst.ConvertAll(e => e.LlvmType))} }}", AlignUp(tOff, tAlign), tAlign);
+                }
                 if (baseName is "Slice" or "Std::Slice")
                     return SliceType;
                 if (baseName is "Function" or "Std::Function")
@@ -709,6 +744,13 @@ public sealed class TargetLayoutEngine
             case TypeSigTag.ConstExprRef:
                 _ = VarInt.ReadUInt32(sig, ref pos);
                 return PtrType;
+            case TypeSigTag.Literal:
+            {
+                pos++; // literal kind
+                uint len = VarInt.ReadUInt32(sig, ref pos);
+                pos += (int)len;
+                return LlvmTypeInfo.Void();
+            }
             case TypeSigTag.Alias:
                 _ = VarInt.ReadUInt32(sig, ref pos);
                 return DecodeOne(sig, ref pos, typeArgs);
@@ -809,6 +851,13 @@ public sealed class TargetLayoutEngine
                 _ = VarInt.ReadUInt32(sig, ref pos);
                 SkipOne(sig, ref pos);
                 break;
+            case TypeSigTag.Literal:
+            {
+                pos++; // literal kind
+                uint len = VarInt.ReadUInt32(sig, ref pos);
+                pos += (int)len;
+                break;
+            }
             default:
                 break;
         }

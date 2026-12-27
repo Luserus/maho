@@ -20,6 +20,7 @@ public struct NUInt : Addition<NUInt, NUInt>,
                BitwiseNot<NUInt>,
                Hashable,
                Equatable<NUInt>,
+               Comparable<NUInt>,
                ImplicitCast<Int128>,
                ImplicitCast<UInt64>,
                ImplicitCast<UInt128>,
@@ -97,7 +98,7 @@ public struct NUInt : Addition<NUInt, NUInt>,
     }
 
     [IntrinsicFunction("NUInt.<nu>")]
-    public literal nu(v: int);
+    public literal nu<v: int>;
 
     [IntrinsicFunction("NUInt.Cast<Int128>()")]
     func ImplicitCast.ImplicitCast(this&) -> Int128;
@@ -144,4 +145,11 @@ public struct NUInt : Addition<NUInt, NUInt>,
     [IntrinsicFunction("NUInt.Cast<Float64>()")]
     func ExplicitCast.Cast(this&) -> Float64;
 
+
+    func Comparable.Compare(this&, other: NUInt&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

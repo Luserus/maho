@@ -288,7 +288,7 @@ public sealed class LlvmModuleEmitter
                 var spec = mono.Specialize(rfBody, new MonomorphRequest
                 {
                     GenericFuncToken = rf.Token,
-                    GenericFuncPath = [rf.Module.ModuleName, rf.Module.GetString(rf.Row.NameStr)],
+                    GenericFuncPath = [rf.LlvmName],
                     Args = monoArgs,
                     ArgsAreTriviallyCopy = true,
                     ArgsAreTriviallyDrop = true

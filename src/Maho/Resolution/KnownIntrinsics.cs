@@ -100,10 +100,18 @@ internal static class KnownIntrinsics
     public const string Move = "Move";
     public const string Copy = "Copy";
 
-    // Slices and Arrays
+    // Slices, Arrays, Optional, and Ranges
     public const string Slice = "Slice";
     public const string Array = "Array";
     public const string Optional = "Optional";
+    public const string Range = "Range";
+    public const string RangeInclusive = "RangeInclusive";
+    public const string RangeFrom = "RangeFrom";
+    public const string RangeTo = "RangeTo";
+    public const string RangeToInclusive = "RangeToInclusive";
+    public const string RangeFull = "RangeFull";
+    public const string SteppingRange = "SteppingRange";
+    public const string SteppingRangeInclusive = "SteppingRangeInclusive";
 
     // Operator Full Names
     public const string OpAddition = "Addition";
@@ -303,7 +311,8 @@ internal static class KnownIntrinsics
         Transfer, Move, Copy,
         Object, Class, Struct, Enum, Function, Delegate, Tuple,
         Pointer, MutablePointer, Reference, MutableReference, ManagedReference, MutableManagedReference, Metadata,
-        Slice, Array, Optional, Throwable
+        Slice, Array, Optional, Throwable,
+        Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, SteppingRange, SteppingRangeInclusive
     ];
 
     public static readonly HashSet<string> AllKnownConstTypes =
@@ -709,6 +718,14 @@ internal static class KnownIntrinsics
             case Slice: kind = IntrinsicTypeKind.Slice; return true;
             case Array: kind = IntrinsicTypeKind.Array; return true;
             case Optional: kind = IntrinsicTypeKind.Optional; return true;
+            case Range: kind = IntrinsicTypeKind.Range; return true;
+            case RangeInclusive: kind = IntrinsicTypeKind.RangeInclusive; return true;
+            case RangeFrom: kind = IntrinsicTypeKind.RangeFrom; return true;
+            case RangeTo: kind = IntrinsicTypeKind.RangeTo; return true;
+            case RangeToInclusive: kind = IntrinsicTypeKind.RangeToInclusive; return true;
+            case RangeFull: kind = IntrinsicTypeKind.RangeFull; return true;
+            case SteppingRange: kind = IntrinsicTypeKind.SteppingRange; return true;
+            case SteppingRangeInclusive: kind = IntrinsicTypeKind.SteppingRangeInclusive; return true;
             default: kind = IntrinsicTypeKind.None; return false;
         }
     }
@@ -762,6 +779,14 @@ internal static class KnownIntrinsics
         IntrinsicTypeKind.Slice => Slice,
         IntrinsicTypeKind.Array => Array,
         IntrinsicTypeKind.Optional => Optional,
+        IntrinsicTypeKind.Range => Range,
+        IntrinsicTypeKind.RangeInclusive => RangeInclusive,
+        IntrinsicTypeKind.RangeFrom => RangeFrom,
+        IntrinsicTypeKind.RangeTo => RangeTo,
+        IntrinsicTypeKind.RangeToInclusive => RangeToInclusive,
+        IntrinsicTypeKind.RangeFull => RangeFull,
+        IntrinsicTypeKind.SteppingRange => SteppingRange,
+        IntrinsicTypeKind.SteppingRangeInclusive => SteppingRangeInclusive,
         _ => string.Empty
     };
 
@@ -969,7 +994,15 @@ internal enum IntrinsicTypeKind : byte
     Copy,
     Slice,
     Array,
-    Optional
+    Optional,
+    Range,
+    RangeInclusive,
+    RangeFrom,
+    RangeTo,
+    RangeToInclusive,
+    RangeFull,
+    SteppingRange,
+    SteppingRangeInclusive
 }
 
 /// <summary>Canonical enum identifying compiler-known <c>const</c>-only intrinsic types.</summary>

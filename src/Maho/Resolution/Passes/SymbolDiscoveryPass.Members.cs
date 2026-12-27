@@ -195,31 +195,6 @@ internal sealed partial class SymbolDiscoveryPass
         var fnHandle = ResolutionContext.GetHandle(fnSymbol);
         var paramsList = declaration.Signature.Parameters;
 
-        if (declaration.SpecialKind is SpecialFunctionKind.Literal && paramsList.Count == 1)
-        {
-            var param = paramsList[0];
-            bool hasMutOrUntagged = param.Declarator.Modifiers.Any(m =>
-                m.MatchingKind is MatchingKeywordKind.Mut or MatchingKeywordKind.Untagged);
-            if (!param.Declarator.IsReceiver &&
-                !hasMutOrUntagged &&
-                param.Declarator.Type is SimpleType simpleLiteralType &&
-                TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out var literalKind))
-            {
-                var gpKind = ToGenericParameterKind(literalKind);
-                var gpPart = context.GetScopedSymbolName(param.Declarator.Identifier).Last;
-                var gpSym = context.CreateGenericParameterSymbol(
-                    functionScope,
-                    new SymbolPart(gpPart.Text, 0, gpPart.SyntaxContext),
-                    fnSymbol,
-                    gpKind,
-                    isVariadic: false,
-                    syntax: null);
-                gpSym.LiteralParameterSyntax = param;
-                genericParameters.Add(ResolutionContext.GetHandle(gpSym));
-                return [];
-            }
-        }
-
         return DiscoverParameters(paramsList, functionScope, fnHandle);
     }
 
@@ -1043,22 +1018,6 @@ internal sealed partial class SymbolDiscoveryPass
     /// </summary>
     private SymbolPart GetSpecialFunctionSymbolName(FunctionDeclaration declaration)
     {
-        var basePart = context.GetScopedSymbolName(declaration.Signature.Identifier).Last;
-        if (declaration.SpecialKind is SpecialFunctionKind.Literal &&
-            declaration.Signature.Parameters.Count == 1)
-        {
-            var param = declaration.Signature.Parameters[0];
-            bool hasMutOrUntagged = param.Declarator.Modifiers.Any(m =>
-                m.MatchingKind is MatchingKeywordKind.Mut or MatchingKeywordKind.Untagged);
-            if (!param.Declarator.IsReceiver &&
-                !hasMutOrUntagged &&
-                param.Declarator.Type is SimpleType simpleLiteralType &&
-                TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out _))
-            {
-                return new SymbolPart(basePart.Text, basePart.Arity + 1, basePart.SyntaxContext);
-            }
-        }
-
-        return basePart;
+        return context.GetScopedSymbolName(declaration.Signature.Identifier).Last;
     }
 }

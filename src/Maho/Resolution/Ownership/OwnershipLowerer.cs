@@ -876,6 +876,16 @@ internal sealed class OwnershipLowerer
                 LowerUnaryOperator(unary, scope);
                 break;
 
+            case FromEndExpression fromEnd:
+                LowerValue(fromEnd.Operand, scope);
+                break;
+
+            case RangeExpression range:
+                if (range.Start is not null) LowerValue(range.Start, scope);
+                if (range.End is not null) LowerValue(range.End, scope);
+                if (range.Step is not null) LowerValue(range.Step, scope);
+                break;
+
             case BinaryExpression binary:
                 LowerBinaryOperator(binary, scope);
                 break;

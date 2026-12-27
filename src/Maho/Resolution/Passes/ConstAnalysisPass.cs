@@ -711,6 +711,16 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 CheckExpression(unary.Operand);
                 break;
 
+            case FromEndExpression fromEnd:
+                CheckExpression(fromEnd.Operand);
+                break;
+
+            case RangeExpression range:
+                if (range.Start is not null) CheckExpression(range.Start);
+                if (range.End is not null) CheckExpression(range.End);
+                if (range.Step is not null) CheckExpression(range.Step);
+                break;
+
             case BinaryExpression bin:
                 if (context.ResolvedTree.TryGetReference(bin, out var binOp))
                     CheckCallableConstness(binOp, bin.OperatorToken.Span, bin.GetSource() ?? currentSource, isOperator: true);

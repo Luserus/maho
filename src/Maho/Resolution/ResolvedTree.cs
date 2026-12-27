@@ -19,8 +19,26 @@ internal sealed class ResolvedTree
     private readonly Dictionary<MemberAccessExpression, int> tupleElementAccesses = [];
     private readonly Dictionary<PackIndexExpression, (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle)> packIndexAccesses = [];
     private readonly Dictionary<SyntaxNode, (MethodSymbol Method, bool IsSetter, TypeRef ValueType)> genericIndexOperators = [];
+    private readonly Dictionary<IndexExpression, List<TypeRef>> indexCallTypeArguments = [];
     private readonly Dictionary<IfExpression, bool> constIfBranchDecisions = [];
     private readonly Dictionary<ForExpression, IReadOnlyList<ConstantValue>> constForElements = [];
+    private readonly Dictionary<ForExpression, ForLoopLoweringInfo> forLoopInfos = [];
+
+    /// <summary>Resolved lowering metadata for a runtime <c>for</c> loop over <c>Iterable</c>/<c>Iterator</c>.</summary>
+    internal sealed record ForLoopLoweringInfo(
+        SymbolHandle IterateMethod,
+        SymbolHandle NextMethod,
+        TypeRef IteratorType,
+        TypeRef ItemType,
+        IReadOnlyList<TypeRef>? IterateTypeArgs = null,
+        IReadOnlyList<TypeRef>? NextTypeArgs = null);
+
+    /// <summary>Records resolved <c>Iterable</c>/<c>Iterator</c> dispatch metadata for a runtime <c>for</c> loop.</summary>
+    public void SetForLoopInfo(ForExpression forExpr, ForLoopLoweringInfo info) => forLoopInfos[forExpr] = info;
+
+    /// <summary>Attempts to retrieve resolved <c>Iterable</c>/<c>Iterator</c> dispatch metadata for a runtime <c>for</c> loop.</summary>
+    public bool TryGetForLoopInfo(ForExpression forExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ForLoopLoweringInfo? info) =>
+        forLoopInfos.TryGetValue(forExpr, out info);
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
@@ -56,6 +74,14 @@ internal sealed class ResolvedTree
     /// <summary> Attempts to retrieve resolved variadic field pack indexing metadata for <paramref name="expr"/>. </summary>
     public bool TryGetPackIndexAccess(PackIndexExpression expr, out (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle) info) =>
         packIndexAccesses.TryGetValue(expr, out info);
+
+    /// <summary> Records resolved generic type arguments for an overloaded <c>IndexerGetter</c> call. </summary>
+    public void AddIndexCallTypeArguments(IndexExpression index, List<TypeRef> typeArgs) =>
+        indexCallTypeArguments[index] = typeArgs;
+
+    /// <summary> Attempts to retrieve resolved generic type arguments for an overloaded <c>IndexerGetter</c> call. </summary>
+    public bool TryGetIndexCallTypeArguments(IndexExpression index, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<TypeRef>? typeArgs) =>
+        indexCallTypeArguments.TryGetValue(index, out typeArgs);
 
     /// <summary> Records the resolved <c>GenericGet</c>/<c>GenericGetMut</c>/<c>GenericSet</c> operator info for a postfix <c>&lt;...&gt;</c> expression. </summary>
     public void AddGenericIndexOperator(SyntaxNode site, MethodSymbol method, bool isSetter, TypeRef valueType) =>

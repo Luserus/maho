@@ -645,6 +645,32 @@ internal sealed partial class IntrinsicDiscoveryPass
     }
 
     /// <summary>
+    /// Validates the generic arity of a range intrinsic struct (<c>Range</c>, <c>RangeInclusive</c>, <c>RangeFrom</c>, <c>RangeTo</c>, <c>RangeToInclusive</c>, <c>RangeFull</c>, <c>SteppingRange</c>, <c>SteppingRangeInclusive</c>) and registers it.
+    /// </summary>
+    private void ValidateRangeType(string intrinsicName, int expectedGenericArity, Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    {
+        if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(intrinsicName))
+            return;
+
+        var entry = list[0];
+        var symbol = entry.Symbol;
+        var syntax = GetSyntax(symbol);
+        if (GetGenericParameterCount(symbol) != expectedGenericArity)
+        {
+            var span = syntax?.Name.GetSpan() ?? default;
+            context.Diagnostics.ReportIntrinsicAbiMismatch(
+                span,
+                symbol.Name.Text,
+                intrinsicName,
+                $"must have exactly {expectedGenericArity} generic parameter(s)",
+                syntax?.GetSource());
+            return;
+        }
+
+        context.DiscoveredIntrinsics.Register(intrinsicName, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+    }
+
+    /// <summary>
     /// Checks whether the given type syntax resolves to either a pointer or reference to the expected target type.
     /// </summary>
     private bool IsPointerOrReferenceTo(TypeSyntax? syntax, Scope scope, SymbolHandle expectedTargetHandle, GenericParameterSymbol? genericParam = null) =>

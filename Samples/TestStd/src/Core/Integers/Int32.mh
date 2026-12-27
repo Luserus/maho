@@ -22,6 +22,7 @@ public struct Int32 : Addition<Int32, Int32>,
                BitwiseNot<Int32>,
                Hashable,
                Equatable<Int32>,
+               Comparable<Int32>,
                ImplicitCast<Int64>,
                ImplicitCast<Int128>,
                ImplicitCast<NInt>,
@@ -105,7 +106,7 @@ func Hashable.Hash(this&) -> UInt64
     }
 
     [IntrinsicFunction("Int32.<i32>")]
-    public literal i32(v: int);
+    public literal i32<v: int>;
 
 
     public func Abs(this) -> Int32
@@ -234,4 +235,11 @@ func Hashable.Hash(this&) -> UInt64
     [IntrinsicFunction("Int32.Cast<Float32>()")]
     func ExplicitCast.Cast(this&) -> Float32;
 
+
+    func Comparable.Compare(this&, other: Int32&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

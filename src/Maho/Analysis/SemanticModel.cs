@@ -558,6 +558,29 @@ public sealed partial class SemanticModel
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
     /// <returns>Hover tooltip information, or <see langword="null"/> if no symbol or typed expression is found at the position.</returns>
+    private HoverTypeVerbosity activeParamVerbosity = HoverTypeVerbosity.Full;
+    private HoverTypeVerbosity activeReturnVerbosity = HoverTypeVerbosity.Full;
+
+    /// <summary>
+    /// LSP Hover with configurable parameter and return type qualification verbosity.
+    /// </summary>
+    public HoverInfo? GetHover(int line, int column, HoverTypeVerbosity parameterTypeVerbosity, HoverTypeVerbosity returnTypeVerbosity)
+    {
+        var prevParam = activeParamVerbosity;
+        var prevRet = activeReturnVerbosity;
+        activeParamVerbosity = parameterTypeVerbosity;
+        activeReturnVerbosity = returnTypeVerbosity;
+        try
+        {
+            return GetHover(line, column);
+        }
+        finally
+        {
+            activeParamVerbosity = prevParam;
+            activeReturnVerbosity = prevRet;
+        }
+    }
+
     public HoverInfo? GetHover(int line, int column)
     {
         if (FindMacroSiteAt(line, column) is { } macroSite)

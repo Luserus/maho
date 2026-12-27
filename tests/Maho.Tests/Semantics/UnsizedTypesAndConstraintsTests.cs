@@ -62,7 +62,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Unsized")] public trait Unsized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
+            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s<v: str> -> Str&'static; }
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute OperatorFunction(name: Str);
             """;
@@ -204,9 +204,9 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Sized")] public trait Sized : Layout;
             [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
-            [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
-            [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
-            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+            [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
+            [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
+            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
 
             public trait AddressOf<TReturn>
             {
@@ -229,7 +229,7 @@ public sealed class UnsizedTypesAndConstraintsTests
 
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
+            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s<v: str> -> Str&'static; }
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
             public trait Deref<TReturn>

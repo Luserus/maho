@@ -66,6 +66,8 @@ public enum TokenKind
 
     // Combined operators
     ColonColon, // '::'
+    DotDot, // '..'
+    DotDotEquals, // '..='
     DotDotDot, // '...'
     EqualsEquals, // '=='
     ExclamationEquals, // '!='

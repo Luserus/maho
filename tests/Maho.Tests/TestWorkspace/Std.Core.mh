@@ -209,7 +209,7 @@ struct Char : Equality<Bool, Char>,
     func ExplicitCast.Cast(this&) -> UInt32;
 
     [IntrinsicFunction("Char.<c>")]
-    public literal c(v: char);
+    public literal c<v: char>;
 }
 
 [IntrinsicType("Int8")]
@@ -273,7 +273,7 @@ struct Int8 : Addition<Int8, Int8>,
     func BitwiseNot.BitwiseNot(this) -> Int8;
 
     [IntrinsicFunction("Int8.<i8>")]
-    public literal i8(v: int);
+    public literal i8<v: int>;
 }
 
 [IntrinsicType("Int16")]
@@ -337,7 +337,7 @@ struct Int16 : Addition<Int16, Int16>,
     func BitwiseNot.BitwiseNot(this) -> Int16;
 
     [IntrinsicFunction("Int16.<i16>")]
-    public literal i16(v: int);
+    public literal i16<v: int>;
 }
 
 [IntrinsicType("Int64")]
@@ -422,7 +422,7 @@ struct Int64 : Addition<Int64, Int64>,
     }
 
     [IntrinsicFunction("Int64.<i64>")]
-    public literal i64(v: int);
+    public literal i64<v: int>;
 }
 
 [IntrinsicType("Int128")]
@@ -486,7 +486,7 @@ struct Int128 : Addition<Int128, Int128>,
     func BitwiseNot.BitwiseNot(this) -> Int128;
 
     [IntrinsicFunction("Int128.<i128>")]
-    public literal i128(v: int);
+    public literal i128<v: int>;
 }
 
 [IntrinsicType("NInt")]
@@ -550,7 +550,7 @@ struct NInt : Addition<NInt, NInt>,
     func BitwiseNot.BitwiseNot(this) -> NInt;
 
     [IntrinsicFunction("NInt.<ni>")]
-    public literal ni(v: int);
+    public literal ni<v: int>;
 }
 
 [IntrinsicType("UInt8")]
@@ -632,7 +632,7 @@ struct UInt8 : Addition<UInt8, UInt8>,
     }
 
     [IntrinsicFunction("UInt8.<u8>")]
-    public literal u8(v: int);
+    public literal u8<v: int>;
 }
 
 [IntrinsicType("UInt16")]
@@ -690,7 +690,7 @@ struct UInt16 : Addition<UInt16, UInt16>,
     func BitwiseNot.BitwiseNot(this) -> UInt16;
 
     [IntrinsicFunction("UInt16.<u16>")]
-    public literal u16(v: int);
+    public literal u16<v: int>;
 }
 
 [IntrinsicType("UInt32")]
@@ -772,7 +772,7 @@ struct UInt32 : Addition<UInt32, UInt32>,
     }
 
     [IntrinsicFunction("UInt32.<u32>")]
-    public literal u32(v: int);
+    public literal u32<v: int>;
 }
 
 [IntrinsicType("UInt64")]
@@ -854,7 +854,7 @@ struct UInt64 : Addition<UInt64, UInt64>,
     }
 
     [IntrinsicFunction("UInt64.<u64>")]
-    public literal u64(v: int);
+    public literal u64<v: int>;
 }
 
 [IntrinsicType("UInt128")]
@@ -912,7 +912,7 @@ struct UInt128 : Addition<UInt128, UInt128>,
     func BitwiseNot.BitwiseNot(this) -> UInt128;
 
     [IntrinsicFunction("UInt128.<u128>")]
-    public literal u128(v: int);
+    public literal u128<v: int>;
 }
 
 [IntrinsicType("NUInt")]
@@ -1014,7 +1014,7 @@ struct NUInt : Addition<NUInt, NUInt>,
     }
 
     [IntrinsicFunction("NUInt.<nu>")]
-    public literal nu(v: int);
+    public literal nu<v: int>;
 }
 
 [IntrinsicType("Float16")]
@@ -1060,7 +1060,7 @@ struct Float16 : Addition<Float16, Float16>,
     func UnaryPositive.Positive(this) -> Float16;
 
     [IntrinsicFunction("Float16.<f16>")]
-    public literal f16(v: float);
+    public literal f16<v: float>;
 }
 
 [IntrinsicType("Float32")]
@@ -1106,7 +1106,7 @@ struct Float32 : Addition<Float32, Float32>,
     func UnaryPositive.Positive(this) -> Float32;
 
     [IntrinsicFunction("Float32.<f32>")]
-    public literal f32(v: float);
+    public literal f32<v: float>;
 }
 
 [IntrinsicType("Float64")]
@@ -1152,7 +1152,7 @@ struct Float64 : Addition<Float64, Float64>,
     func UnaryPositive.Positive(this) -> Float64;
 
     [IntrinsicFunction("Float64.<f64>")]
-    public literal f64(v: float);
+    public literal f64<v: float>;
 }
 
 [IntrinsicType("Float128")]
@@ -1198,7 +1198,7 @@ struct Float128 : Addition<Float128, Float128>,
     func UnaryPositive.Positive(this) -> Float128;
 
     [IntrinsicFunction("Float128.<f128>")]
-    public literal f128(v: float);
+    public literal f128<v: float>;
 }
 
 [IntrinsicType("Metadata")]
@@ -1464,7 +1464,7 @@ struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>, Hashable, Equa
     internal data: UInt8[];
 
     [IntrinsicFunction("Str.<s>")]
-    public literal s(v: str) -> Str&'static;
+    public literal s<v: str> -> Str&'static;
 
     [IntrinsicFunction("Str.Cast<UInt8[]&>()")]
     func ExplicitCast.Cast(this&) -> UInt8[]&;
@@ -1837,7 +1837,7 @@ struct Int32 : Addition<Int32, Int32>,
     }
 
     [IntrinsicFunction("Int32.<i32>")]
-    public literal i32(v: int);
+    public literal i32<v: int>;
 
 
     public func Abs(this) -> Int32

@@ -1,19 +1,50 @@
 namespace Std;
 
 [IntrinsicType("Bool")]
-public struct Bool;
-
-public extension Bool
+public struct Bool : BitwiseAnd<Bool, Bool>,
+                   BitwiseOr<Bool, Bool>,
+                   BitwiseXor<Bool, Bool>,
+                   BitwiseNot<Bool>,
+                   LogicalAnd<Bool, Bool>,
+                   LogicalOr<Bool, Bool>,
+                   LogicalNot<Bool>,
+                   Equality<Bool, Bool>,
+                   Inequality<Bool, Bool>,
+                   Comparable<Bool>
 {
     [IntrinsicFunction("Bool.And")]
-    func And(a: Bool, b: Bool) -> Bool;
+    func BitwiseAnd.BitwiseAnd(this, b: Bool) -> Bool;
 
     [IntrinsicFunction("Bool.Or")]
-    func Or(a: Bool, b: Bool) -> Bool;
+    func BitwiseOr.BitwiseOr(this, b: Bool) -> Bool;
 
     [IntrinsicFunction("Bool.Xor")]
-    func Xor(a: Bool, b: Bool) -> Bool;
+    func BitwiseXor.BitwiseXor(this, b: Bool) -> Bool;
 
     [IntrinsicFunction("Bool.Not")]
-    func Not(a: Bool) -> Bool;
+    func BitwiseNot.BitwiseNot(this) -> Bool;
+
+    [IntrinsicFunction("Bool.LogicalAnd")]
+    func LogicalAnd.LogicalAnd(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.LogicalOr")]
+    func LogicalOr.LogicalOr(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.LogicalNot")]
+    func LogicalNot.LogicalNot(this) -> Bool;
+
+    [IntrinsicFunction("Bool.Equality")]
+    func Equality.Equality(this, rhs: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.Inequality")]
+    func Inequality.Inequality(this, rhs: Bool) -> Bool;
+
+    func Comparable.Compare(this&, other: Bool&) -> Ordering
+    {
+        let a: Bool = *this;
+        let b: Bool = *other;
+        if (a == b) { return Ordering.Equal; }
+        if (b) { return Ordering.Less; }
+        return Ordering.Greater;
+    }
 }

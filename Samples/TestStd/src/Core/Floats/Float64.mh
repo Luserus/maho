@@ -14,6 +14,7 @@ public struct Float64 : Addition<Float64, Float64>,
                  GreaterThanOrEqual<Bool, Float64>,
                  UnaryNegation<Float64>,
                  UnaryPositive<Float64>,
+                 Comparable<Float64>,
                ImplicitCast<Float128>,
                ExplicitCast<Int8>,
                ExplicitCast<Int16>,
@@ -58,7 +59,7 @@ public struct Float64 : Addition<Float64, Float64>,
     func UnaryPositive.Positive(this) -> Float64;
 
     [IntrinsicFunction("Float64.<f64>")]
-    public literal f64(v: float);
+    public literal f64<v: float>;
 
     [IntrinsicFunction("Float64.Cast<Float128>()")]
     func ImplicitCast.ImplicitCast(this&) -> Float128;
@@ -124,4 +125,19 @@ public struct Float64 : Addition<Float64, Float64>,
     public const MaxValue: Float64 = Std.Memory.Transmute::<UInt64, Float64>(Float64.MaxValueBits);
     public const MinPositiveNormal: Float64 = Std.Memory.Transmute::<UInt64, Float64>(Float64.MinPositiveNormalBits);
     public const Epsilon: Float64 = Std.Memory.Transmute::<UInt64, Float64>(Float64.EpsilonBits);
+
+    func Comparable.Compare(this&, other: Float64&) -> Ordering
+    {
+        let aBits: UInt64 = Std.Memory.Transmute::<Float64, UInt64>(*this);
+        let bBits: UInt64 = Std.Memory.Transmute::<Float64, UInt64>(*other);
+        let signMask: UInt64 = 0x8000000000000000;
+        let allOnes: UInt64 = 0xFFFFFFFFFFFFFFFF;
+        let aMask: UInt64 = if ((aBits & signMask) != 0) { allOnes } else { signMask };
+        let bMask: UInt64 = if ((bBits & signMask) != 0) { allOnes } else { signMask };
+        let aKey: UInt64 = aBits ^ aMask;
+        let bKey: UInt64 = bBits ^ bMask;
+        if (aKey < bKey) { return Ordering.Less; }
+        if (aKey > bKey) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

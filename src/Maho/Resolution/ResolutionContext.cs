@@ -68,6 +68,7 @@ internal sealed partial class ResolutionContext
     internal bool IsPhase1Staging { get; init; }
     internal bool IsMetadataOnly { get; init; }
     public HashSet<string> DeriveHelperAttributes { get; } = new(StringComparer.Ordinal);
+    public Dictionary<SymbolHandle, TypeRef> OpaqueReturnConcreteTypes { get; } = [];
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
     public List<UnionVariantSymbol> UnionVariantSymbols { get; } = [];
 

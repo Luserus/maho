@@ -279,7 +279,7 @@ public struct Command
             _ => { }
         };
 
-        let argCount: NUInt = this->args.Len;
+        let argCount: NUInt = this->args.Length;
         let mut argPtrs: List<UInt8*> = List<UInt8*>.WithCapacity(argCount);
         let mut argLens: List<NUInt> = List<NUInt>.WithCapacity(argCount);
         let mut i: NUInt = 0;

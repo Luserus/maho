@@ -1,0 +1,55 @@
+namespace Std;
+
+// Resolves an index value (either from the start or relative to length) into a concrete offset.
+public unsealed trait ResolveIndex<T>
+{
+    func Resolve(this&, length: T) -> T;
+}
+
+// Compile-time specialized index offset. When FromEnd is true, offsets count backwards from length.
+public struct Index<T, FromEnd: const Bool = false> : Constructor<T>
+    where T : Struct, Sized
+{
+    public value: T;
+
+    func Constructor.Init(this mut&, value: T) -> ()
+    {
+        this.value = value;
+    }
+
+    public func IsFromEnd(this&) -> Bool => FromEnd;
+}
+
+public extension<T, FromEnd: const Bool> Index<T, FromEnd> : Equatable<Index<T, FromEnd>>
+    where T : Struct, Sized, Equatable<T>
+{
+    func Equatable.Equals(this&, other: Index<T, FromEnd>&) -> Bool
+    {
+        return this.value.Equals(&other.value);
+    }
+}
+
+public extension<T, FromEnd: const Bool> Index<T, FromEnd> : Comparable<Index<T, FromEnd>>
+    where T : Struct, Sized, Comparable<T>
+{
+    func Comparable.Compare(this&, other: Index<T, FromEnd>&) -> Ordering
+    {
+        return this.value.Compare(&other.value);
+    }
+}
+
+public extension Index<NUInt, false> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => this.value;
+}
+
+public extension Index<NUInt, true> : ResolveIndex<NUInt>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => length - this.value;
+}
+
+public extension NUInt : ResolveIndex<NUInt>, ImplicitCast<Index<NUInt, false>>
+{
+    func ResolveIndex.Resolve(this&, length: NUInt) -> NUInt => *this;
+    func ImplicitCast.ImplicitCast(this&) -> Index<NUInt, false> => new Index<NUInt, false>(*this);
+}

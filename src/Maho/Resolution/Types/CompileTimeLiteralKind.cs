@@ -13,7 +13,10 @@ internal enum CompileTimeLiteralKind : byte
     Str,
 
     /// <summary>Character literal (e.g. 'c').</summary>
-    Char
+    Char,
+
+    /// <summary>Boolean literal (<c>true</c> or <c>false</c>).</summary>
+    Bool
 }
 
 

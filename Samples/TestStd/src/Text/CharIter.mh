@@ -1,0 +1,44 @@
+namespace Std.Text;
+
+// Forward UTF-8 Unicode scalar iterator over a borrowed byte slice (tracks current byte offset).
+public struct CharIter<'a>
+{
+    internal bytes: UInt8[]&'a;
+    internal pos: NUInt;
+
+    public ByteOffset: NUInt { get { return this.pos; } }
+    public IsAtEnd: Bool { get { return this.pos >= this.bytes.Length; } }
+
+    public func FromBytes<'b>(bytes: UInt8[]&'b) -> CharIter<'b>
+    {
+        return new CharIter<'b> { bytes = bytes, pos = 0 };
+    }
+
+    public func FromStr<'b>(text: Str&'b) -> CharIter<'b>
+    {
+        return new CharIter<'b> { bytes = text as UInt8[]&, pos = 0 };
+    }
+
+    public func Peek(this&) -> Optional<Char>
+    {
+        let mut nextIdx: NUInt = this.pos;
+        return Char.DecodeUtf8At(this.bytes, this.pos, &nextIdx);
+    }
+
+    public func Next(this mut&) -> Optional<Char>
+    {
+        let mut nextIdx: NUInt = this.pos;
+        let decoded: Optional<Char> = Char.DecodeUtf8At(this.bytes, this.pos, &nextIdx);
+        match (decoded)
+        {
+            Some(_) => { this.pos = nextIdx; },
+            None =>
+            {
+                if (this.pos < this.bytes.Length)
+                    this.pos = this.pos + 1;
+            }
+        };
+        return decoded;
+    }
+}
+

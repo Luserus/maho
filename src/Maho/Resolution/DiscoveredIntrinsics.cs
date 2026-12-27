@@ -16,7 +16,7 @@ internal sealed class DiscoveredIntrinsics
     private readonly Dictionary<string, (SymbolHandle Handle, SourceText? Source, TextSpan Span)> constIntrinsics =
         new(StringComparer.Ordinal);
 
-    private readonly SymbolHandle[] handlesByKind = new SymbolHandle[(int)IntrinsicTypeKind.Optional + 1];
+    private readonly SymbolHandle[] handlesByKind = new SymbolHandle[(int)IntrinsicTypeKind.SteppingRangeInclusive + 1];
     private readonly Dictionary<SymbolHandle, IntrinsicTypeKind> kindByHandle = [];
     private readonly SymbolHandle[] constHandlesByKind = new SymbolHandle[(int)IntrinsicConstTypeKind.Target + 1];
     private readonly Dictionary<SymbolHandle, IntrinsicConstTypeKind> constKindByHandle = [];

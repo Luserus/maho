@@ -846,6 +846,7 @@ public static partial class MiryoCommandLine
     {
         string? colorMode = invocation?.ColorMode;
         string? sub = null;
+        string? targetVersion = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -856,13 +857,15 @@ public static partial class MiryoCommandLine
                 colorMode = arg[(arg.IndexOf('=') + 1)..].ToLowerInvariant();
             else if (!arg.StartsWith('-') && sub is null)
                 sub = arg.ToLowerInvariant();
+            else if (!arg.StartsWith('-') && targetVersion is null)
+                targetVersion = arg;
         }
 
         bool useColors = ShouldUseColors(colorMode);
 
-        if (sub != "shutdown")
+        if (sub is not ("shutdown" or "restart"))
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: invalid arguments for compiler-server. Usage: miryo compiler-server shutdown [--color[=<mode>]]");
+            stderr.WriteLine($"{FormatError("error", useColors)}: invalid arguments for compiler-server. Usage: miryo compiler-server <shutdown|restart> [version] [--color[=<mode>]]");
             return 1;
         }
 
@@ -873,7 +876,9 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        var smArgs = new List<string> { "shutdown" };
+        var smArgs = new List<string> { sub };
+        if (!string.IsNullOrWhiteSpace(targetVersion))
+            smArgs.Add(targetVersion);
         if (!string.IsNullOrEmpty(colorMode))
             smArgs.Add($"--color={colorMode}");
 
@@ -1029,6 +1034,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  uninstall [options]      Uninstall miryo (optionally purge SDK and PATH entries)");
         writer.WriteLine("  clean [path]             Remove build artifact directories (target/, bin/, obj/)");
         writer.WriteLine("  compiler-server shutdown Stop all compiler daemons owned by this user");
+        writer.WriteLine("  compiler-server restart  Restart compiler daemon(s) from the current executable");
         writer.WriteLine();
         writer.WriteLine("Properties:");
         writer.WriteLine("  [v: <version>]           Specify target major.minor toolchain version (e.g. [v: 0.2])");

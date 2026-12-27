@@ -1,0 +1,236 @@
+using Std.Memory;
+using Std.Collections;
+
+namespace Std.Text;
+
+// Locale-independent byte/ASCII comparison, search, trim, and split helpers for UTF-8 text slices.
+public struct TextOps
+{
+    public func EqualsBytes(lhs: UInt8[]&, rhs: UInt8[]&, comparison: StringComparison) -> Bool
+    {
+        if (lhs.Length != rhs.Length)
+            return false;
+        return TextOps.CompareBytes(lhs, rhs, comparison) == 0;
+    }
+
+    public func CompareBytes(lhs: UInt8[]&, rhs: UInt8[]&, comparison: StringComparison) -> Int32
+    {
+        let minLen: NUInt = if (lhs.Length < rhs.Length) { lhs.Length } else { rhs.Length };
+        let ignoreCase: Bool = match (comparison)
+        {
+            OrdinalIgnoreCase => true,
+            _ => false
+        };
+
+        let mut i: NUInt = 0;
+        while (i < minLen)
+        {
+            let mut a: UInt8 = lhs[i];
+            let mut b: UInt8 = rhs[i];
+            if (ignoreCase)
+            {
+                a = Ascii.ToLower(a);
+                b = Ascii.ToLower(b);
+            }
+            if (a < b) { return -1; }
+            if (a > b) { return 1; }
+            i = i + 1;
+        }
+        if (lhs.Length < rhs.Length) { return -1; }
+        if (lhs.Length > rhs.Length) { return 1; }
+        return 0;
+    }
+
+    public func FindChar(bytes: UInt8[]&, needle: Char) -> Optional<NUInt>
+    {
+        let cp: UInt32 = needle as UInt32;
+        if (cp <= 0x7F)
+        {
+            let target: UInt8 = cp as UInt8;
+            let mut i: NUInt = 0;
+            while (i < bytes.Length)
+            {
+                if (bytes[i] == target)
+                    return Optional<NUInt>.Some(i);
+                i = i + 1;
+            }
+            return Optional<NUInt>.None;
+        }
+
+        let mut idx: NUInt = 0;
+        while (idx < bytes.Length)
+        {
+            let mut nextIdx: NUInt = idx + 1;
+            let decoded: Optional<Char> = Char.DecodeUtf8At(bytes, idx, &nextIdx);
+            let matched: Bool = match (decoded)
+            {
+                Some(ch) => (ch as UInt32) == cp,
+                None => false
+            };
+            if (matched)
+                return Optional<NUInt>.Some(idx);
+            idx = nextIdx;
+        }
+        return Optional<NUInt>.None;
+    }
+
+    public func TrimBounds(bytes: UInt8[]&, trimStart: Bool, trimEnd: Bool, outStart: NUInt mut&, outEnd: NUInt mut&) -> ()
+    {
+        let mut s: NUInt = 0;
+        let mut e: NUInt = bytes.Length;
+        if (trimStart)
+        {
+            while (s < e && Ascii.IsWhitespace(bytes[s]))
+                s = s + 1;
+        }
+        if (trimEnd)
+        {
+            while (e > s && Ascii.IsWhitespace(bytes[e - 1]))
+                e = e - 1;
+        };
+        *outStart = s;
+        *outEnd = e;
+    }
+
+    public func StartsWith(bytes: UInt8[]&, prefix: UInt8[]&, comparison: StringComparison) -> Bool
+    {
+        if (prefix.Length > bytes.Length)
+            return false;
+        let ignoreCase: Bool = match (comparison)
+        {
+            OrdinalIgnoreCase => true,
+            _ => false
+        };
+        let mut i: NUInt = 0;
+        while (i < prefix.Length)
+        {
+            let mut a: UInt8 = bytes[i];
+            let mut b: UInt8 = prefix[i];
+            if (ignoreCase)
+            {
+                a = Ascii.ToLower(a);
+                b = Ascii.ToLower(b);
+            }
+            if (a != b)
+                return false;
+            i = i + 1;
+        }
+        return true;
+    }
+
+    public func EndsWith(bytes: UInt8[]&, suffix: UInt8[]&, comparison: StringComparison) -> Bool
+    {
+        if (suffix.Length > bytes.Length)
+            return false;
+        let offset: NUInt = bytes.Length - suffix.Length;
+        let ignoreCase: Bool = match (comparison)
+        {
+            OrdinalIgnoreCase => true,
+            _ => false
+        };
+        let mut i: NUInt = 0;
+        while (i < suffix.Length)
+        {
+            let mut a: UInt8 = bytes[offset + i];
+            let mut b: UInt8 = suffix[i];
+            if (ignoreCase)
+            {
+                a = Ascii.ToLower(a);
+                b = Ascii.ToLower(b);
+            }
+            if (a != b)
+                return false;
+            i = i + 1;
+        }
+        return true;
+    }
+
+    public func Contains(haystack: UInt8[]&, needle: UInt8[]&, comparison: StringComparison) -> Bool
+    {
+        if (needle.Length == 0)
+            return true;
+        if (needle.Length > haystack.Length)
+            return false;
+        let ignoreCase: Bool = match (comparison)
+        {
+            OrdinalIgnoreCase => true,
+            _ => false
+        };
+        let limit: NUInt = haystack.Length - needle.Length;
+        let mut start: NUInt = 0;
+        while (start <= limit)
+        {
+            let mut j: NUInt = 0;
+            let mut matched: Bool = true;
+            while (j < needle.Length && matched)
+            {
+                let mut a: UInt8 = haystack[start + j];
+                let mut b: UInt8 = needle[j];
+                if (ignoreCase)
+                {
+                    a = Ascii.ToLower(a);
+                    b = Ascii.ToLower(b);
+                }
+                if (a != b)
+                    matched = false;
+                j = j + 1;
+            }
+            if (matched)
+                return true;
+            start = start + 1;
+        }
+        return false;
+    }
+
+    public func SplitByte(bytes: UInt8[]&, delim: UInt8, options: StringSplitOptions) -> List<String>
+    {
+        let trim: Bool = match (options)
+        {
+            TrimEntries => true,
+            RemoveEmptyAndTrim => true,
+            _ => false
+        };
+        let dropEmpty: Bool = match (options)
+        {
+            RemoveEmptyEntries => true,
+            RemoveEmptyAndTrim => true,
+            _ => false
+        };
+
+        let mut parts: List<String> = new List<String>();
+        let mut start: NUInt = 0;
+        let mut i: NUInt = 0;
+        while (i <= bytes.Length)
+        {
+            if (i == bytes.Length || bytes[i] == delim)
+            {
+                let mut s: NUInt = start;
+                let mut e: NUInt = i;
+                if (trim)
+                {
+                    while (s < e && Ascii.IsWhitespace(bytes[s])) { s = s + 1; }
+                    while (e > s && Ascii.IsWhitespace(bytes[e - 1])) { e = e - 1; }
+                }
+                if (!dropEmpty || e > s)
+                {
+                    let mut seg: String = new String();
+                    if (e > s)
+                    {
+                        seg.Reserve(e - s);
+                        let mut k: NUInt = s;
+                        while (k < e)
+                        {
+                            seg.PushByte(bytes[k]);
+                            k = k + 1;
+                        }
+                    }
+                    parts.Add(seg);
+                }
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+        return parts;
+    }
+}
+

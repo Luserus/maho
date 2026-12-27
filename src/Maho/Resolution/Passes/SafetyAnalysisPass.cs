@@ -544,6 +544,16 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 break;
             }
 
+            case FromEndExpression fromEnd:
+                CheckExpression(fromEnd.Operand, isAssignmentLhs: false);
+                break;
+
+            case RangeExpression range:
+                if (range.Start is not null) CheckExpression(range.Start, isAssignmentLhs: false);
+                if (range.End is not null) CheckExpression(range.End, isAssignmentLhs: false);
+                if (range.Step is not null) CheckExpression(range.Step, isAssignmentLhs: false);
+                break;
+
             case AssignmentExpression assign:
                 CheckExpression(assign.LhsExpression, isAssignmentLhs: true);
                 CheckExpression(assign.RhsExpression, isAssignmentLhs: false);

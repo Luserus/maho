@@ -182,7 +182,18 @@ internal sealed partial class IlLowerer
                         return false; // Overloaded indexer; handled as call in LowerExpr / Assignment
                     }
                     var arrPlace = LowerToPlace(s, ref bb, idx.Expression, out var arrType);
-                    var indexOp = LowerExpr(s, ref bb, idx.Index);
+                    EilOperand indexOp;
+                    if (idx.Index is FromEndExpression fe)
+                    {
+                        var sliceVal = s.ReadPlace(arrPlace, arrType);
+                        uint lenVar = s.AllocTemp(bb);
+                        s.Body.EmitAggSliceLen(bb, EilPlace.Var(lenVar), sliceVal);
+                        indexOp = LowerIndexBoundExpr(s, ref bb, fe, EilOperand.MoveVar(lenVar));
+                    }
+                    else
+                    {
+                        indexOp = LowerExpr(s, ref bb, idx.Index);
+                    }
                     place = arrPlace.WithProj(EilPlaceProj.ArrayIndex(indexOp));
                     placeType = arrType.SpecialType switch
                     {
@@ -263,10 +274,12 @@ internal sealed partial class IlLowerer
         return refTok;
     }
 
-    private static MetaToken ResolveVariantToken(LoweringContext ctx, SymbolHandle handle)
+    internal static MetaToken ResolveVariantToken(LoweringContext ctx, SymbolHandle handle)
     {
         if (ctx.SymbolTokens.TryGetValue(handle, out var tok))
             return tok;
+        if (ctx.ExternalMemberRefs.TryGetValue(handle, out var existing))
+            return existing;
         var sym = ctx.Resolution.GetSymbol(handle);
         if (sym is null)
             return MetaToken.Null;
@@ -297,7 +310,7 @@ internal sealed partial class IlLowerer
         return MetaToken.Null;
     }
 
-    private static MetaToken ResolveTypeRefToken(LoweringContext ctx, TypeRef tref, bool isMethod)
+    internal static MetaToken ResolveTypeRefToken(LoweringContext ctx, TypeRef tref, bool isMethod)
     {
         if (tref.IsEmptyTuple)
             return GetUnitTypeToken(ctx);
@@ -372,25 +385,63 @@ internal sealed partial class IlLowerer
 
     private static EilOperand LowerBuiltInLiteral(LoweringContext ctx, LiteralExpression lit, string? intrSig)
     {
+        var exprType = ctx.Resolution.GetExpressionType(lit);
         if (lit.Literal.Kind is TokenKind.Integer or TokenKind.SuffixedInteger)
         {
             if (intrSig is not null && intrSig.StartsWith("Float", StringComparison.Ordinal))
-                return EilOperand.Constant(EilConst.Float64(ctx.F64TypeToken, double.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double dv) ? dv : 0.0));
+            {
+                double dv = double.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsedD) ? parsedD : 0.0;
+                if (TryResolveScalarLiteralToken(ctx, exprType, out var floatTok, out var floatKind))
+                {
+                    if (floatKind == IntrinsicTypeKind.Float32)
+                        return EilOperand.Constant(EilConst.Float32(floatTok, (float)dv));
+                    if (floatKind == IntrinsicTypeKind.Float16)
+                        return EilOperand.Constant(EilConst.Float16(floatTok, (Half)dv));
+                    if (floatKind == IntrinsicTypeKind.Float64)
+                        return EilOperand.Constant(EilConst.Float64(floatTok, dv));
+                }
+                return EilOperand.Constant(EilConst.Float64(ctx.F64TypeToken, dv));
+            }
             if (TryParseInt(lit.ValueWithoutSuffix, out long v, out bool isUnsignedWide))
             {
                 MetaToken typeTok;
-                if (isUnsignedWide && !ctx.U64TypeToken.IsNull)
+                if (TryResolveScalarLiteralToken(ctx, exprType, out var resolvedIntTok, out var intKind) &&
+                    intKind is IntrinsicTypeKind.Int8 or IntrinsicTypeKind.UInt8 or IntrinsicTypeKind.Int16 or IntrinsicTypeKind.UInt16
+                        or IntrinsicTypeKind.Int32 or IntrinsicTypeKind.UInt32 or IntrinsicTypeKind.Int64 or IntrinsicTypeKind.UInt64
+                        or IntrinsicTypeKind.NInt or IntrinsicTypeKind.NUInt)
+                {
+                    typeTok = resolvedIntTok;
+                }
+                else if (isUnsignedWide && !ctx.U64TypeToken.IsNull)
+                {
                     typeTok = ctx.U64TypeToken;
+                }
                 else if (v is > int.MaxValue or < int.MinValue && !ctx.I64TypeToken.IsNull)
+                {
                     typeTok = ctx.I64TypeToken;
+                }
                 else
+                {
                     typeTok = ctx.I32TypeToken;
+                }
                 return EilOperand.Constant(EilConst.Int(typeTok, v));
             }
             return EilOperand.Constant(EilConst.Int(ctx.I32TypeToken, 0));
         }
         if (lit.Literal.Kind is TokenKind.Float or TokenKind.SuffixedFloat)
-            return EilOperand.Constant(EilConst.Float64(ctx.F64TypeToken, double.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : 0.0));
+        {
+            double d = double.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsedF) ? parsedF : 0.0;
+            if (TryResolveScalarLiteralToken(ctx, exprType, out var floatTok, out var floatKind))
+            {
+                if (floatKind == IntrinsicTypeKind.Float32)
+                    return EilOperand.Constant(EilConst.Float32(floatTok, (float)d));
+                if (floatKind == IntrinsicTypeKind.Float16)
+                    return EilOperand.Constant(EilConst.Float16(floatTok, (Half)d));
+                if (floatKind == IntrinsicTypeKind.Float64)
+                    return EilOperand.Constant(EilConst.Float64(floatTok, d));
+            }
+            return EilOperand.Constant(EilConst.Float64(ctx.F64TypeToken, d));
+        }
         if (lit.Literal.Kind is TokenKind.Char or TokenKind.SuffixedChar)
         {
             string ch = UnquoteLiteral(lit.ValueWithoutSuffix, '\'');
@@ -403,6 +454,19 @@ internal sealed partial class IlLowerer
         if (lit.Literal.MatchingKind == MatchingKeywordKind.False)
             return EilOperand.Constant(EilConst.Int(ctx.BoolTypeToken, 0));
         return EilOperand.Constant(EilConst.Null(ctx.I32TypeToken));
+    }
+
+    private static bool TryResolveScalarLiteralToken(LoweringContext ctx, TypeRef? exprType, out MetaToken token, out IntrinsicTypeKind kind)
+    {
+        token = MetaToken.Null;
+        kind = default;
+        if (exprType is not { IsLiteral: false, IsError: false, IsUnresolved: false, IsInferred: false, Handle: { } h })
+            return false;
+        var unwrapped = ctx.Resolution.UnwrapAlias(h);
+        if (!ctx.Resolution.DiscoveredIntrinsics.TryGetKind(unwrapped, out kind))
+            return false;
+        token = MetadataLowerer.GetOrCreateTypeToken(ctx, unwrapped);
+        return !token.IsNull;
     }
 
     private static string UnquoteLiteral(string raw, char quote)

@@ -88,7 +88,7 @@ public sealed partial class SemanticModel
     {
         string kw = isLiteral ? "literal" : "func";
         string qualName = ResolutionContext.GetQualifiedSymbolName(callable, Compilation.Context, includeModule: true);
-        return $"{kw} {qualName}{FormatGenericParameterList(gpHandles)}({FormatParameterList(paramHandles)}) -> {FormatHoverType(returnType)}{FormatWhereClauses(gpHandles)}";
+        return $"{kw} {qualName}{FormatGenericParameterList(gpHandles)}({FormatParameterList(paramHandles)}) -> {FormatHoverType(returnType, activeReturnVerbosity)}{FormatWhereClauses(gpHandles)}";
     }
 
     /// <summary> Resolves hover info for a literal expression, distinguishing the literal suffix macro from the literal value. </summary>
@@ -150,13 +150,21 @@ public sealed partial class SemanticModel
         return true;
     }
 
-    /// <summary> Formats a <see cref="TypeRef"/> as a module-qualified display string suitable for hover tooltips. </summary>
-    private string FormatHoverType(TypeRef type)
+    /// <summary> Formats a <see cref="TypeRef"/> for hover tooltips using the default full qualification verbosity. </summary>
+    private string FormatHoverType(TypeRef type) => FormatHoverType(type, HoverTypeVerbosity.Full);
+
+    /// <summary> Formats a <see cref="TypeRef"/> for hover tooltips using <paramref name="verbosity"/>. </summary>
+    private string FormatHoverType(TypeRef type, HoverTypeVerbosity verbosity)
     {
         if (type.SpecialType is FunctionSemanticType { IsDelegate: false } fn)
-            return $"func({string.Join(", ", fn.ParameterTypes.Select(FormatHoverType))}) -> {FormatHoverType(fn.ReturnType)}";
+            return $"func({string.Join(", ", fn.ParameterTypes.Select(t => FormatHoverType(t, verbosity)))}) -> {FormatHoverType(fn.ReturnType, verbosity)}";
 
-        return type.ToQualifiedString(Compilation.Context, includeModule: true);
+        return verbosity switch
+        {
+            HoverTypeVerbosity.Short => type.ToDisplayString(Compilation.Context),
+            HoverTypeVerbosity.Qualified => type.ToQualifiedString(Compilation.Context, includeModule: false),
+            _ => type.ToQualifiedString(Compilation.Context, includeModule: true)
+        };
     }
 
     /// <summary> Formats a bracketed <c>&lt;...&gt;</c> generic parameter list from the given parameter handles. </summary>
@@ -295,7 +303,7 @@ public sealed partial class SemanticModel
         if (p.IsReceiver)
         {
             if (includeReceiverType)
-                return $"this: {FormatHoverType(p.Type)}";
+                return $"this: {FormatHoverType(p.Type, activeParamVerbosity)}";
 
             return p.ReceiverKind switch
             {
@@ -314,7 +322,7 @@ public sealed partial class SemanticModel
             };
         }
 
-        return $"{p.Name.Text}: {FormatHoverType(p.Type)}";
+        return $"{p.Name.Text}: {FormatHoverType(p.Type, activeParamVerbosity)}";
     }
 
     /// <summary> Returns the fully module-qualified type string for a symbol, or <see langword="null"/> if not typed. </summary>

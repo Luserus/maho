@@ -85,5 +85,6 @@ internal enum MatchingKeywordKind : byte
     Derive,
     Override,
     NonInherit,
-    Any
+    Any,
+    Some
 }

@@ -20,7 +20,7 @@ internal sealed partial class DeclarationResolutionPass
 
         symbol.ReturnType = symbol.Syntax.ArrowToken is null
             ? TypeRef.EmptyTuple
-            : ResolveType(symbol.Syntax.ReturnType, scope, allowInference: false);
+            : ResolveType(symbol.Syntax.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: ResolutionContext.GetHandle(symbol));
 
         if (symbol.Syntax.GenericParameters is { } genList)
         {
@@ -85,7 +85,7 @@ internal sealed partial class DeclarationResolutionPass
         }
         else
         {
-            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
+            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: ResolutionContext.GetHandle(symbol));
             CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
 
@@ -206,7 +206,7 @@ internal sealed partial class DeclarationResolutionPass
         }
         else
         {
-            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false);
+            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: ResolutionContext.GetHandle(symbol));
             CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
 

@@ -21,7 +21,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Literal or TypeRefKind.Never or TypeRefKind.Lifetime or TypeRefKind.Self => true,
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.ManagedReference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && SpecialType.IsResolved,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Opaque or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && SpecialType.IsResolved,
         _ => false
     };
 
@@ -31,7 +31,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Resolved => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.ManagedReference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Opaque or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.PackIndex or TypeRefKind.AssociatedTypeProjection => SpecialType is not null && !SpecialType.IsResolved && !SpecialType.IsError,
         _ => false
     };
 
@@ -60,6 +60,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public CompileTimeLiteralType? AsLiteral => SpecialType as CompileTimeLiteralType;
 
     public bool IsDyn => Kind == TypeRefKind.Dyn;
+    public bool IsOpaque => Kind == TypeRefKind.Opaque;
     public DynSemanticType? AsDyn => SpecialType as DynSemanticType;
 
     /// <summary>
@@ -70,7 +71,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     /// </summary>
     public bool IsSized(ResolutionContext context, HashSet<SymbolHandle>? visited = null)
     {
-        if (Kind is TypeRefKind.Unresolved or TypeRefKind.Error or TypeRefKind.Inferred or TypeRefKind.Never or TypeRefKind.Literal or TypeRefKind.Function)
+        if (Kind is TypeRefKind.Unresolved or TypeRefKind.Error or TypeRefKind.Inferred or TypeRefKind.Never or TypeRefKind.Literal or TypeRefKind.Function or TypeRefKind.Opaque)
             return true;
 
         if (SpecialType is not null)
@@ -365,6 +366,10 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         }
         return new TypeRef(TypeRefKind.Dyn, targetType.Handle, new DynSemanticType(targetType, isExplicitDyn: isExplicitDyn));
     }
+
+    /// <summary>Creates a return-position-only opaque concrete <see cref="TypeRef"/> (<c>some Trait</c>) tied to <paramref name="ownerCallable"/>.</summary>
+    public static TypeRef Opaque(TypeRef targetTrait, SymbolHandle ownerCallable) =>
+        new(TypeRefKind.Opaque, targetTrait.Handle, new OpaqueSemanticType(targetTrait, ownerCallable));
 
     /// <summary>Creates a <c>dyn</c> <see cref="TypeRef"/> with composed trait types.</summary>
     public static TypeRef Dyn(TypeRef targetType, IReadOnlyList<TypeRef> composed) =>
@@ -755,6 +760,45 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (source.SpecialType is AliasSemanticType srcAlias)
             return IsAssignableFromCore(srcAlias.TargetType, context, allowConcreteSubtypeUpcast);
+
+        // Box<Concrete, A> -> Box<Trait, A> unsized coercion (same allocation, upgrades thin ptr to fat dyn ptr).
+        if (SpecialType is GenericSemanticType tBox &&
+            source.SpecialType is GenericSemanticType sBox &&
+            tBox.TypeArguments.Count == 2 &&
+            sBox.TypeArguments.Count == 2 &&
+            Handle is { } tBoxH &&
+            source.Handle is { } sBoxH &&
+            context.UnwrapAlias(tBoxH) == context.UnwrapAlias(sBoxH) &&
+            context.GetTypeSymbol(context.UnwrapAlias(tBoxH)) is { Name.Text: "Box" } &&
+            tBox.TypeArguments[1].Equals(sBox.TypeArguments[1]))
+        {
+            var dstInner = tBox.TypeArguments[0];
+            var srcInner = sBox.TypeArguments[0];
+            var dstUnwrapped = dstInner;
+            while (dstUnwrapped.SpecialType is AliasSemanticType or DynSemanticType)
+                dstUnwrapped = dstUnwrapped.SpecialType is AliasSemanticType al ? al.TargetType : ((DynSemanticType)dstUnwrapped.SpecialType!).TargetType;
+            bool dstIsTrait = dstUnwrapped.Handle is { } dih &&
+                context.GetTypeSymbol(context.UnwrapAlias(dih)) is { TypeKind: TypeKind.Trait };
+            if (dstIsTrait && IsElementAssignableWithUnsizing(dstUnwrapped, srcInner, context))
+                return true;
+        }
+
+        // Opaque `some Trait` values are nominal per owning callable; two different callables are distinct types.
+        if (SpecialType is OpaqueSemanticType dstOpaque)
+            return source.SpecialType is OpaqueSemanticType srcOp && dstOpaque.Equals(srcOp);
+
+        // Opaque `some Trait` values can be erased into a dynamic trait target when requested explicitly.
+        if (source.SpecialType is OpaqueSemanticType srcOpaque &&
+            SpecialType is not OpaqueSemanticType)
+        {
+            var tgt = SpecialType is DynSemanticType td ? td.TargetType : this;
+            if (tgt.Handle is { } th &&
+                context.GetTypeSymbol(context.UnwrapAlias(th)) is { TypeKind: TypeKind.Trait } &&
+                tgt.IsAssignableFromCore(srcOpaque.TargetTrait, context, allowConcreteSubtypeUpcast: true))
+            {
+                return true;
+            }
+        }
 
         if (SpecialType is ReferenceSemanticType targetRef)
         {
@@ -1553,6 +1597,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         if (SpecialType is DynSemanticType dyn)
             return Dyn(dyn.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), dyn.IsExplicitDyn);
 
+        if (SpecialType is OpaqueSemanticType op)
+            return Opaque(op.TargetTrait.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), op.OwnerCallable);
+
         if (SpecialType is ConformanceSemanticType conf)
             return Conformance(conf.TargetType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context), conf.Conformance);
 
@@ -1653,7 +1700,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeRefKind.Literal => SpecialType?.ToString() ?? "<literal>",
         TypeRefKind.Pointer or TypeRefKind.Reference or TypeRefKind.ManagedReference or TypeRefKind.Slice or
         TypeRefKind.Array or TypeRefKind.Optional or TypeRefKind.Tuple or
-        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime or TypeRefKind.PackIndex or TypeRefKind.Self or TypeRefKind.AssociatedTypeProjection => SpecialType?.ToString() ?? Kind.ToString(),
+        TypeRefKind.Union or TypeRefKind.Untagged or TypeRefKind.Dyn or TypeRefKind.Opaque or TypeRefKind.Function or TypeRefKind.Alias or TypeRefKind.Lifetime or TypeRefKind.PackIndex or TypeRefKind.Self or TypeRefKind.AssociatedTypeProjection => SpecialType?.ToString() ?? Kind.ToString(),
         _ => "<unresolved>"
     };
 
@@ -1827,6 +1874,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         if (SpecialType is DynSemanticType dynType)
             return $"dyn {dynType.TargetType.ToQualifiedString(context, includeModule)}";
 
+        if (SpecialType is OpaqueSemanticType opType)
+            return $"some {opType.TargetTrait.ToQualifiedString(context, includeModule)}";
+
         if (SpecialType is ConformanceSemanticType conf)
             return $"{conf.TargetType.ToQualifiedString(context, includeModule)} as {conf.Conformance.ModuleName}::{conf.TraitType.ToQualifiedString(context, includeModule)}";
 
@@ -1930,6 +1980,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is DynSemanticType dynLabel)
             return $"dyn {dynLabel.TargetType.ToLabelString(context, scope)}";
+
+        if (SpecialType is OpaqueSemanticType opLabel)
+            return $"some {opLabel.TargetTrait.ToLabelString(context, scope)}";
 
         if (Handle is { } handle)
         {

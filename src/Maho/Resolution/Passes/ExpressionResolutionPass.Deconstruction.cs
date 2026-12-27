@@ -118,6 +118,12 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
+        if (sourceType.SpecialType is TupleSemanticType directTuple)
+        {
+            resultTuple = directTuple;
+            return true;
+        }
+
         return false;
     }
 }

@@ -20,6 +20,7 @@ public struct UInt8 : Addition<UInt8, UInt8>,
                BitwiseNot<UInt8>,
                Hashable,
                Equatable<UInt8>,
+               Comparable<UInt8>,
                ImplicitCast<Int16>,
                ImplicitCast<Int32>,
                ImplicitCast<Int64>,
@@ -81,7 +82,7 @@ public struct UInt8 : Addition<UInt8, UInt8>,
     }
 
     [IntrinsicFunction("UInt8.<u8>")]
-    public literal u8(v: int);
+    public literal u8<v: int>;
 
     [IntrinsicFunction("UInt8.Cast<Int16>()")]
     func ImplicitCast.ImplicitCast(this&) -> Int16;
@@ -128,4 +129,11 @@ public struct UInt8 : Addition<UInt8, UInt8>,
     [IntrinsicFunction("UInt8.Cast<Int8>()")]
     func ExplicitCast.Cast(this&) -> Int8;
 
+
+    func Comparable.Compare(this&, other: UInt8&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

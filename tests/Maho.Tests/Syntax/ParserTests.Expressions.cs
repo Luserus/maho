@@ -1548,4 +1548,197 @@ public sealed partial class ParserTests
 
         Assert.Empty(trailingCommaDiags.Diagnostics);
     }
+
+    [Fact]
+    public void Lex_RangeOperators_DistinguishDotDotDotEqualsAndEllipsis()
+    {
+        var (_, diagnostics, lexer) = CompilerTestBed.Lex("a.b a..b a..=b a...b ..5");
+
+        Assert.Empty(diagnostics.Diagnostics);
+
+        var dotToken = lexer.Tokens.First(t => t.Value == ".");
+        Assert.Equal(TokenKind.Dot, dotToken.Kind);
+
+        Assert.Contains(lexer.Tokens, t => t.Kind is TokenKind.Integer && t.Value == "5");
+        Assert.DoesNotContain(lexer.Tokens, t => t.Kind is TokenKind.Float);
+
+        // Verify ..5 parses as RangeExpression(null, .., 5), not dot + float .5.
+        var (_, parseDiags, _, root) = CompilerTestBed.Parse("""
+            func Main() -> ()
+            {
+                let x = ..5;
+            }
+            """);
+
+        Assert.Empty(parseDiags.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+        var decl = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[0]);
+        var range = Assert.IsType<RangeExpression>(decl.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Null(range.Start);
+        Assert.False(range.IsInclusive);
+        Assert.False(range.HasStep);
+        Assert.Equal("5", Assert.IsType<LiteralExpression>(range.End).Literal.Value);
+    }
+
+    [Fact]
+    public void Parse_RangeExpressions_AllSixShapesAndPrecedence()
+    {
+        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+            func Main(a: nuint, b: nuint, i: nuint, n: nuint) -> ()
+            {
+                let r1 = a..b;
+                let r2 = a..=b;
+                let r3 = a..;
+                let r4 = ..b;
+                let r5 = ..=b;
+                let r6 = ..;
+                let r7 = i + 1..n - 1;
+                let r8 = a..b == r1;
+            }
+            """);
+
+        Assert.Empty(diagnostics.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+
+        static RangeExpression GetRange(FunctionBlockBody b, int index)
+        {
+            var decl = Assert.IsType<LocalVariableDeclarationStatement>(b.Locals[index]);
+            return Assert.IsType<RangeExpression>(decl.Declaration.Declarator.Initializer!.Initializer);
+        }
+
+        var r1 = GetRange(body, 0);
+        Assert.NotNull(r1.Start);
+        Assert.NotNull(r1.End);
+        Assert.False(r1.IsInclusive);
+        Assert.False(r1.HasStep);
+
+        var r2 = GetRange(body, 1);
+        Assert.NotNull(r2.Start);
+        Assert.NotNull(r2.End);
+        Assert.True(r2.IsInclusive);
+        Assert.False(r2.HasStep);
+
+        var r3 = GetRange(body, 2);
+        Assert.NotNull(r3.Start);
+        Assert.Null(r3.End);
+        Assert.False(r3.IsInclusive);
+
+        var r4 = GetRange(body, 3);
+        Assert.Null(r4.Start);
+        Assert.NotNull(r4.End);
+        Assert.False(r4.IsInclusive);
+
+        var r5 = GetRange(body, 4);
+        Assert.Null(r5.Start);
+        Assert.NotNull(r5.End);
+        Assert.True(r5.IsInclusive);
+
+        var r6 = GetRange(body, 5);
+        Assert.Null(r6.Start);
+        Assert.Null(r6.End);
+        Assert.False(r6.IsInclusive);
+
+        // Precedence: arithmetic binds tighter than .. so i + 1..n - 1 is (i + 1)..(n - 1).
+        var r7 = GetRange(body, 6);
+        var startBin = Assert.IsType<BinaryExpression>(r7.Start);
+        var endBin = Assert.IsType<BinaryExpression>(r7.End);
+        Assert.Equal(TokenKind.Plus, startBin.OperatorToken.Kind);
+        Assert.Equal(TokenKind.Minus, endBin.OperatorToken.Kind);
+
+        // Precedence: .. binds tighter than comparisons so a..b == r1 is (a..b) == r1.
+        var r8Decl = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[7]);
+        var eqBin = Assert.IsType<BinaryExpression>(r8Decl.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.EqualsEquals, eqBin.OperatorToken.Kind);
+        Assert.IsType<RangeExpression>(eqBin.LeftExpression);
+    }
+
+    [Fact]
+    public void Parse_SteppingRangeChains_ValidFormsAndRejectedCases()
+    {
+        var (_, validDiags, _, root) = CompilerTestBed.Parse("""
+            func Main() -> ()
+            {
+                let s1 = 0..10..2;
+                let s2 = 0..=10..2;
+                let s3 = ..10..2;
+                let s4 = ..=10..2;
+            }
+            """);
+
+        Assert.Empty(validDiags.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+
+        static RangeExpression GetRange(FunctionBlockBody b, int index)
+        {
+            var decl = Assert.IsType<LocalVariableDeclarationStatement>(b.Locals[index]);
+            return Assert.IsType<RangeExpression>(decl.Declaration.Declarator.Initializer!.Initializer);
+        }
+
+        var s1 = GetRange(body, 0);
+        Assert.NotNull(s1.Start);
+        Assert.NotNull(s1.End);
+        Assert.False(s1.IsInclusive);
+        Assert.True(s1.HasStep);
+        Assert.Equal("2", Assert.IsType<LiteralExpression>(s1.Step).Literal.Value);
+
+        var s2 = GetRange(body, 1);
+        Assert.NotNull(s2.Start);
+        Assert.NotNull(s2.End);
+        Assert.True(s2.IsInclusive);
+        Assert.True(s2.HasStep);
+
+        var s3 = GetRange(body, 2);
+        Assert.Null(s3.Start);
+        Assert.NotNull(s3.End);
+        Assert.False(s3.IsInclusive);
+        Assert.True(s3.HasStep);
+
+        var s4 = GetRange(body, 3);
+        Assert.Null(s4.Start);
+        Assert.NotNull(s4.End);
+        Assert.True(s4.IsInclusive);
+        Assert.True(s4.HasStep);
+
+        var (_, tripleDiags, _, _) = CompilerTestBed.Parse("func Main() -> () { let x = 0..10..2..1; }");
+        Assert.NotEmpty(tripleDiags.Diagnostics);
+
+        var (_, inclusiveStepDiags, _, _) = CompilerTestBed.Parse("func Main() -> () { let x = 0..10..=2; }");
+        Assert.NotEmpty(inclusiveStepDiags.Diagnostics);
+
+        var (_, quadDotDiags, _, _) = CompilerTestBed.Parse("func Main() -> () { let x = 0....2; }");
+        Assert.NotEmpty(quadDotDiags.Diagnostics);
+    }
+
+    [Fact]
+    public void Parse_PrefixFromEndCaret_DistinctFromBinaryXor()
+    {
+        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+            func Main(a: nuint, b: nuint, arr: nuint[]) -> ()
+            {
+                let x = arr[^1];
+                let y = a ^ b;
+                let z = a..^b;
+                let w = ^(a + 1);
+            }
+            """);
+
+        Assert.Empty(diagnostics.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+
+        var indexExpr = Assert.IsType<IndexExpression>(Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[0]).Declaration.Declarator.Initializer!.Initializer);
+        Assert.IsType<FromEndExpression>(Assert.Single(indexExpr.Arguments));
+
+        var xorExpr = Assert.IsType<BinaryExpression>(Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[1]).Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.Caret, xorExpr.OperatorToken.Kind);
+
+        var rangeExpr = Assert.IsType<RangeExpression>(Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[2]).Declaration.Declarator.Initializer!.Initializer);
+        Assert.IsType<FromEndExpression>(rangeExpr.End);
+
+        var fromEndExpr = Assert.IsType<FromEndExpression>(Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[3]).Declaration.Declarator.Initializer!.Initializer);
+        Assert.IsType<ParenthesizedExpression>(fromEndExpr.Operand);
+    }
 }

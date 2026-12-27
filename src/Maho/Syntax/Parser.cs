@@ -67,6 +67,8 @@ internal sealed partial class Parser
         ("::", TokenKind.ColonColon),
         ("<<<", TokenKind.LessThanLessThanLessThanSigns),
         ("...", TokenKind.DotDotDot),
+        ("..=", TokenKind.DotDotEquals),
+        ("..", TokenKind.DotDot),
         ("==", TokenKind.EqualsEquals),
         ("!=", TokenKind.ExclamationEquals),
         ("=>", TokenKind.EqualsGreaterThan),
@@ -131,7 +133,9 @@ internal sealed partial class Parser
         // NEW: Bitwise operators
         { TokenKind.Ampersand, new OperatorEntry(TokenKind.Ampersand, OperatorRole.Prefix | OperatorRole.Infix, 50, 51) },
         { TokenKind.VerticalBar, new OperatorEntry(TokenKind.VerticalBar, OperatorRole.Infix, 45, 46) },
-        { TokenKind.Caret, new OperatorEntry(TokenKind.Caret, OperatorRole.Infix, 48, 49) },
+        { TokenKind.Caret, new OperatorEntry(TokenKind.Caret, OperatorRole.Prefix | OperatorRole.Infix, 48, 49, prefixBp: 85) },
+        { TokenKind.DotDot, new OperatorEntry(TokenKind.DotDot, OperatorRole.Prefix | OperatorRole.Infix | OperatorRole.Postfix, 42, 43, prefixBp: 43) },
+        { TokenKind.DotDotEquals, new OperatorEntry(TokenKind.DotDotEquals, OperatorRole.Prefix | OperatorRole.Infix, 42, 43, prefixBp: 43) },
 
         // NEW: Shift operators
         { TokenKind.LessThanLessThanSigns, new OperatorEntry(TokenKind.LessThanLessThanSigns, OperatorRole.Infix, 55, 56) },
@@ -865,7 +869,7 @@ internal sealed partial class Parser
     /// <summary>Parses either a type argument, a <c>Type as Trait</c> conformance argument, or a compile-time expression argument.</summary>
     private TypeSyntax ParseGenericArgument()
     {
-        if (IsLiteralTokenKind(CurrentToken.Kind))
+        if (IsLiteralTokenKind(CurrentToken.Kind) || CurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
             return new LiteralGenericArgument(new LiteralExpression(Consume()));
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)

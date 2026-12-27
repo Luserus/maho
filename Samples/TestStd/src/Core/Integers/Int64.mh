@@ -22,6 +22,7 @@ public struct Int64 : Addition<Int64, Int64>,
                BitwiseNot<Int64>,
                Hashable,
                Equatable<Int64>,
+               Comparable<Int64>,
                ImplicitCast<Int128>,
                ImplicitCast<Float128>,
                ExplicitCast<Int8>,
@@ -76,7 +77,8 @@ public struct Int64 : Addition<Int64, Int64>,
     func UnaryPositive.Positive(this) -> Int64;
     [IntrinsicFunction("Int64.BitwiseNot(Int64)")]
     func BitwiseNot.BitwiseNot(this) -> Int64;
-func Hashable.Hash(this&) -> UInt64
+    
+    func Hashable.Hash(this&) -> UInt64
     {
         return ((*this) as UInt64) * 11400714819323198485;
     }
@@ -87,7 +89,7 @@ func Hashable.Hash(this&) -> UInt64
     }
 
     [IntrinsicFunction("Int64.<i64>")]
-    public literal i64(v: int);
+    public literal i64<v: int>;
 
     [IntrinsicFunction("Int64.Cast<Int128>()")]
     func ImplicitCast.ImplicitCast(this&) -> Int128;
@@ -134,4 +136,11 @@ func Hashable.Hash(this&) -> UInt64
     [IntrinsicFunction("Int64.Cast<Float64>()")]
     func ExplicitCast.Cast(this&) -> Float64;
 
+
+    func Comparable.Compare(this&, other: Int64&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

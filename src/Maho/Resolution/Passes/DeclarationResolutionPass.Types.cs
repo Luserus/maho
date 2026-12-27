@@ -279,13 +279,13 @@ internal sealed partial class DeclarationResolutionPass
         context.Diagnostics.ReportNameCanBeSimplified(redundantSpan, simplified, qualified.GetSource());
     }
 
-    private TypeRef ResolveType(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None)
+    private TypeRef ResolveType(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None, bool allowOpaqueReturn = false, SymbolHandle opaqueOwner = default)
     {
-        bool canCache = implicitThisTarget is null && !isConformanceOrConstraintContext;
+        bool canCache = implicitThisTarget is null && !isConformanceOrConstraintContext && !allowOpaqueReturn;
         if (canCache && resolvedTypes.TryGetValue((syntax, scope, allowInference, isTraitBoundContext || isDynTargetContext, allowAlias), out var cached))
             return cached;
 
-        var result = ResolveTypeCore(syntax, scope, reportDiagnostics, allowInference, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias);
+        var result = ResolveTypeCore(syntax, scope, reportDiagnostics, allowInference, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias, allowOpaqueReturn, opaqueOwner);
 
         if (canCache && (reportDiagnostics || result.IsResolved))
             resolvedTypes[(syntax, scope, allowInference, isTraitBoundContext || isDynTargetContext, allowAlias)] = result;
@@ -298,7 +298,7 @@ internal sealed partial class DeclarationResolutionPass
     /// Core dispatcher that resolves all syntactic type forms (grouped, derived, lifetime, literal, function,
     /// inferred, union, tuple, modified, prefix-modified, generic, qualified, scope-qualified, conformance-qualified, and named types).
     /// </summary>
-    private TypeRef ResolveTypeCore(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None)
+    private TypeRef ResolveTypeCore(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None, bool allowOpaqueReturn = false, SymbolHandle opaqueOwner = default)
     {
         if (syntax is GroupedType grouped)
         {
@@ -344,13 +344,15 @@ internal sealed partial class DeclarationResolutionPass
 
         if (syntax is LiteralGenericArgument litArg)
         {
-            var litKind = litArg.Expression.Literal.Kind switch
-            {
-                TokenKind.Float => CompileTimeLiteralKind.Float,
-                TokenKind.String => CompileTimeLiteralKind.Str,
-                TokenKind.Char => CompileTimeLiteralKind.Char,
-                _ => CompileTimeLiteralKind.Int
-            };
+            var litKind = litArg.Expression.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False
+                ? CompileTimeLiteralKind.Bool
+                : litArg.Expression.Literal.Kind switch
+                {
+                    TokenKind.Float => CompileTimeLiteralKind.Float,
+                    TokenKind.String => CompileTimeLiteralKind.Str,
+                    TokenKind.Char => CompileTimeLiteralKind.Char,
+                    _ => CompileTimeLiteralKind.Int
+                };
             return TypeRef.Literal(litKind, litArg.Expression.Literal.Value);
         }
 
@@ -570,6 +572,43 @@ internal sealed partial class DeclarationResolutionPass
             {
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: true, allowAlias: allowAlias);
                 return TypeRef.CreateValidatedDynType(inner, prefixModified, context, reportDiagnostics);
+            }
+
+            if (prefixModified.Modifier is SomeTypeModifier someMod)
+            {
+                if (!allowOpaqueReturn)
+                {
+                    if (reportDiagnostics)
+                    {
+                        context.Diagnostics.ReportError(
+                            "MH0340",
+                            "'some' opaque return types are only allowed in function or method return position; use a 'where' clause for generic parameters or a bare trait name for dynamic dispatch",
+                            someMod.GetSpan() ?? prefixModified.GetSpan() ?? default,
+                            someMod.GetSource());
+                    }
+                    return TypeRef.Error;
+                }
+                var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference: false, isUntaggedContext: false, isTraitBoundContext: true, allowAlias: allowAlias);
+                if (inner.IsError || inner.IsUnresolved)
+                    return inner;
+                var innerUnwrapped = inner;
+                while (innerUnwrapped.SpecialType is AliasSemanticType al)
+                    innerUnwrapped = al.TargetType;
+                bool isTrait = innerUnwrapped.Handle is { } ih &&
+                    context.GetTypeSymbol(context.UnwrapAlias(ih)) is { TypeKind: TypeKind.Trait };
+                if (!isTrait)
+                {
+                    if (reportDiagnostics)
+                    {
+                        context.Diagnostics.ReportError(
+                            "MH0341",
+                            $"'some' requires a trait type, but got '{inner.ToDisplayString(context)}'",
+                            prefixModified.Type.GetSpan() ?? prefixModified.GetSpan() ?? default,
+                            prefixModified.GetSource());
+                    }
+                    return TypeRef.Error;
+                }
+                return TypeRef.Opaque(inner, opaqueOwner);
             }
 
             if (prefixModified.Modifier is ManagedReferenceTypeModifier managedRefMod)

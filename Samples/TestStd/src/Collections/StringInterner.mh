@@ -2,7 +2,7 @@ using Std.Memory;
 
 namespace Std.Collections;
 
-/// <summary>Compact byte-slice interner assigning deterministic 0-based <c>UInt32</c> IDs.</summary>
+// Compact byte-slice interner assigning deterministic 0-based UInt32 IDs.
 public struct StringInterner : Constructor<>
 {
     internal storage: List<UInt8>;
@@ -10,8 +10,8 @@ public struct StringInterner : Constructor<>
     internal lengths: List<NUInt>;
     internal hashes: List<UInt64>;
 
-    public Len: NUInt { get { return this->offsets.Len; } }
-    public IsEmpty: Bool { get { return this->offsets.Len == 0; } }
+    public Length: NUInt { get { return this->offsets.Length; } }
+    public IsEmpty: Bool { get { return this->offsets.Length == 0; } }
 
     func Constructor.Init(this mut&) -> ()
     {
@@ -40,7 +40,7 @@ public struct StringInterner : Constructor<>
         let h: UInt64 = Fnv1a64.Compute(bytes);
         let mut found: Bool = false;
         let mut foundId: UInt32 = 0;
-        let count: NUInt = this->offsets.Len;
+        let count: NUInt = this->offsets.Length;
         let mut i: NUInt = 0;
         while (i < count && !found)
         {
@@ -63,7 +63,7 @@ public struct StringInterner : Constructor<>
             return foundId;
 
         let id: UInt32 = count as UInt32;
-        let off: NUInt = this->storage.Len;
+        let off: NUInt = this->storage.Length;
         this->storage.AddRangeCopy(bytes);
         this->offsets.Add(off);
         this->lengths.Add(bytes->Length);
@@ -74,7 +74,7 @@ public struct StringInterner : Constructor<>
     public func ResolveBytes(this&, id: UInt32) -> Optional<UInt8[]&>
     {
         let idx: NUInt = id as NUInt;
-        if (idx >= this->offsets.Len)
+        if (idx >= this->offsets.Length)
             return Optional<UInt8[]&>.None;
 
         let off: NUInt = *this->offsets[idx];
@@ -82,5 +82,54 @@ public struct StringInterner : Constructor<>
         let allBytes: UInt8[]& = this->storage as UInt8[]&;
         let slice: UInt8[]& = Subslice::<UInt8>(allBytes, off, len);
         return Optional<UInt8[]&>.Some(slice);
+    }
+}
+
+// Iterator yielding (id, bytes) pairs for every interned entry in ID order.
+public struct StringInternerIter : Iterator<(UInt32, UInt8[]&)>
+{
+    internal storage: UInt8[]&;
+    internal offsets: NUInt[]&;
+    internal lengths: NUInt[]&;
+    internal index: NUInt;
+    internal count: NUInt;
+
+    func Iterator.Next(this mut&) -> (UInt32, UInt8[]&)?
+    {
+        if (this.index >= this.count)
+            return <(UInt32, UInt8[]&)?>.None;
+        let i: NUInt = this.index;
+        this.index = this.index + 1;
+        let off: NUInt = *SliceBorrowAt::<NUInt>(this.offsets, i);
+        let len: NUInt = *SliceBorrowAt::<NUInt>(this.lengths, i);
+        let bytes: UInt8[]& = Subslice::<UInt8>(this.storage, off, len);
+        return <(UInt32, UInt8[]&)?>.Some((i as UInt32, bytes));
+    }
+}
+
+public extension StringInterner : Iterable<(UInt32, UInt8[]&), StringInternerIter>
+{
+    func Iterable.Iterate(this&) -> StringInternerIter
+    {
+        return new StringInternerIter
+        {
+            storage = this.storage.data,
+            offsets = this.offsets.data,
+            lengths = this.lengths.data,
+            index = 0,
+            count = this.offsets.length
+        };
+    }
+
+    public func Iter(this&) -> StringInternerIter
+    {
+        return new StringInternerIter
+        {
+            storage = this.storage.data,
+            offsets = this.offsets.data,
+            lengths = this.lengths.data,
+            index = 0,
+            count = this.offsets.length
+        };
     }
 }

@@ -252,7 +252,7 @@ public sealed class ExplicitLifetimeTests
             public struct WrappedText
             {
                 raw: uint8[];
-                public literal wt(v: str) -> WrappedText& { return default; }
+                public literal wt<v: str> -> WrappedText& { return default; }
             }
             """);
         Assert.True(badLiteralFn.HasErrors);
@@ -261,7 +261,7 @@ public sealed class ExplicitLifetimeTests
             public struct View<'a>
             {
                 text: Str&'a;
-                public literal vw<'x>(v: str) -> View<'x>
+                public literal vw<'x, v: str> -> View<'x>
                 {
                     return new View<'x> { text = "ok" };
                 }

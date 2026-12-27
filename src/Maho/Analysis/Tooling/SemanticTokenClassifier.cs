@@ -573,6 +573,10 @@ internal sealed class SemanticTokenClassifier
                 AddToken(dynMod.DynKeyword, "modifier", priority: 110);
                 return;
 
+            case SomeTypeModifier someMod:
+                AddToken(someMod.SomeKeyword, "modifier", priority: 110);
+                return;
+
             case UntaggedTypeModifier untaggedMod:
                 AddToken(untaggedMod.UntaggedKeyword, "modifier", priority: 110);
                 return;
@@ -626,6 +630,19 @@ internal sealed class SemanticTokenClassifier
                 CollectAstDeclarationsAndKeywords(asExpr.Expression);
                 AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(asExpr.Type);
+                return;
+
+            case FromEndExpression fromEnd:
+                AddToken(fromEnd.CaretToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(fromEnd.Operand);
+                return;
+
+            case RangeExpression range:
+                if (range.Start is not null) CollectAstDeclarationsAndKeywords(range.Start);
+                AddToken(range.DotDotToken, "operator", priority: 100);
+                if (range.End is not null) CollectAstDeclarationsAndKeywords(range.End);
+                if (range.StepDotDotToken is not null) AddToken(range.StepDotDotToken, "operator", priority: 100);
+                if (range.Step is not null) CollectAstDeclarationsAndKeywords(range.Step);
                 return;
 
             case UnaryExpression unary:
@@ -960,6 +977,8 @@ internal sealed class SemanticTokenClassifier
                 case ObjectInitializerExpression:
                 case BinaryExpression:
                 case UnaryExpression:
+                case FromEndExpression:
+                case RangeExpression:
                 case AssignmentExpression:
                 case IndexExpression:
                 case GenericIndexExpression:
@@ -1499,7 +1518,7 @@ internal sealed class SemanticTokenClassifier
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
-        MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
+        MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or MatchingKeywordKind.Some or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
         MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly => ("modifier", null),
 
@@ -1527,7 +1546,7 @@ internal sealed class SemanticTokenClassifier
         TokenKind.Plus or TokenKind.Minus or TokenKind.Asterisk or TokenKind.ForwardSlash or TokenKind.Percentage or
         TokenKind.Ampersand or TokenKind.VerticalBar or TokenKind.Caret or TokenKind.Tilde or TokenKind.ExclamationMark or
         TokenKind.Equals or TokenKind.LessThanSign or TokenKind.GreaterThanSign or TokenKind.QuestionMark or
-        TokenKind.Colon or TokenKind.ColonColon or TokenKind.DotDotDot or
+        TokenKind.Colon or TokenKind.ColonColon or TokenKind.DotDot or TokenKind.DotDotEquals or TokenKind.DotDotDot or
         TokenKind.EqualsEquals or TokenKind.ExclamationEquals or TokenKind.EqualsGreaterThan or
         TokenKind.LessThanLessThanSigns or TokenKind.GreaterThanGreaterThanSigns or TokenKind.LessThanLessThanLessThanSigns or
         TokenKind.LessThanEquals or TokenKind.GreaterThanEquals or

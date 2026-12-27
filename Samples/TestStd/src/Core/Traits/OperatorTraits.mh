@@ -45,13 +45,18 @@ public unsealed trait GenericSet<TValue, TKeys... : any>
 public unsealed trait Iterator<TItem>
 {
     [OperatorFunction("Iterator")]
-    func Next(this mut&) -> TItem;
+    func Next(this mut&) -> TItem?;
 }
 
 public unsealed trait Iterable<TItem, TIterator>
 {
     [OperatorFunction("Iterable")]
     func Iterate(this&) -> TIterator;
+}
+
+public unsealed trait IterableMut<TItem, TIterator>
+{
+    func IterateMut(this mut&) -> TIterator;
 }
 
 public unsealed trait AddressOf<TReturn>
@@ -214,6 +219,24 @@ public unsealed trait BitwiseNot<TResult>
 {
     [OperatorFunction("BitwiseNot")]
     func BitwiseNot(this) -> TResult;
+}
+
+public unsealed trait LogicalAnd<TResult, TRight>
+{
+    [OperatorFunction("LogicalAnd")]
+    func LogicalAnd(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait LogicalOr<TResult, TRight>
+{
+    [OperatorFunction("LogicalOr")]
+    func LogicalOr(this, rhs: TRight) -> TResult;
+}
+
+public unsealed trait LogicalNot<TResult>
+{
+    [OperatorFunction("LogicalNot")]
+    func LogicalNot(this) -> TResult;
 }
 
 public unsealed trait Unwrap<T>

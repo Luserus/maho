@@ -2,13 +2,13 @@ using Std.Memory;
 
 namespace Std.Collections;
 
-/// <summary>Dynamic bitset backed by 64-bit words for dataflow, liveness, and flag sets.</summary>
+// Dynamic bitset backed by 64-bit words for dataflow, liveness, and flag sets.
 public struct BitSet : Constructor<>
 {
     internal words: List<UInt64>;
 
-    public WordCount: NUInt { get { return this->words.Len; } }
-    public BitCapacity: NUInt { get { return this->words.Len * 64; } }
+    public WordCount: NUInt { get { return this->words.Length; } }
+    public BitCapacity: NUInt { get { return this->words.Length * 64; } }
 
     func Constructor.Init(this mut&) -> ()
     {
@@ -17,7 +17,7 @@ public struct BitSet : Constructor<>
 
     func EnsureWord(this mut&, wordIdx: NUInt) -> ()
     {
-        while (this->words.Len <= wordIdx)
+        while (this->words.Length <= wordIdx)
         {
             this->words.Add(0);
         }
@@ -37,7 +37,7 @@ public struct BitSet : Constructor<>
     public func ClearBit(this mut&, index: NUInt) -> ()
     {
         let wordIdx: NUInt = index / 64;
-        if (wordIdx >= this->words.Len)
+        if (wordIdx >= this->words.Length)
             return;
         let bitIdx: UInt64 = (index % 64) as UInt64;
         let mask: UInt64 = (1 as UInt64) << bitIdx;
@@ -60,7 +60,7 @@ public struct BitSet : Constructor<>
     public func Test(this&, index: NUInt) -> Bool
     {
         let wordIdx: NUInt = index / 64;
-        if (wordIdx >= this->words.Len)
+        if (wordIdx >= this->words.Length)
             return false;
         let bitIdx: UInt64 = (index % 64) as UInt64;
         let mask: UInt64 = (1 as UInt64) << bitIdx;
@@ -70,7 +70,7 @@ public struct BitSet : Constructor<>
 
     public func ClearAll(this mut&) -> ()
     {
-        let n: NUInt = this->words.Len;
+        let n: NUInt = this->words.Length;
         let slice: UInt64[] mut& = this->words as UInt64[] mut&;
         let mut i: NUInt = 0;
         while (i < n)
@@ -84,7 +84,7 @@ public struct BitSet : Constructor<>
     {
         let mut total: NUInt = 0;
         let mut i: NUInt = 0;
-        while (i < this->words.Len)
+        while (i < this->words.Length)
         {
             let mut w: UInt64 = *this->words[i];
             while (w != 0)
@@ -95,5 +95,66 @@ public struct BitSet : Constructor<>
             i = i + 1;
         }
         return total;
+    }
+}
+
+// Sparse iterator yielding indices of all set bits in ascending order.
+public struct BitSetIter : Iterator<NUInt>
+{
+    internal words: UInt64[]&;
+    internal wordIdx: NUInt;
+    internal bitIdx: NUInt;
+    internal wordCount: NUInt;
+
+    func Iterator.Next(this mut&) -> NUInt?
+    {
+        while (this.wordIdx < this.wordCount)
+        {
+            let w: UInt64 = *SliceBorrowAt::<UInt64>(this.words, this.wordIdx);
+            if (w == 0)
+            {
+                this.wordIdx = this.wordIdx + 1;
+                this.bitIdx = 0;
+            }
+            else
+            {
+                while (this.bitIdx < 64)
+                {
+                    let b: NUInt = this.bitIdx;
+                    this.bitIdx = this.bitIdx + 1;
+                    let mask: UInt64 = (1 as UInt64) << (b as UInt64);
+                    if ((w & mask) != 0)
+                        return <NUInt?>.Some((this.wordIdx * 64) + b);
+                }
+                this.wordIdx = this.wordIdx + 1;
+                this.bitIdx = 0;
+            }
+        }
+        return <NUInt?>.None;
+    }
+}
+
+public extension BitSet : Iterable<NUInt, BitSetIter>
+{
+    func Iterable.Iterate(this&) -> BitSetIter
+    {
+        return new BitSetIter
+        {
+            words = this.words.data,
+            wordIdx = 0,
+            bitIdx = 0,
+            wordCount = this.words.length
+        };
+    }
+
+    public func Iter(this&) -> BitSetIter
+    {
+        return new BitSetIter
+        {
+            words = this.words.data,
+            wordIdx = 0,
+            bitIdx = 0,
+            wordCount = this.words.length
+        };
     }
 }

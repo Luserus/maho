@@ -401,6 +401,16 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                 CheckExpression(unary.Operand, isAssignmentLhs: false);
                 break;
 
+            case FromEndExpression fromEnd:
+                CheckExpression(fromEnd.Operand, isAssignmentLhs: false);
+                break;
+
+            case RangeExpression range:
+                if (range.Start is not null) CheckExpression(range.Start, isAssignmentLhs: false);
+                if (range.End is not null) CheckExpression(range.End, isAssignmentLhs: false);
+                if (range.Step is not null) CheckExpression(range.Step, isAssignmentLhs: false);
+                break;
+
             case ParenthesizedExpression paren:
                 CheckExpression(paren.Expression, isAssignmentLhs);
                 break;

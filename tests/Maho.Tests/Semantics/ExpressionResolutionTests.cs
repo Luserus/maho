@@ -22,13 +22,13 @@ public sealed partial class ExpressionResolutionTests
         public struct bool;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
 
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
 
         [IntrinsicType("Int16")]
-        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(v: int); }
+        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16<v: int>; }
 
         [IntrinsicType("Int32")]
         public struct int32 : Add<int32, int32>, Sub<int32>, Mul<int32>, Div<int32>, Rem<int32>,
@@ -53,7 +53,7 @@ public sealed partial class ExpressionResolutionTests
             [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, r: int32) -> bool;
             [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, r: int32) -> bool;
             [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, r: int32) -> bool;
-            [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int);
+            [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>;
         }
 
         public trait Add<TRhs, TReturn> { [OperatorFunction("Addition")] func Add(this, r: TRhs) -> TReturn; }
@@ -75,22 +75,22 @@ public sealed partial class ExpressionResolutionTests
         public trait Ge<T> { [OperatorFunction("GreaterThanOrEqual")] func Ge(this, r: int32) -> bool; }
 
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64<v: int>; }
 
         [IntrinsicType("UInt32")]
-        public struct uint32 { [IntrinsicFunction("UInt32.<u32>")] public literal u32(v: int); }
+        public struct uint32 { [IntrinsicFunction("UInt32.<u32>")] public literal u32<v: int>; }
 
         [IntrinsicType("Float32")]
-        public struct float32 { [IntrinsicFunction("Float32.<f32>")] public literal f32(v: float); }
+        public struct float32 { [IntrinsicFunction("Float32.<f32>")] public literal f32<v: float>; }
 
         [IntrinsicType("Float64")]
-        public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64(v: float); }
+        public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64<v: float>; }
 
         [IntrinsicType("Char")]
-        public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
+        public struct char { [IntrinsicFunction("Char.<c>")] public literal c<v: char>; }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -133,7 +133,7 @@ public sealed partial class ExpressionResolutionTests
         {
             data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(v: str) -> Str&'static;
+            public literal s<v: str> -> Str&'static;
         }
         intrinsic attribute IntrinsicFunction(signature: Str&);
 
@@ -1003,5 +1003,336 @@ public sealed partial class ExpressionResolutionTests
 
         Assert.True(badConflictComp.HasErrors);
         Assert.Contains(badConflictComp.Diagnostics, d => d.Code == "MH0601");
+    }
+
+    private const string RangeIndexPrelude = """
+        namespace Std;
+
+        public unsealed trait ImplicitCast<TTarget>
+        {
+            [OperatorFunction("ImplicitCast")]
+            func ImplicitCast(this&) -> TTarget;
+        }
+
+        public unsealed trait Subtraction<TRhs, TReturn>
+        {
+            [OperatorFunction("Subtraction")]
+            func Subtract(this, other: TRhs) -> TReturn;
+        }
+
+        public extension nuint : Subtraction<nuint, nuint>
+        {
+            [IntrinsicFunction("NUInt.Subtract(NUInt, NUInt)")]
+            func Subtraction.Subtract(this, other: nuint) -> nuint;
+        }
+
+        public unsealed trait ResolveIndex<T>
+        {
+            func Resolve(this&, length: T) -> T;
+        }
+
+        public struct Index<T, FromEnd: const bool = false> : Constructor<T>
+            where T : Struct, Sized
+        {
+            public value: T;
+            func Constructor.Init(this mut&, value: T) -> ()
+            {
+                this.value = value;
+            }
+            public func IsFromEnd(this&) -> bool => FromEnd;
+        }
+
+        public extension Index<nuint, false> : ResolveIndex<nuint>
+        {
+            func ResolveIndex.Resolve(this&, length: nuint) -> nuint => this.value;
+        }
+
+        public extension Index<nuint, true> : ResolveIndex<nuint>
+        {
+            func ResolveIndex.Resolve(this&, length: nuint) -> nuint => length - this.value;
+        }
+
+        public unsealed trait RangeBounds<T>
+        {
+            func ResolveRange(this&, length: T) -> (T, T);
+        }
+
+        [IntrinsicType("Range")]
+        public struct Range<TStart, TEnd = TStart>
+        {
+            public start: TStart;
+            public end: TEnd;
+            public func StepBy<TStep>(this, step: TStep) -> SteppingRange<TStart, TEnd, TStep>
+            {
+                return new SteppingRange<TStart, TEnd, TStep> { start = this.start, end = this.end, step = step };
+            }
+        }
+
+        [IntrinsicType("RangeInclusive")]
+        public struct RangeInclusive<TStart, TEnd = TStart>
+        {
+            public start: TStart;
+            public end: TEnd;
+            public func StepBy<TStep>(this, step: TStep) -> SteppingRangeInclusive<TStart, TEnd, TStep>
+            {
+                return new SteppingRangeInclusive<TStart, TEnd, TStep> { start = this.start, end = this.end, step = step };
+            }
+        }
+
+        [IntrinsicType("RangeFrom")]
+        public struct RangeFrom<TStart>
+        {
+            public start: TStart;
+        }
+
+        [IntrinsicType("RangeTo")]
+        public struct RangeTo<TEnd>
+        {
+            public end: TEnd;
+        }
+
+        [IntrinsicType("RangeToInclusive")]
+        public struct RangeToInclusive<TEnd>
+        {
+            public end: TEnd;
+        }
+
+        [IntrinsicType("RangeFull")]
+        public struct RangeFull;
+
+        [IntrinsicType("SteppingRange")]
+        public struct SteppingRange<TStart, TEnd, TStep>
+        {
+            public start: TStart;
+            public end: TEnd;
+            public step: TStep;
+        }
+
+        [IntrinsicType("SteppingRangeInclusive")]
+        public struct SteppingRangeInclusive<TStart, TEnd, TStep>
+        {
+            public start: TStart;
+            public end: TEnd;
+            public step: TStep;
+        }
+
+        public extension<S, E> Range<S, E> : RangeBounds<nuint>
+            where S : ResolveIndex<nuint>
+            where E : ResolveIndex<nuint>
+        {
+            func RangeBounds.ResolveRange(this&, length: nuint) -> (nuint, nuint)
+            {
+                return (this.start.Resolve(length), this.end.Resolve(length));
+            }
+        }
+
+        public extension<S, E> RangeInclusive<S, E> : RangeBounds<nuint>
+            where S : ResolveIndex<nuint>
+            where E : ResolveIndex<nuint>
+        {
+            func RangeBounds.ResolveRange(this&, length: nuint) -> (nuint, nuint)
+            {
+                return (this.start.Resolve(length), this.end.Resolve(length));
+            }
+        }
+
+        public extension<S> RangeFrom<S> : RangeBounds<nuint>
+            where S : ResolveIndex<nuint>
+        {
+            func RangeBounds.ResolveRange(this&, length: nuint) -> (nuint, nuint)
+            {
+                return (this.start.Resolve(length), length);
+            }
+        }
+
+        public extension<E> RangeTo<E> : RangeBounds<nuint>
+            where E : ResolveIndex<nuint>
+        {
+            func RangeBounds.ResolveRange(this&, length: nuint) -> (nuint, nuint)
+            {
+                return (0, this.end.Resolve(length));
+            }
+        }
+
+        public extension<E> RangeToInclusive<E> : RangeBounds<nuint>
+            where E : ResolveIndex<nuint>
+        {
+            func RangeBounds.ResolveRange(this&, length: nuint) -> (nuint, nuint)
+            {
+                return (0, this.end.Resolve(length));
+            }
+        }
+
+        public extension RangeFull : RangeBounds<nuint>
+        {
+            func RangeBounds.ResolveRange(this&, length: nuint) -> (nuint, nuint)
+            {
+                return (0, length);
+            }
+        }
+
+        public extension nuint : ResolveIndex<nuint>, ImplicitCast<Index<nuint, false>>
+        {
+            func ResolveIndex.Resolve(this&, length: nuint) -> nuint => *this;
+            func ImplicitCast.ImplicitCast(this&) -> Index<nuint, false> => new Index<nuint, false>(*this);
+        }
+        """;
+
+    [Fact]
+    public void RangeAndIndex_AllSliceAndFromEndCombinations_AndTupleDestructuring_Succeed()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            {{RangeIndexPrelude}}
+
+            public func SliceAll(arr: int32[]&, a: nuint, b: nuint) -> ()
+            {
+                let e1: int32 = arr[0];
+                let e2: int32 = arr[^1];
+                let idx: Index<nuint, false> = a;
+                let e3: int32 = arr[idx];
+
+                let s1: int32[]& = arr[a..b];
+                let s2: int32[]& = arr[a..^b];
+                let s3: int32[]& = arr[^a..b];
+                let s4: int32[]& = arr[^a..^b];
+                let s5: int32[]& = arr[a..=b];
+                let s6: int32[]& = arr[a..];
+                let s7: int32[]& = arr[..b];
+                let s8: int32[]& = arr[..=b];
+                let s9: int32[]& = arr[..];
+
+                let st1: SteppingRange<nuint, nuint, nuint> = 0..10..2;
+                let st2: SteppingRangeInclusive<nuint, nuint, nuint> = 0..=10..2;
+                let st3: SteppingRange<nuint, nuint, nuint> = ..10..2;
+                let st4: SteppingRangeInclusive<nuint, nuint, nuint> = ..=10..2;
+
+                let r = a..b;
+                let (from, to) = ResolveBounds(r, 10);
+                let _unused: nuint = from;
+                let _unused2: nuint = to;
+            }
+
+            public func ResolveBounds<R>(range: R, length: nuint) -> (nuint, nuint)
+                where R : RangeBounds<nuint>
+            {
+                let (from, to) = range.ResolveRange(length);
+                return (from, to);
+            }
+            """);
+
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Theory]
+    [InlineData("arr[(0..10).StepBy(2)]")]
+    [InlineData("arr[0..10..2]")]
+    [InlineData("arr[0..=10..2]")]
+    public void RangeAndIndex_SteppingRangeSlicing_IsRejectedAtCompileTime(string expr)
+    {
+        var comp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            {{RangeIndexPrelude}}
+
+            public func Bad(arr: int32[]&) -> ()
+            {
+                let s = {{expr}};
+            }
+            """);
+
+        Assert.True(comp.HasErrors, $"Expected compile-time error for {expr}");
+        Assert.Contains(comp.Diagnostics, d => d.Code == "MH2001");
+    }
+
+    [Fact]
+    public void RangeAndIndex_NestedRangeCustomContainer_IsRejectedByRangeBoundsConstraint()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            {{RangeIndexPrelude}}
+
+            public struct CustomBuf
+            {
+                public data: int32[];
+            }
+
+            public extension CustomBuf
+            {
+                public func SliceWith<R>(this&, range: R) -> ()
+                    where R : RangeBounds<nuint>
+                {
+                    let (start, end) = range.ResolveRange(10);
+                }
+            }
+
+            public func Bad(buf: CustomBuf&) -> ()
+            {
+                buf.SliceWith((0..5)..2);
+            }
+            """);
+
+        Assert.True(comp.HasErrors, "Expected compile-time error for (0..5)..2 passed to RangeBounds<nuint>");
+        Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH0565");
+        Assert.Contains(comp.Diagnostics, d => d.Message.Contains("RangeBounds") || d.Code == "MH2003" || d.Code == "MH2004" || d.Code == "MH0562");
+    }
+
+    [Fact]
+    public void TupleLiteralInference_PropagatesExpectedTypesAndCollapsesElements()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{CompilerTestBed.FullPrelude}}
+
+            [IntrinsicType("Float32")]
+            public struct float32
+            {
+                [IntrinsicFunction("Float32.<f32>")]
+                public literal f32<v: float>;
+            }
+
+            public func TakeTuple(pair: (nuint, int64)) -> (nuint, int64)
+            {
+                return (0, pair<1>);
+            }
+
+            public func Test() -> (nuint, int64)
+            {
+                let a: (nuint, int64) = (1, 2);
+                let b: ((nuint, float32), nuint) = ((3, 4.5), 5);
+                let _c = TakeTuple((6, 7));
+                return (0, 8);
+            }
+            """);
+
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var ctx = comp.Context!;
+        var testFn = comp.SyntaxTrees[0].Root.Members.OfType<TopLevelFunctionDeclaration>()
+            .First(f => f.Function.Signature.Identifier.ToString() == "Test");
+        var body = Assert.IsType<FunctionBlockBody>(testFn.Function.Body);
+
+        var declA = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[0]);
+        var tupA = Assert.IsType<TupleExpression>(declA.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal("nuint", ctx.GetRequiredExpressionType(tupA.Arguments[0]).ToQualifiedString(ctx));
+        Assert.Equal("int64", ctx.GetRequiredExpressionType(tupA.Arguments[1]).ToQualifiedString(ctx));
+
+        var declB = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[1]);
+        var tupB = Assert.IsType<TupleExpression>(declB.Declaration.Declarator.Initializer!.Initializer);
+        var innerB = Assert.IsType<TupleExpression>(tupB.Arguments[0]);
+        Assert.Equal("nuint", ctx.GetRequiredExpressionType(innerB.Arguments[0]).ToQualifiedString(ctx));
+        Assert.Equal("float32", ctx.GetRequiredExpressionType(innerB.Arguments[1]).ToQualifiedString(ctx));
+        Assert.Equal("nuint", ctx.GetRequiredExpressionType(tupB.Arguments[1]).ToQualifiedString(ctx));
+
+        var callC = Assert.IsType<CallExpression>(Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[2]).Declaration.Declarator.Initializer!.Initializer);
+        var tupC = Assert.IsType<TupleExpression>(Assert.Single(callC.Arguments));
+        Assert.Equal("nuint", ctx.GetRequiredExpressionType(tupC.Arguments[0]).ToQualifiedString(ctx));
+        Assert.Equal("int64", ctx.GetRequiredExpressionType(tupC.Arguments[1]).ToQualifiedString(ctx));
+
+        var ret = Assert.IsType<LocalReturnStatement>(body.Locals[3]);
+        var tupRet = Assert.IsType<TupleExpression>(ret.Statement.Expression);
+        Assert.Equal("nuint", ctx.GetRequiredExpressionType(tupRet.Arguments[0]).ToQualifiedString(ctx));
+        Assert.Equal("int64", ctx.GetRequiredExpressionType(tupRet.Arguments[1]).ToQualifiedString(ctx));
     }
 }

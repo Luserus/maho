@@ -7,5 +7,6 @@ internal enum PrefixTypeModifierKind
     UnsafeAlias,
     ManagedReference,
     Untagged,
-    Dyn
+    Dyn,
+    Some
 }

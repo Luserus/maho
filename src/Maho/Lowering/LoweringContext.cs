@@ -43,6 +43,9 @@ internal sealed class LoweringContext
     public MetaToken StrTypeToken { get; set; } = MetaToken.Null;
     public MetaToken CharTypeToken { get; set; } = MetaToken.Null;
     public MetaToken USizeTypeToken { get; set; } = MetaToken.Null;
+    public MetaToken USizeAddFuncToken { get; set; } = MetaToken.Null;
+    public MetaToken USizeSubFuncToken { get; set; } = MetaToken.Null;
+    public Dictionary<MetaToken, IL.GeneratorLoweringInfo> Generators { get; } = [];
 
     public LoweringContext(
         ResolutionContext resolution,

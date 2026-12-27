@@ -68,7 +68,32 @@ public static class MahoServerDaemon
         bool servedRequest = false;
         bool hadConnections = false;
 
-        CompilerServerRegistry.Register(new CompilerServerRegistration(pipeName, identity.Version, identity.Fingerprint));
+        string? binaryPath = null;
+        long binTicks = 0;
+        try
+        {
+            string? processPath = Environment.ProcessPath;
+            string? resolved = null;
+            if (!string.IsNullOrEmpty(processPath) &&
+                Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            {
+                string asmPath = typeof(MahoServerDaemon).Assembly.Location;
+                if (!string.IsNullOrEmpty(asmPath) && File.Exists(asmPath))
+                    resolved = Path.GetFullPath(asmPath);
+            }
+            else if (!string.IsNullOrEmpty(processPath) && File.Exists(processPath))
+            {
+                resolved = Path.GetFullPath(processPath);
+            }
+
+            if (resolved is not null)
+            {
+                binaryPath = resolved;
+                binTicks = File.GetLastWriteTimeUtc(resolved).Ticks;
+            }
+        }
+        catch { }
+        CompilerServerRegistry.Register(new CompilerServerRegistration(pipeName, identity.Version, identity.Fingerprint, binTicks, binaryPath, Environment.ProcessId));
 
         try
         {
@@ -153,7 +178,7 @@ public static class MahoServerDaemon
         }
         finally
         {
-            CompilerServerRegistry.Unregister(pipeName);
+            CompilerServerRegistry.UnregisterIfOwned(pipeName, Environment.ProcessId);
         }
     }
 
@@ -828,7 +853,7 @@ public static class MahoServerDaemon
                 JsonSerializer.SerializeToElement(def, MahoWebJsonContext.Default.DefinitionLocation),
             "textDocument/references" =>
                 JsonSerializer.SerializeToElement(comp.FindReferences(filePath, line, column), MahoWebJsonContext.Default.IReadOnlyListReferenceLocation),
-            "textDocument/hover" when comp.GetHover(filePath, line, column) is { } hover =>
+            "textDocument/hover" when comp.GetHover(filePath, line, column, ParseHoverVerbosity(req.ParameterTypeVerbosity), ParseHoverVerbosity(req.ReturnTypeVerbosity)) is { } hover =>
                 JsonSerializer.SerializeToElement(hover, MahoWebJsonContext.Default.HoverInfo),
             "textDocument/documentSymbol" =>
                 JsonSerializer.SerializeToElement(comp.GetDocumentSymbols(filePath), MahoWebJsonContext.Default.IReadOnlyListDocumentSymbolInfo),
@@ -848,6 +873,13 @@ public static class MahoServerDaemon
     }
 
     /// <summary>Parses daemon CLI options for pipe name, compiler version, idle timeout, and diagnostic color mode.</summary>
+    private static Maho.Tooling.HoverTypeVerbosity ParseHoverVerbosity(string? raw) => raw?.ToLowerInvariant() switch
+    {
+        "short" => Maho.Tooling.HoverTypeVerbosity.Short,
+        "qualified" => Maho.Tooling.HoverTypeVerbosity.Qualified,
+        _ => Maho.Tooling.HoverTypeVerbosity.Full
+    };
+
     private static bool TryParseArguments(string[] args, out string pipeName, out string version, out TimeSpan? idleTimeout, out bool oneShot, out bool useColors)
     {
         pipeName = string.Empty;

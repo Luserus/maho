@@ -91,6 +91,7 @@ internal static class Program
         return command switch
         {
             "shutdown" => RunShutdown(targetVersion, useColors),
+            "restart" => RunRestart(targetVersion, mahoHome, useColors),
             "lsp" => RunLsp(targetVersion ?? "0.3", mahoHome, contextCmd),
             "query" => RunQuery(targetVersion ?? "0.3", mahoHome, useColors),
             _ => UnknownCommand(command, useColors)
@@ -117,6 +118,33 @@ internal static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine($"{FormatError("error", useColors)}: failed to shutdown compiler servers: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int RunRestart(string? targetVersion, string? mahoHome, bool useColors)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(targetVersion))
+            {
+                bool ok = CompilerServerClient.RestartServer(targetVersion, mahoHome);
+                if (!ok)
+                {
+                    Console.Error.WriteLine($"{FormatError("error", useColors)}: failed to restart compiler server daemon for version {targetVersion}.");
+                    return 1;
+                }
+                Console.WriteLine($"restarted compiler server daemon for version {targetVersion}.");
+                return 0;
+            }
+
+            int restarted = CompilerServerClient.RestartAllServers("0.3", mahoHome);
+            Console.WriteLine($"restarted {restarted} compiler server{(restarted == 1 ? "" : "s")}.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"{FormatError("error", useColors)}: failed to restart compiler servers: {ex.Message}");
             return 1;
         }
     }
@@ -200,7 +228,7 @@ internal static class Program
 
     private static int UnknownCommand(string command, bool useColors)
     {
-        Console.Error.WriteLine($"{FormatError("error", useColors)}: unknown command '{command}'. Usage: server-manager <shutdown|lsp|query> [options]");
+        Console.Error.WriteLine($"{FormatError("error", useColors)}: unknown command '{command}'. Usage: server-manager <shutdown|restart|lsp|query> [options]");
         return 1;
     }
 
@@ -210,6 +238,7 @@ internal static class Program
         writer.WriteLine();
         writer.WriteLine("Commands:");
         writer.WriteLine("  shutdown [version]                                          Stop one or all running compiler server daemons.");
+        writer.WriteLine("  restart [version] [--maho-home=<dir>]                       Stop and respawn one or all compiler server daemons from disk.");
         writer.WriteLine("  lsp --version=<ver> [--maho-home=<dir>] [--context-cmd=<c>] Run an LSP 3.17 stdio session routed to maho-server.");
         writer.WriteLine("  query --version=<ver> [--maho-home=<dir>]                   Execute one JSON tooling query from stdin.");
     }

@@ -63,7 +63,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(UseSitePrelude + """
             public struct Custom64
             {
-                public literal i64(v: int) { let res: Custom64; return res; }
+                public literal i64<v: int> { let res: Custom64; return res; }
             }
 
             public struct Host

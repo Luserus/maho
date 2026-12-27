@@ -2,7 +2,7 @@ using Std.Memory;
 
 namespace Std.Collections;
 
-/// <summary>First-in, first-out (FIFO) queue backed by a growable ring buffer.</summary>
+// First-in, first-out (FIFO) queue backed by a growable ring buffer.
 public struct Queue<T, A = GlobalAllocator> : Destructor where T : Struct, Sized where A : Allocator, Struct
 {
     internal buf: T[] mut&;
@@ -10,7 +10,7 @@ public struct Queue<T, A = GlobalAllocator> : Destructor where T : Struct, Sized
     internal count: NUInt;
     internal alloc: A;
 
-    public Len: NUInt { get { return this->count; } }
+    public Length: NUInt { get { return this->count; } }
     public Capacity: NUInt { get { return this->buf->Length; } }
     public IsEmpty: Bool { get { return this->count == 0; } }
 
@@ -102,6 +102,31 @@ public extension<T, A> Queue<T, A> : Constructor<> where T : Struct, Sized where
         this->head = 0;
         this->count = 0;
         this->alloc = new A();
+    }
+}
+
+public extension<T, A> Queue<T, A> : Iterable<T&, RingIter<T>>, IterableMut<T mut&, RingIterMut<T>>
+    where T : Struct, Sized
+    where A : Allocator, Struct
+{
+    func Iterable.Iterate(this&) -> RingIter<T>
+    {
+        return new RingIter<T> { buf = this.buf, head = this.head, offset = 0, count = this.count };
+    }
+
+    func IterableMut.IterateMut(this mut&) -> RingIterMut<T>
+    {
+        return new RingIterMut<T> { buf = this.buf, head = this.head, offset = 0, count = this.count };
+    }
+
+    public func Iter(this&) -> RingIter<T>
+    {
+        return new RingIter<T> { buf = this.buf, head = this.head, offset = 0, count = this.count };
+    }
+
+    public func IterMut(this mut&) -> RingIterMut<T>
+    {
+        return new RingIterMut<T> { buf = this.buf, head = this.head, offset = 0, count = this.count };
     }
 }
 

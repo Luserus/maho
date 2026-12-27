@@ -2,7 +2,7 @@ using Std.Memory;
 
 namespace Std.Collections;
 
-/// <summary>In-place sorting and binary search algorithms for comparable slices.</summary>
+// In-place sorting and binary search algorithms for comparable slices.
 public struct Sort
 {
     public func Swap<T>(slice: T[] mut&, i: NUInt, j: NUInt) -> () where T : Struct, Sized

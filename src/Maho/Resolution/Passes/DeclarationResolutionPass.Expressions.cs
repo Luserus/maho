@@ -33,6 +33,14 @@ internal sealed partial class DeclarationResolutionPass
             case UnaryExpression unary:
                 ResolveExpression(unary.Operand, scope, containingSymbol);
                 break;
+            case FromEndExpression fromEnd:
+                ResolveExpression(fromEnd.Operand, scope, containingSymbol);
+                break;
+            case RangeExpression range:
+                if (range.Start is not null) ResolveExpression(range.Start, scope, containingSymbol);
+                if (range.End is not null) ResolveExpression(range.End, scope, containingSymbol);
+                if (range.Step is not null) ResolveExpression(range.Step, scope, containingSymbol);
+                break;
             case ParenthesizedExpression parenthesized:
                 ResolveExpression(parenthesized.Expression, scope, containingSymbol);
                 break;

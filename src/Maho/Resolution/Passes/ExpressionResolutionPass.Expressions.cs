@@ -46,9 +46,18 @@ internal sealed partial class ExpressionResolutionPass
                 break;
 
             case TupleExpression tuple:
+                TupleSemanticType? expectedTuple = null;
+                if (expectedExpressionTypes.TryGetValue(tuple, out var tupleExpected) &&
+                    TypeRef.UnwrapDyn(tupleExpected).SpecialType is TupleSemanticType ets &&
+                    ets.Elements.Count == tuple.Arguments.Count)
+                {
+                    expectedTuple = ets;
+                }
                 var elements = new List<TupleElement>(tuple.Arguments.Count);
                 for (int i = 0; i < tuple.Arguments.Count; i++)
                 {
+                    if (expectedTuple is not null)
+                        expectedExpressionTypes[tuple.Arguments[i]] = expectedTuple.Elements[i].Type;
                     var argType = ResolveExpression(tuple.Arguments[i], scope, containingFunction);
                     elements.Add(new TupleElement(argType, null));
                 }
@@ -68,6 +77,14 @@ internal sealed partial class ExpressionResolutionPass
 
             case UnaryExpression unary:
                 result = ResolveUnary(unary, scope, containingFunction);
+                break;
+
+            case FromEndExpression fromEnd:
+                result = ResolveFromEnd(fromEnd, scope, containingFunction);
+                break;
+
+            case RangeExpression range:
+                result = ResolveRange(range, scope, containingFunction);
                 break;
 
             case AssignmentExpression assignment:
@@ -1725,6 +1742,171 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         return TypeRef.Unresolved;
+    }
+
+    /// <summary> Resolves a prefix from-end index expression (<c>^expr</c>) into <c>Std.Index&lt;T, true&gt;</c>. </summary>
+    private TypeRef ResolveFromEnd(FromEndExpression fromEnd, Scope scope, SymbolHandle containingFunction)
+    {
+        var operandType = ResolveExpression(fromEnd.Operand, scope, containingFunction);
+        if (operandType.IsLiteral)
+        {
+            var target = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuintH)
+                ? TypeRef.Resolved(nuintH)
+                : CollapseLiteralToDefault(operandType);
+            operandType = CollapseExpression(fromEnd.Operand, target, scope, containingFunction, allowDefaultUnconstrained: true);
+        }
+
+        if (TryFindIndexTypeHandle(scope, out var indexH))
+        {
+            return TypeRef.Generic(indexH, "Index", [operandType, TypeRef.Literal(CompileTimeLiteralKind.Bool, "true")]);
+        }
+
+        return TypeRef.Error;
+    }
+
+    /// <summary> Resolves a range or unparenthesized stepping-range expression into its corresponding intrinsic range struct. </summary>
+    private TypeRef ResolveRange(RangeExpression range, Scope scope, SymbolHandle containingFunction)
+    {
+        TypeRef? startType = range.Start is not null ? ResolveExpression(range.Start, scope, containingFunction) : null;
+        TypeRef? endType = range.End is not null ? ResolveExpression(range.End, scope, containingFunction) : null;
+        TypeRef? stepType = range.Step is not null ? ResolveExpression(range.Step, scope, containingFunction) : null;
+
+        // If one side is concrete (e.g. `1..^1` or `^5..^1`), unwrap Index<T, _> to infer the sibling literal type.
+        TypeRef? hintType = null;
+        if (startType is { IsLiteral: false, IsError: false, IsUnresolved: false } st)
+            hintType = UnwrapIndexInnerType(st);
+        else if (endType is { IsLiteral: false, IsError: false, IsUnresolved: false } et)
+            hintType = UnwrapIndexInnerType(et);
+        else if (stepType is { IsLiteral: false, IsError: false, IsUnresolved: false } stp)
+            hintType = stp;
+
+        if (hintType is null && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuintH))
+            hintType = TypeRef.Resolved(nuintH);
+
+        if (range.Start is not null && startType is { IsLiteral: true } sl)
+        {
+            var target = hintType ?? CollapseLiteralToDefault(sl);
+            startType = CollapseExpression(range.Start, target, scope, containingFunction, allowDefaultUnconstrained: true);
+        }
+        if (range.End is not null && endType is { IsLiteral: true } el)
+        {
+            var target = hintType ?? CollapseLiteralToDefault(el);
+            endType = CollapseExpression(range.End, target, scope, containingFunction, allowDefaultUnconstrained: true);
+        }
+        if (range.Step is not null && stepType is { IsLiteral: true } stpl)
+        {
+            var target = hintType ?? CollapseLiteralToDefault(stpl);
+            stepType = CollapseExpression(range.Step, target, scope, containingFunction, allowDefaultUnconstrained: true);
+        }
+
+        if (range.HasStep)
+        {
+            var effStart = startType ?? endType ?? TypeRef.Error;
+            var effEnd = endType ?? effStart;
+            var effStep = stepType ?? effStart;
+            var stepKind = range.IsInclusive ? IntrinsicTypeKind.SteppingRangeInclusive : IntrinsicTypeKind.SteppingRange;
+            if (context.DiscoveredIntrinsics.TryGet(stepKind, out var stepH))
+                return TypeRef.Generic(stepH, KnownIntrinsics.GetIntrinsicTypeName(stepKind), [effStart, effEnd, effStep]);
+            return TypeRef.Error;
+        }
+
+        if (startType is { } s && endType is { } e)
+        {
+            var kind = range.IsInclusive ? IntrinsicTypeKind.RangeInclusive : IntrinsicTypeKind.Range;
+            if (context.DiscoveredIntrinsics.TryGet(kind, out var h))
+                return TypeRef.Generic(h, KnownIntrinsics.GetIntrinsicTypeName(kind), [s, e]);
+            return TypeRef.Error;
+        }
+
+        if (startType is { } sf)
+        {
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.RangeFrom, out var h))
+                return TypeRef.Generic(h, KnownIntrinsics.RangeFrom, [sf]);
+            return TypeRef.Error;
+        }
+
+        if (endType is { } et2)
+        {
+            var kind = range.IsInclusive ? IntrinsicTypeKind.RangeToInclusive : IntrinsicTypeKind.RangeTo;
+            if (context.DiscoveredIntrinsics.TryGet(kind, out var h))
+                return TypeRef.Generic(h, KnownIntrinsics.GetIntrinsicTypeName(kind), [et2]);
+            return TypeRef.Error;
+        }
+
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.RangeFull, out var rfH))
+            return TypeRef.Resolved(rfH);
+
+        return TypeRef.Error;
+    }
+
+    /// <summary> Locates the non-intrinsic <c>Std.Index&lt;T, FromEnd&gt;</c> struct handle in the current compilation or referenced modules. </summary>
+    private bool TryFindIndexTypeHandle(Scope scope, out SymbolHandle handle)
+    {
+        var candidates = scope.ResolveType(new SymbolName(new SymbolPart("Index")));
+        foreach (var sym in candidates)
+        {
+            if (sym is TypeSymbol ts && ts.GenericParameters.Count == 2)
+            {
+                handle = ResolutionContext.GetHandle(ts);
+                return true;
+            }
+        }
+
+        foreach (var mod in context.GetGlobalModules())
+        {
+            foreach (var ts in mod.TypeSymbols)
+            {
+                if (ts.Name.Text == "Index" && ts.GenericParameters.Count == 2)
+                {
+                    handle = ResolutionContext.GetHandle(ts);
+                    return true;
+                }
+            }
+        }
+
+        handle = default;
+        return false;
+    }
+
+    /// <summary> If <paramref name="type"/> is <c>Index&lt;T, _&gt;</c>, returns <c>T</c>; otherwise returns <paramref name="type"/>. </summary>
+    private TypeRef UnwrapIndexInnerType(TypeRef type)
+    {
+        if (type.SpecialType is GenericSemanticType gst &&
+            gst.TypeArguments.Count == 2 &&
+            type.Handle is { } h &&
+            context.GetTypeSymbol(context.UnwrapAlias(h)) is { Name.Text: "Index" })
+        {
+            return gst.TypeArguments[0];
+        }
+        return type;
+    }
+
+    /// <summary> Determines whether <paramref name="type"/> is one of the intrinsic range structs implementing <c>RangeBounds</c>. </summary>
+    private bool TryGetRangeIntrinsicKind(TypeRef type, out IntrinsicTypeKind kind)
+    {
+        if (type.Handle is { } h && context.DiscoveredIntrinsics.TryGetKind(context.UnwrapAlias(h), out kind) &&
+            kind is IntrinsicTypeKind.Range or IntrinsicTypeKind.RangeInclusive or IntrinsicTypeKind.RangeFrom
+                or IntrinsicTypeKind.RangeTo or IntrinsicTypeKind.RangeToInclusive or IntrinsicTypeKind.RangeFull)
+        {
+            return true;
+        }
+        kind = IntrinsicTypeKind.None;
+        return false;
+    }
+
+    /// <summary> Determines whether <paramref name="type"/> is a stepped range struct (not valid for contiguous slicing). </summary>
+    private bool IsSteppingRangeType(TypeRef type)
+    {
+        if (type.Handle is { } h)
+        {
+            var uh = context.UnwrapAlias(h);
+            if (context.DiscoveredIntrinsics.TryGetKind(uh, out var kind) &&
+                kind is IntrinsicTypeKind.SteppingRange or IntrinsicTypeKind.SteppingRangeInclusive)
+                return true;
+            if (context.GetTypeSymbol(uh) is { Name.Text: "SteppingRangeFrom" })
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Resolves the semantic <see cref="TypeRef"/> for <paramref name="handle"/> from its symbol, or returns a resolved reference to <paramref name="handle"/>.</summary>

@@ -663,11 +663,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             if (list.Count <= 1)
                 continue;
 
-            // Group further by exact trait instantiation so Foo : Bar<int32>, Bar<Str> remains distinct.
+            // Group further by exact target + trait instantiation so Foo : Bar<int32>, Bar<Str>
+            // and Index<NUInt, false> vs Index<NUInt, true> remain distinct.
             var seen = new List<TraitConformance>();
             foreach (var conf in list)
             {
-                bool matchesExisting = seen.Any(prev => prev.TraitType.Equals(conf.TraitType));
+                bool matchesExisting = seen.Any(prev =>
+                    prev.TargetType.Equals(conf.TargetType) && prev.TraitType.Equals(conf.TraitType));
                 if (!matchesExisting)
                 {
                     seen.Add(conf);

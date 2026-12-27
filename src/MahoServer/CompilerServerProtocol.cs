@@ -247,7 +247,9 @@ public sealed record CompilerToolingRequest(
     CompilerOptions? Options = null,
     bool CheckOnly = true,
     IReadOnlyDictionary<string, string>? SourceOverrides = null,
-    string[]? WatchPaths = null);
+    string[]? WatchPaths = null,
+    string? ParameterTypeVerbosity = null,
+    string? ReturnTypeVerbosity = null);
 
 /// <summary>Response envelope for tooling queries, carrying optional updated file diagnostics.</summary>
 public sealed record CompilerToolingResponse(
@@ -276,7 +278,13 @@ public sealed record CompilerWatchEvent(
 /// <summary>
 /// Tracks live daemon endpoints for the current user.
 /// </summary>
-public sealed record CompilerServerRegistration(string PipeName, string CompilerVersion, string CompilerFingerprint);
+public sealed record CompilerServerRegistration(
+    string PipeName,
+    string CompilerVersion,
+    string CompilerFingerprint,
+    long BinaryWriteTimeTicks = 0,
+    string? BinaryPath = null,
+    int ProcessId = 0);
 
 /// <summary>Manages per-user temporary registration files for live compiler daemon endpoints.</summary>
 public static class CompilerServerRegistry
@@ -308,6 +316,38 @@ public static class CompilerServerRegistry
 
         if (File.Exists(path))
             File.Delete(path);
+    }
+
+    /// <summary>Removes the daemon registration file for <paramref name="pipeName"/> only if it belongs to <paramref name="processId"/>.</summary>
+    public static void UnregisterIfOwned(string pipeName, int processId)
+    {
+        string path = Path.Combine(DirectoryPath, pipeName + ".json");
+        if (!File.Exists(path))
+            return;
+
+        try
+        {
+            var reg = JsonSerializer.Deserialize(File.ReadAllText(path), MahoServerJsonContext.Default.CompilerServerRegistration);
+            if (reg is null || reg.ProcessId == processId || reg.ProcessId <= 0)
+                File.Delete(path);
+        }
+        catch (IOException) { }
+        catch (JsonException) { try { File.Delete(path); } catch { } }
+    }
+
+    /// <summary>Reads the registration for <paramref name="pipeName"/> if present and valid.</summary>
+    public static CompilerServerRegistration? TryGetRegistration(string pipeName)
+    {
+        string path = Path.Combine(DirectoryPath, pipeName + ".json");
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize(File.ReadAllText(path), MahoServerJsonContext.Default.CompilerServerRegistration);
+        }
+        catch (IOException) { return null; }
+        catch (JsonException) { return null; }
     }
 
     /// <summary>Reads all valid daemon registrations for the current user, deleting any corrupted JSON entries.</summary>

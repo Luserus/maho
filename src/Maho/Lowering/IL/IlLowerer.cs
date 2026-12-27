@@ -76,6 +76,15 @@ internal sealed partial class IlLowerer
                                   !ctx.ModuleInitFuncToken.IsNull &&
                                   funcTok != ctx.ModuleInitFuncToken;
 
+            if (ctx.Generators.TryGetValue(funcTok, out var genInfo))
+            {
+                GeneratorLowerer.EmitFactoryBody(ctx, funcTok, symbol, genInfo, pendingOpenOffsets);
+                GeneratorLowerer.EmitNextMethodBody(ctx, classifier, symbol, syntax.Body, genInfo, callableByName, pendingOpenOffsets);
+                if (!genInfo.DropFuncToken.IsNull)
+                    GeneratorLowerer.EmitDropMethodBody(ctx, symbol, genInfo, pendingOpenOffsets);
+                continue;
+            }
+
             LowerCallable(ctx, classifier, funcTok, symbol, syntax.Body, isOpenGeneric, callModuleInit, callableByName, pendingOpenOffsets);
         }
 
@@ -171,6 +180,7 @@ internal sealed partial class IlLowerer
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
         var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
+        var tupleVarSlotsBySyntax = new Dictionary<VariableDeclaration, List<uint>>();
         var varTypes = new Dictionary<uint, TypeRef>();
         var constGenericIndices = new Dictionary<string, (uint Index, MetaToken TypeTok)>(StringComparer.Ordinal);
 
@@ -205,7 +215,12 @@ internal sealed partial class IlLowerer
             varSlots[localSym.Name.Text] = slot;
             varByHandle[ResolutionContext.GetHandle(localSym)] = slot;
             if (localSym.Syntax is { } lDecl)
+            {
                 varSlotsBySyntax[lDecl] = slot;
+                if (!tupleVarSlotsBySyntax.TryGetValue(lDecl, out var slotList))
+                    tupleVarSlotsBySyntax[lDecl] = slotList = [];
+                slotList.Add(slot);
+            }
             varTypes[slot] = localSym.Type;
 
             uint typeBlob = localSym.Type.IsResolved
@@ -219,10 +234,18 @@ internal sealed partial class IlLowerer
 
         uint entryBb = body.DefineBlock();
         uint curBb = entryBb;
+        var fnRetType = symbol switch
+        {
+            FunctionSymbol fs => fs.ReturnType,
+            MethodSymbol ms => ms.ReturnType,
+            _ => TypeRef.Unresolved
+        };
         var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric)
         {
             LocalDefines = BuildLocalDefines(ctx, fnBody),
-            LocalVarSlotsBySyntax = varSlotsBySyntax
+            LocalVarSlotsBySyntax = varSlotsBySyntax,
+            TupleVarSlotsBySyntax = tupleVarSlotsBySyntax,
+            CurrentReturnType = fnRetType
         };
 
         if (callModuleInitAtEntry)
@@ -273,6 +296,7 @@ internal sealed partial class IlLowerer
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
         var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
+        var tupleVarSlotsBySyntax = new Dictionary<VariableDeclaration, List<uint>>();
         var varTypes = new Dictionary<uint, TypeRef>();
 
         uint pIdx = 0;
@@ -352,6 +376,7 @@ internal sealed partial class IlLowerer
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
         var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
+        var tupleVarSlotsBySyntax = new Dictionary<VariableDeclaration, List<uint>>();
         var varTypes = new Dictionary<uint, TypeRef>();
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
@@ -605,6 +630,12 @@ internal sealed partial class IlLowerer
         public int LambdaCounter { get; set; }
         public Dictionary<string, bool>? LocalDefines { get; init; }
         public Dictionary<VariableDeclaration, uint>? LocalVarSlotsBySyntax { get; init; }
+        public Dictionary<VariableDeclaration, List<uint>>? TupleVarSlotsBySyntax { get; init; }
+        public Dictionary<uint, GeneratorLoweringInfo> GeneratorVarSlots { get; } = [];
+        public Dictionary<uint, IReadOnlyList<TypeRef>?> GeneratorVarTypeArgs { get; } = [];
+        public GeneratorLoweringState? Generator { get; set; }
+        public int TryDepth { get; set; }
+        public TypeRef CurrentReturnType { get; init; } = TypeRef.Unresolved;
 
         /// <summary>Allocates a declared/persistent local variable slot (<c>$N</c>) and emits <c>var.live</c>.</summary>
         public uint AllocLocal(uint bb, TypeRef? type = null)
@@ -698,6 +729,27 @@ internal sealed partial class IlLowerer
         => owner is { } h && (
             res.GetTypeSymbol(h) is { GenericParameters.Count: > 0 } ||
             res.GetExtensionSymbol(h) is { GenericParameters.Count: > 0 });
+
+    internal static void LowerLocalsForGenerator(LowerState s, ref uint bb, IReadOnlyList<Local> locals)
+    {
+        foreach (var local in locals)
+        {
+            if (local is LocalStatement stmt && (LowerStatement(s, ref bb, stmt) || s.Body.IsBlockTerminated(bb)))
+                return;
+        }
+    }
+
+    internal static bool LowerStatementForGenerator(LowerState s, ref uint bb, LocalStatement stmt)
+        => LowerStatement(s, ref bb, stmt);
+
+    internal static void FinalizeBodyForGenerator(
+        LoweringContext ctx,
+        MetaToken funcTok,
+        EilBodyBuilder body,
+        uint firstLocalVar,
+        bool isOpenGeneric,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+        => FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, [], pendingOpenOffsets);
 
     private static void EmitUnitReturn(LowerState s, uint bb)
     {

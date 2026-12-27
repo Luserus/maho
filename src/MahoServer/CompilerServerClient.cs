@@ -25,6 +25,7 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
     private readonly CancellationTokenSource cts = new();
     private readonly Task readLoopTask;
     private readonly Action<string> onChanged;
+    private readonly Action? onDisconnected;
     private int disposed;
 
     /// <summary>
@@ -35,12 +36,14 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
         StreamWriter writer,
         StreamReader reader,
         IEnumerable<string> initialPaths,
-        Action<string> onChanged)
+        Action<string> onChanged,
+        Action? onDisconnected = null)
     {
         this.pipe = pipe;
         this.writer = writer;
         this.reader = reader;
         this.onChanged = onChanged;
+        this.onDisconnected = onDisconnected;
         foreach (string p in initialPaths)
             registeredPaths.Add(p);
 
@@ -118,6 +121,13 @@ public sealed class CompilerWatchSubscription : IAsyncDisposable, IDisposable
         catch (OperationCanceledException) { }
         catch (IOException) { }
         catch (ObjectDisposedException) { }
+        finally
+        {
+            if (Volatile.Read(ref disposed) == 0)
+            {
+                try { onDisconnected?.Invoke(); } catch { }
+            }
+        }
     }
 
     /// <summary>Cancels the watch read loop and disposes the underlying pipe and synchronization primitives.</summary>
@@ -190,13 +200,15 @@ public static class CompilerServerClient
         IReadOnlyList<string>? initialWatchPaths,
         Action<string> onChanged,
         string? mahoHome = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action? onDisconnected = null)
     {
         string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
         string pipeName = CompilerServerEndpoint.CreatePipeName(normVersion);
         string[] normalized = NormalizeWatchPaths(initialWatchPaths);
 
-        NamedPipeClientStream? pipe = CompilerServerRegistry.IsRegistered(pipeName)
+        bool stale = IsRegisteredServerStale(pipeName, normVersion, mahoHome);
+        NamedPipeClientStream? pipe = !stale && CompilerServerRegistry.IsRegistered(pipeName)
             ? TryConnectPipe(pipeName, 500)
             : null;
         if (pipe is null)
@@ -205,6 +217,13 @@ public static class CompilerServerClient
             try { launchGate.WaitOne(); } catch (AbandonedMutexException) { }
             try
             {
+                if (stale || IsRegisteredServerStale(pipeName, normVersion, mahoHome))
+                {
+                    int oldPid = CompilerServerRegistry.TryGetRegistration(pipeName)?.ProcessId ?? 0;
+                    TryShutdown(pipeName);
+                    WaitForShutdown(pipeName, oldPid, 2000);
+                    CompilerServerRegistry.Unregister(pipeName);
+                }
                 pipe = CompilerServerRegistry.IsRegistered(pipeName)
                     ? TryConnectPipe(pipeName, 50)
                     : null;
@@ -233,7 +252,7 @@ public static class CompilerServerClient
             if (string.IsNullOrWhiteSpace(ackLine))
                 throw new IOException("Compiler server closed the watch subscription before acknowledging.");
 
-            return new CompilerWatchSubscription(pipe, writer, reader, normalized, onChanged);
+            return new CompilerWatchSubscription(pipe, writer, reader, normalized, onChanged, onDisconnected);
         }
         catch
         {
@@ -275,17 +294,122 @@ public static class CompilerServerClient
         catch (TimeoutException) { pipe.Dispose(); return null; }
     }
 
-    /// <summary>Sends a request to the daemon for <paramref name="version"/>, auto-starting the server if no daemon is listening.</summary>
+    private static bool IsRegisteredServerStale(string pipeName, string version, string? mahoHome)
+    {
+        try
+        {
+            CompilerServerRegistration? match = CompilerServerRegistry.TryGetRegistration(pipeName);
+            if (match is null || match.BinaryWriteTimeTicks <= 0 || string.IsNullOrWhiteSpace(match.BinaryPath))
+                return false;
+
+            string serverExe = Path.GetFullPath(FindServerExecutable(version, mahoHome));
+            if (!File.Exists(serverExe))
+                return false;
+
+            // Only restart when the registered daemon was launched from this exact executable path
+            // and that file has been replaced on disk. Otherwise concurrent dev/test binaries sharing
+            // the pipe name would ping-pong kill each other and wipe the compilation cache mid-build.
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(serverExe, Path.GetFullPath(match.BinaryPath), cmp))
+                return false;
+
+            return File.GetLastWriteTimeUtc(serverExe).Ticks != match.BinaryWriteTimeTicks;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void WaitForShutdown(string pipeName, int processId, int maxWaitMs)
+    {
+        long start = Stopwatch.GetTimestamp();
+        if (processId > 0)
+        {
+            try
+            {
+                using var proc = Process.GetProcessById(processId);
+                int remaining = Math.Max(0, maxWaitMs - (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                if (remaining > 0)
+                    proc.WaitForExit(remaining);
+            }
+            catch { }
+        }
+
+        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < maxWaitMs)
+        {
+            using var probe = TryConnectPipe(pipeName, 50);
+            if (probe is null)
+                return;
+            Thread.Sleep(50);
+        }
+    }
+
+    /// <summary>Sends a request to the daemon for <paramref name="version"/>, auto-starting (or restarting if stale) the server.</summary>
     private static TResponse SendWithAutoStart<TRequest, TResponse>(string version, TRequest request, string? mahoHome, out CompilerIpcTimings ipcTimings)
         where TResponse : class
     {
         string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
         string pipeName = CompilerServerEndpoint.CreatePipeName(normVersion);
 
-        if (!CompilerServerRegistry.IsRegistered(pipeName) || !TrySend(pipeName, request, 500, out TResponse? response, out ipcTimings))
+        if (IsRegisteredServerStale(pipeName, normVersion, mahoHome) ||
+            !CompilerServerRegistry.IsRegistered(pipeName) ||
+            !TrySend(pipeName, request, 500, out TResponse? response, out ipcTimings))
+        {
             response = StartOrFindServer<TRequest, TResponse>(pipeName, normVersion, request, mahoHome, out ipcTimings);
+        }
 
         return response!;
+    }
+
+    /// <summary>
+    /// Shuts down a running daemon (if any) and spawns a fresh instance from the current executable on disk.
+    /// </summary>
+    public static bool RestartServer(string version, string? mahoHome = null)
+    {
+        string normVersion = CompilerServerEndpoint.NormalizeVersion(version);
+        string pipeName = CompilerServerEndpoint.CreatePipeName(normVersion);
+
+        using var launchGate = new Mutex(initiallyOwned: false, $"{pipeName}-launch", out _);
+        try { launchGate.WaitOne(); } catch (AbandonedMutexException) { }
+        try
+        {
+            int oldPid = CompilerServerRegistry.TryGetRegistration(pipeName)?.ProcessId ?? 0;
+            TryShutdown(pipeName);
+            WaitForShutdown(pipeName, oldPid, 2000);
+            CompilerServerRegistry.Unregister(pipeName);
+            StartServer(pipeName, normVersion, mahoHome);
+            using var probe = TryConnectPipe(pipeName, 5000);
+            return probe is not null;
+        }
+        finally
+        {
+            try { launchGate.ReleaseMutex(); } catch (ApplicationException) { }
+        }
+    }
+
+    /// <summary>
+    /// Restarts all currently registered daemons for this user (or starts <paramref name="defaultVersion"/> if none are registered).
+    /// </summary>
+    public static int RestartAllServers(string defaultVersion = "0.3", string? mahoHome = null)
+    {
+        var versions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var reg in CompilerServerRegistry.GetRegistrations())
+        {
+            if (!string.IsNullOrWhiteSpace(reg.CompilerVersion))
+                versions.Add(CompilerServerEndpoint.NormalizeVersion(reg.CompilerVersion));
+        }
+
+        if (versions.Count == 0)
+            versions.Add(CompilerServerEndpoint.NormalizeVersion(defaultVersion));
+
+        int restarted = 0;
+        foreach (string v in versions)
+        {
+            if (RestartServer(v, mahoHome))
+                restarted++;
+        }
+        return restarted;
     }
 
     /// <summary>
@@ -334,8 +458,17 @@ public static class CompilerServerClient
 
         try
         {
-            if (CompilerServerRegistry.IsRegistered(pipeName) && TrySend(pipeName, request, 50, out TResponse? existing, out ipcTimings))
+            if (IsRegisteredServerStale(pipeName, version, mahoHome))
+            {
+                int oldPid = CompilerServerRegistry.TryGetRegistration(pipeName)?.ProcessId ?? 0;
+                TryShutdown(pipeName);
+                WaitForShutdown(pipeName, oldPid, 2000);
+                CompilerServerRegistry.Unregister(pipeName);
+            }
+            else if (CompilerServerRegistry.IsRegistered(pipeName) && TrySend(pipeName, request, 50, out TResponse? existing, out ipcTimings))
+            {
                 return existing!;
+            }
 
             CompilerServerRegistry.Unregister(pipeName);
             StartServer(pipeName, version, mahoHome);

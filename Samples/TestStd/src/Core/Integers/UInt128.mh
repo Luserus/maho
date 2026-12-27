@@ -18,6 +18,7 @@ public struct UInt128 : Addition<UInt128, UInt128>,
                  GreaterThan<Bool, UInt128>,
                  GreaterThanOrEqual<Bool, UInt128>,
                  BitwiseNot<UInt128>,
+               Comparable<UInt128>,
                ExplicitCast<Int8>,
                ExplicitCast<Int16>,
                ExplicitCast<Int32>,
@@ -70,7 +71,7 @@ public struct UInt128 : Addition<UInt128, UInt128>,
     func BitwiseNot.BitwiseNot(this) -> UInt128;
 
     [IntrinsicFunction("UInt128.<u128>")]
-    public literal u128(v: int);
+    public literal u128<v: int>;
 
     [IntrinsicFunction("UInt128.Cast<Int8>()")]
     func ExplicitCast.Cast(this&) -> Int8;
@@ -117,4 +118,11 @@ public struct UInt128 : Addition<UInt128, UInt128>,
     [IntrinsicFunction("UInt128.Cast<Float128>()")]
     func ExplicitCast.Cast(this&) -> Float128;
 
+
+    func Comparable.Compare(this&, other: UInt128&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

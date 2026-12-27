@@ -30,21 +30,18 @@ func BuildSampleSource() -> String
 func RunLexerDemo()
 {
     let sample = BuildSampleSource();
-    let sourceBytes: UInt8[]& = (&sample) as UInt8[]&;
+    let source: Str& = sample[..];
 
     let start = Instant.Now();
-    let mut lexer = Lexer.NewBytes(sourceBytes);
+    let mut lexer = Lexer.New(source);
     let tokens: List<Token> = lexer.TokenizeAll();
 
     let mut output = new String();
-    output.Reserve(tokens.Len * 40);
+    output.Reserve(tokens.Length * 40);
 
-    let mut i: NUInt = 0;
-    while (i < tokens.Len)
-    {
-        FormatToken(sourceBytes, tokens[i], &mut output);
-        i = i + 1;
-    }
+    for (let tok in tokens)
+        FormatToken(source, tok, &mut output);
+    
     let elapsed = start.Elapsed();
 
     Console.Write(&output);
@@ -52,9 +49,9 @@ func RunLexerDemo()
     let mut summary = new String();
     summary.Reserve(64);
     summary.PushStr("\nTokens: ");
-    AppendUInt(&mut summary, tokens.Len as UInt64);
+    AppendUInt(&mut summary, tokens.Length as UInt64);
     summary.PushStr(" | Output: ");
-    AppendUInt(&mut summary, output.Len as UInt64);
+    AppendUInt(&mut summary, output.Length as UInt64);
     summary.PushStr(" bytes | Lex+Format: ");
     AppendUInt(&mut summary, elapsed.AsMicros());
     summary.PushStr(" us\n");
@@ -62,3 +59,47 @@ func RunLexerDemo()
 }
 
 RunLexerDemo();
+
+// Yielding generators lowered by IlLowerer into zero-cost stack-allocated state-machine structs.
+func CountUp(start: Int32, count: Int32) -> some Iterator<Int32>
+{
+    let mut i: Int32 = 0;
+    while (i < count)
+    {
+        yield start + i;
+        i = i + 1;
+    }
+}
+
+func ThreeSteps() -> some Iterator<Int32>
+{
+    yield 1;
+    yield 2;
+    yield 3;
+}
+
+func RunGeneratorDemo()
+{
+    let mut sum: Int32 = 0;
+    for (let n in CountUp(5, 5))
+    {
+        sum = sum + n;
+    }
+
+    let mut seq: Int32 = 0;
+    for (let step in ThreeSteps())
+    {
+        seq = (seq * 10) + step;
+    }
+
+    let mut line = new String();
+    line.Reserve(64);
+    line.PushStr("Generators: CountUp=");
+    AppendUInt(&mut line, sum as UInt64);
+    line.PushStr(" | ThreeSteps=");
+    AppendUInt(&mut line, seq as UInt64);
+    line.PushStr("\n");
+    Console.Write(&line);
+}
+
+RunGeneratorDemo();

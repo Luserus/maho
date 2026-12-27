@@ -2333,13 +2333,15 @@ internal sealed partial class ExpressionResolutionPass
 
         if (syntax is LiteralGenericArgument litArg)
         {
-            var litKind = litArg.Expression.Literal.Kind switch
-            {
-                TokenKind.Float => CompileTimeLiteralKind.Float,
-                TokenKind.String => CompileTimeLiteralKind.Str,
-                TokenKind.Char => CompileTimeLiteralKind.Char,
-                _ => CompileTimeLiteralKind.Int
-            };
+            var litKind = litArg.Expression.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False
+                ? CompileTimeLiteralKind.Bool
+                : litArg.Expression.Literal.Kind switch
+                {
+                    TokenKind.Float => CompileTimeLiteralKind.Float,
+                    TokenKind.String => CompileTimeLiteralKind.Str,
+                    TokenKind.Char => CompileTimeLiteralKind.Char,
+                    _ => CompileTimeLiteralKind.Int
+                };
             return TypeRef.Literal(litKind, litArg.Expression.Literal.Value);
         }
 

@@ -1,0 +1,45 @@
+namespace Std.Memory;
+
+// Immutable element reference iterator over a contiguous slice.
+public struct SliceIter<T> : Iterator<T&>, Constructor<T[]&> where T : Sized
+{
+    internal data: T[]&;
+    internal index: NUInt;
+
+    func Constructor.Init(this mut&, data: T[]&) -> ()
+    {
+        this.data = data;
+        this.index = 0;
+    }
+
+    func Iterator.Next(this mut&) -> T&?
+    {
+        if (this.index >= this.data.Length)
+            return <T&?>.None;
+        let elem: T& = SliceBorrowAt::<T>(this.data, this.index);
+        this.index = this.index + 1;
+        return <T&?>.Some(elem);
+    }
+}
+
+// Mutable element reference iterator over a contiguous slice.
+public struct SliceIterMut<T> : Iterator<T mut&>, Constructor<T[] mut&> where T : Sized
+{
+    internal data: T[] mut&;
+    internal index: NUInt;
+
+    func Constructor.Init(this mut&, data: T[] mut&) -> ()
+    {
+        this.data = data;
+        this.index = 0;
+    }
+
+    func Iterator.Next(this mut&) -> T mut&?
+    {
+        if (this.index >= this.data.Length)
+            return <T mut&?>.None;
+        let elem: T mut& = SliceBorrowMutAt::<T>(this.data, this.index);
+        this.index = this.index + 1;
+        return <T mut&?>.Some(elem);
+    }
+}

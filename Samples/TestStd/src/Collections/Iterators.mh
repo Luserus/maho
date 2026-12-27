@@ -1,0 +1,82 @@
+using Std.Memory;
+
+namespace Std.Collections;
+
+// Immutable front-to-back iterator over a circular ring buffer (shared by Queue and Deque).
+public struct RingIter<T> : Iterator<T&> where T : Sized
+{
+    internal buf: T[]&;
+    internal head: NUInt;
+    internal offset: NUInt;
+    internal count: NUInt;
+
+    func Iterator.Next(this mut&) -> T&?
+    {
+        if (this.offset >= this.count)
+            return <T&?>.None;
+        let idx: NUInt = (this.head + this.offset) % this.buf.Length;
+        this.offset = this.offset + 1;
+        return <T&?>.Some(SliceBorrowAt::<T>(this.buf, idx));
+    }
+}
+
+// Mutable front-to-back iterator over a circular ring buffer (shared by Queue and Deque).
+public struct RingIterMut<T> : Iterator<T mut&> where T : Sized
+{
+    internal buf: T[] mut&;
+    internal head: NUInt;
+    internal offset: NUInt;
+    internal count: NUInt;
+
+    func Iterator.Next(this mut&) -> T mut&?
+    {
+        if (this.offset >= this.count)
+            return <T mut&?>.None;
+        let idx: NUInt = (this.head + this.offset) % this.buf.Length;
+        this.offset = this.offset + 1;
+        return <T mut&?>.Some(SliceBorrowMutAt::<T>(this.buf, idx));
+    }
+}
+
+// Immutable iterator over occupied slots in a parallel state/item table (shared by Dict.Keys, Dict.Values, and Set).
+public struct OccupiedIter<T> : Iterator<T&> where T : Sized
+{
+    internal states: UInt8[]&;
+    internal items: T[]&;
+    internal index: NUInt;
+
+    func Iterator.Next(this mut&) -> T&?
+    {
+        let cap: NUInt = this.states.Length;
+        while (this.index < cap)
+        {
+            let i: NUInt = this.index;
+            this.index = this.index + 1;
+            if (*SliceBorrowAt::<UInt8>(this.states, i) == 1)
+                return <T&?>.Some(SliceBorrowAt::<T>(this.items, i));
+        }
+        return <T&?>.None;
+    }
+}
+
+// Mutable iterator over occupied slots in a parallel state/item table (used by Dict.ValuesMut).
+public struct OccupiedIterMut<T> : Iterator<T mut&> where T : Sized
+{
+    internal states: UInt8[]&;
+    internal items: T[] mut&;
+    internal index: NUInt;
+
+    func Iterator.Next(this mut&) -> T mut&?
+    {
+        let cap: NUInt = this.states.Length;
+        while (this.index < cap)
+        {
+            let i: NUInt = this.index;
+            this.index = this.index + 1;
+            if (*SliceBorrowAt::<UInt8>(this.states, i) == 1)
+                return <T mut&?>.Some(SliceBorrowMutAt::<T>(this.items, i));
+        }
+        return <T mut&?>.None;
+    }
+}
+

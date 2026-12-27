@@ -3,13 +3,13 @@ using Std.Memory;
 
 namespace Std.Collections;
 
-public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&>, ExplicitCast<T[]&>, ExplicitCast<T[] mut&>, CollectionAdd<T>, CollectionWith<NUInt> where T : Struct, Sized where A : Allocator, Struct
+public struct List<T, A = GlobalAllocator> : Destructor, ExplicitCast<T[]&>, ExplicitCast<T[] mut&>, CollectionAdd<T>, CollectionWith<NUInt> where T : Struct, Sized where A : Allocator, Struct
 {
     internal data: T[] mut&;
     internal length: NUInt;
     internal alloc: A;
 
-    public Len: NUInt { get { return this->length; } }
+    public Length: NUInt { get { return this->length; } }
     public Capacity: NUInt { get { return this->data->Length; } }
     public IsEmpty: Bool { get { return this->length == 0; } }
 
@@ -128,11 +128,6 @@ public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&
 
     func CollectionWith.With(this mut&, args: NUInt) -> () => this->Reserve(args);
 
-    func IndexerGetter.Get(this&, index: NUInt) -> T&
-    {
-        return SliceBorrowAt::<T>(this->data, index);
-    }
-
     public func Clear(this mut&) -> ()
     {
         let mut i: NUInt = 0;
@@ -196,6 +191,23 @@ public extension<T, A> List<T, A> : Constructor<A> where T : Struct, Sized where
             length = 0,
             alloc = alloc
         };
+    }
+}
+
+public extension<T, A, I> List<T, A> : IndexerGetter<I, T&> where T : Struct, Sized where A : Allocator, Struct where I : ResolveIndex<NUInt>
+{
+    func IndexerGetter.Get(this&, index: I) -> T&
+    {
+        return SliceBorrowAt::<T>(this.data, index.Resolve(this.length));
+    }
+}
+
+public extension<T, A, R> List<T, A> : IndexerGetter<R, T[]&> where T : Struct, Sized where A : Allocator, Struct where R : RangeBounds<NUInt>
+{
+    func IndexerGetter.Get(this&, index: R) -> T[]&
+    {
+        let (start, end) = index.ResolveRange(this.length);
+        return Subslice::<T>(this.data, start, end - start);
     }
 }
 
@@ -267,5 +279,30 @@ public extension<T, A> List<T, A> where T : Struct, Sized, Equatable<T> where A 
             i = i + 1;
         }
         return false;
+    }
+}
+
+public extension<T, A> List<T, A> : Iterable<T&, SliceIter<T>>, IterableMut<T mut&, SliceIterMut<T>>
+    where T : Struct, Sized
+    where A : Allocator, Struct
+{
+    func Iterable.Iterate(this&) -> SliceIter<T>
+    {
+        return new SliceIter<T>(Subslice::<T>(this.data, 0, this.length));
+    }
+
+    func IterableMut.IterateMut(this mut&) -> SliceIterMut<T>
+    {
+        return new SliceIterMut<T>(SubsliceMut::<T>(this.data, 0, this.length));
+    }
+
+    public func Iter(this&) -> SliceIter<T>
+    {
+        return new SliceIter<T>(Subslice::<T>(this.data, 0, this.length));
+    }
+
+    public func IterMut(this mut&) -> SliceIterMut<T>
+    {
+        return new SliceIterMut<T>(SubsliceMut::<T>(this.data, 0, this.length));
     }
 }

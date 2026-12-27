@@ -100,6 +100,12 @@
         }
       }
     ],
+    "commands": [
+      {
+        "command": "maho.restartServer",
+        "title": "Maho: Restart Language Server"
+      }
+    ],
     "configuration": {
       "title": "Maho",
       "properties": {
@@ -117,6 +123,31 @@
           ],
           "default": "off",
           "description": "Traces the communication between VS Code and miryo ls."
+        },
+        "maho.hover.showFunctionRuntimeType": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the '(type) ...' runtime function or delegate type line when hovering over functions and methods."
+        },
+        "maho.hover.parameterTypeVerbosity": {
+          "type": "string",
+          "enum": [
+            "short",
+            "qualified",
+            "full"
+          ],
+          "default": "full",
+          "description": "Qualification verbosity for parameter types in hover signatures ('short', 'qualified', or 'full' with module prefix)."
+        },
+        "maho.hover.returnTypeVerbosity": {
+          "type": "string",
+          "enum": [
+            "short",
+            "qualified",
+            "full"
+          ],
+          "default": "full",
+          "description": "Qualification verbosity for return types in hover signatures ('short', 'qualified', or 'full' with module prefix)."
         }
       }
     }

@@ -1567,6 +1567,7 @@ public sealed partial class SemanticModel
             CompileTimeLiteralKind.Float => KnownIntrinsics.Float64,
             CompileTimeLiteralKind.Str => KnownIntrinsics.Str,
             CompileTimeLiteralKind.Char => KnownIntrinsics.Char,
+            CompileTimeLiteralKind.Bool => KnownIntrinsics.Bool,
             _ => KnownIntrinsics.Int32
         };
 

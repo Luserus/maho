@@ -679,8 +679,16 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidateFunction(typesByIntrinsic);
         ValidateDelegate(typesByIntrinsic);
 
-        // Group 6: Optional
+        // Group 6: Optional and Ranges
         ValidateOptional(typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.Range, 2, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.RangeInclusive, 2, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.RangeFrom, 1, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.RangeTo, 1, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.RangeToInclusive, 1, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.RangeFull, 0, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.SteppingRange, 3, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.SteppingRangeInclusive, 3, typesByIntrinsic);
     }
 
     /// <summary>

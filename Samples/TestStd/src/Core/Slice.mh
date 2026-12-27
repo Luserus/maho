@@ -5,9 +5,13 @@ public struct SliceIterator<T, D : int = 1> : Iterator<T>
     internal data: T[]&;
     internal index: NUInt;
 
-    func Iterator.Next(this mut&) -> T
+    func Iterator.Next(this mut&) -> T?
     {
-        return (*this->data)[this->index];
+        if (this.index >= (*this.data).Length)
+            return <T?>.None;
+        let value: T = (*this.data)[this.index];
+        this.index = this.index + 1;
+        return <T?>.Some(value);
     }
 }
 

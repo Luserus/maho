@@ -20,6 +20,7 @@ public struct UInt64 : Addition<UInt64, UInt64>,
                 BitwiseNot<UInt64>,
                 Hashable,
                 Equatable<UInt64>,
+               Comparable<UInt64>,
                ImplicitCast<Int128>,
                ImplicitCast<UInt128>,
                ImplicitCast<Float128>,
@@ -81,7 +82,7 @@ public struct UInt64 : Addition<UInt64, UInt64>,
     }
 
     [IntrinsicFunction("UInt64.<u64>")]
-    public literal u64(v: int);
+    public literal u64<v: int>;
 
     [IntrinsicFunction("UInt64.Cast<Int128>()")]
     func ImplicitCast.ImplicitCast(this&) -> Int128;
@@ -128,4 +129,11 @@ public struct UInt64 : Addition<UInt64, UInt64>,
     [IntrinsicFunction("UInt64.Cast<Float64>()")]
     func ExplicitCast.Cast(this&) -> Float64;
 
+
+    func Comparable.Compare(this&, other: UInt64&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

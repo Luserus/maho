@@ -176,7 +176,7 @@ internal sealed partial class Lexer
             }
             else if (opKind is TokenKind.DoubleQuote)
                 return LexQuotedLiteral(start, '"', TokenKind.String);
-            else if (opKind is TokenKind.Dot && char.IsAsciiDigit(Peek()))
+            else if (opKind is TokenKind.Dot && char.IsAsciiDigit(Peek()) && !(current > 0 && text[current - 1] == '.'))
             {
                 kind = TokenKind.Float;
                 current++; // skip '.'
@@ -464,6 +464,7 @@ internal sealed partial class Lexer
             4 when identifier.SequenceEqual("self") => MatchingKeywordKind.Self,
             4 when identifier.SequenceEqual("null") => MatchingKeywordKind.Null,
             4 when identifier.SequenceEqual("func") => MatchingKeywordKind.Func,
+            4 when identifier.SequenceEqual("some") => MatchingKeywordKind.Some,
             5 when identifier.SequenceEqual("false") => MatchingKeywordKind.False,
             5 when identifier.SequenceEqual("ident") => MatchingKeywordKind.Ident,
             5 when identifier.SequenceEqual("token") => MatchingKeywordKind.Token,

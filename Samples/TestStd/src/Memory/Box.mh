@@ -9,7 +9,11 @@ public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mu
 
     func Destructor.Drop(this mut&) -> ()
     {
-        this->alloc.Deallocate(this->pointer as Struct*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+        unsafe
+        {
+            DropInPlace::<T>(this->pointer as T mut*);
+            this->alloc.Deallocate(this->pointer as Struct*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+        }
     }
 
     func Arrow.Arrow(this&) -> T&

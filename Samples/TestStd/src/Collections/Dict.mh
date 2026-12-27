@@ -12,7 +12,7 @@ public struct Dict<K, V, A = GlobalAllocator> : Destructor, CollectionWith<NUInt
     internal occupiedAndTombstones: NUInt;
     internal alloc: A;
 
-    public Len: NUInt { get { return this->count; } }
+    public Length: NUInt { get { return this->count; } }
     public IsEmpty: Bool { get { return this->count == 0; } }
 
     func Rehash(this mut&, requestedCap: NUInt) -> ()
@@ -319,5 +319,99 @@ public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equ
         if (cap > 0)
             d.Rehash(cap);
         return d;
+    }
+}
+
+// Immutable key-value iterator over occupied Dict entries.
+public struct DictIter<K, V> : Iterator<(K&, V&)> where K : Struct, Sized where V : Struct, Sized
+{
+    internal states: UInt8[]&;
+    internal keys: K[]&;
+    internal values: V[]&;
+    internal index: NUInt;
+
+    func Iterator.Next(this mut&) -> (K&, V&)?
+    {
+        let cap: NUInt = this.states.Length;
+        while (this.index < cap)
+        {
+            let i: NUInt = this.index;
+            this.index = this.index + 1;
+            if (*SliceBorrowAt::<UInt8>(this.states, i) == 1)
+            {
+                let k: K& = SliceBorrowAt::<K>(this.keys, i);
+                let v: V& = SliceBorrowAt::<V>(this.values, i);
+                return <(K&, V&)?>.Some((k, v));
+            }
+        }
+        return <(K&, V&)?>.None;
+    }
+}
+
+// Mutable-value key-value iterator over occupied Dict entries.
+// Keys remain immutable (K&) so hash/bucket invariants cannot be corrupted in-place.
+public struct DictIterMut<K, V> : Iterator<(K&, V mut&)> where K : Struct, Sized where V : Struct, Sized
+{
+    internal states: UInt8[]&;
+    internal keys: K[]&;
+    internal values: V[] mut&;
+    internal index: NUInt;
+
+    func Iterator.Next(this mut&) -> (K&, V mut&)?
+    {
+        let cap: NUInt = this.states.Length;
+        while (this.index < cap)
+        {
+            let i: NUInt = this.index;
+            this.index = this.index + 1;
+            if (*SliceBorrowAt::<UInt8>(this.states, i) == 1)
+            {
+                let k: K& = SliceBorrowAt::<K>(this.keys, i);
+                let v: V mut& = SliceBorrowMutAt::<V>(this.values, i);
+                return <(K&, V mut&)?>.Some((k, v));
+            }
+        }
+        return <(K&, V mut&)?>.None;
+    }
+}
+
+public extension<K, V, A> Dict<K, V, A> : Iterable<(K&, V&), DictIter<K, V>>, IterableMut<(K&, V mut&), DictIterMut<K, V>>
+    where K : Hashable, Equatable<K>, Struct, Sized
+    where V : Struct, Sized
+    where A : Allocator, Struct
+{
+    func Iterable.Iterate(this&) -> DictIter<K, V>
+    {
+        return new DictIter<K, V> { states = this.states, keys = this.keys, values = this.values, index = 0 };
+    }
+
+    func IterableMut.IterateMut(this mut&) -> DictIterMut<K, V>
+    {
+        return new DictIterMut<K, V> { states = this.states, keys = this.keys, values = this.values, index = 0 };
+    }
+
+    public func Iter(this&) -> DictIter<K, V>
+    {
+        return new DictIter<K, V> { states = this.states, keys = this.keys, values = this.values, index = 0 };
+    }
+
+    public func IterMut(this mut&) -> DictIterMut<K, V>
+    {
+        return new DictIterMut<K, V> { states = this.states, keys = this.keys, values = this.values, index = 0 };
+    }
+
+    public func Keys(this&) -> OccupiedIter<K>
+    {
+        return new OccupiedIter<K> { states = this.states, items = this.keys, index = 0 };
+    }
+
+    public func Values(this&) -> OccupiedIter<V>
+    {
+        return new OccupiedIter<V> { states = this.states, items = this.values, index = 0 };
+    }
+
+    public func ValuesMut(this mut&) -> OccupiedIterMut<V>
+    {
+        return new OccupiedIterMut<V> { states = this.states, items = this.values, index = 0 };
     }
 }

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using EishoCodec;
 using EishoCodec.IL;
 using Maho.Resolution;
 
@@ -10,11 +11,14 @@ internal sealed partial class IlLowerer
     internal sealed class ScopeFrame
     {
         public readonly List<(uint VarIndex, uint? DropFlagVar, bool IsOpenGenericType)> Drops = [];
+        public readonly List<(uint VarIndex, MetaToken DropFuncToken)> DirectDrops = [];
         public readonly List<uint> Borrows = [];
     }
 
     private static void RegisterLocalDropIfNeeded(LowerState s, uint bb, uint varIndex)
     {
+        if (s.Generator is { } genOwner && genOwner.OwningInitFlags.ContainsKey(varIndex))
+            return; // Owned by the synthesized generator state machine's Drop() method.
         if (!s.VarTypes.TryGetValue(varIndex, out var type) || !type.IsResolved)
             return;
 
@@ -81,6 +85,19 @@ internal static class LowerStateOwnershipExtensions
             var frame = s.Scopes[si];
             for (int bi = frame.Borrows.Count - 1; bi >= 0; bi--)
                 s.Body.EmitBorrowEnd(bb, frame.Borrows[bi]);
+
+            for (int ddi = frame.DirectDrops.Count - 1; ddi >= 0; ddi--)
+            {
+                var (varIdx, dropFuncTok) = frame.DirectDrops[ddi];
+                if (excludeVar == varIdx)
+                    continue;
+                uint selfRef = s.AllocTemp(bb);
+                s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(selfRef), EilPlace.Var(varIdx), EilBorrowKind.AliasOrRef);
+                uint dropDst = s.AllocTemp(bb);
+                s.Body.EmitCall(bb, EilPlace.Var(dropDst), dropFuncTok, [EilOperand.MoveVar(selfRef)]);
+                s.Body.EmitBorrowEnd(bb, selfRef);
+                s.Body.EmitVarDead(bb, varIdx);
+            }
 
             for (int di = frame.Drops.Count - 1; di >= 0; di--)
             {

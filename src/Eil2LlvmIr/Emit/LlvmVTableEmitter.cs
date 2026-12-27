@@ -553,6 +553,9 @@ public sealed class LlvmVTableEmitter
         }
         if (rf.Module.TryGetBody(rf.FuncRow, out var body) && body is not null)
         {
+            // Skip open-generic bodies (e.g. extension<I> Str : IndexerGetter<I, ...>); concrete calls monomorphize separately.
+            if (body.Header.Flags.HasFlag(EilBodyFlags.IsOpenGeneric))
+                return false;
             if (registeredFuncSymbols.Add(rf.LlvmName))
                 onFuncReferenced?.Invoke(rf);
             return true;

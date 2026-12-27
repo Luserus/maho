@@ -183,6 +183,17 @@ public sealed class Compilation
         GetSemanticModel(filePath)?.GetSemanticTokens() ?? [];
 
     /// <summary>
+    /// LSP Hover with configurable parameter and return type qualification verbosity.
+    /// </summary>
+    public HoverInfo? GetHover(
+        string filePath,
+        int line,
+        int column,
+        HoverTypeVerbosity parameterTypeVerbosity,
+        HoverTypeVerbosity returnTypeVerbosity) =>
+        GetSemanticModel(filePath)?.GetHover(line, column, parameterTypeVerbosity, returnTypeVerbosity);
+
+    /// <summary>
     /// Creates a new compilation snapshot with modified options, preserving existing semantic models.
     /// </summary>
     /// <param name="newOptions">The new compilation options to apply.</param>

@@ -20,6 +20,7 @@ public struct UInt32 : Addition<UInt32, UInt32>,
                 BitwiseNot<UInt32>,
                 Hashable,
                 Equatable<UInt32>,
+               Comparable<UInt32>,
                ImplicitCast<Int64>,
                ImplicitCast<Int128>,
                ImplicitCast<UInt64>,
@@ -34,7 +35,8 @@ public struct UInt32 : Addition<UInt32, UInt32>,
                ExplicitCast<UInt8>,
                ExplicitCast<UInt16>,
                ExplicitCast<Float16>,
-               ExplicitCast<Float32>
+               ExplicitCast<Float32>,
+               ExplicitCast<Char>
 {
     [IntrinsicFunction("UInt32.Add(UInt32, UInt32)")]
     func Addition.Add(this, rhs: UInt32) -> UInt32;
@@ -81,7 +83,7 @@ public struct UInt32 : Addition<UInt32, UInt32>,
     }
 
     [IntrinsicFunction("UInt32.<u32>")]
-    public literal u32(v: int);
+    public literal u32<v: int>;
 
     [IntrinsicFunction("UInt32.Cast<Int64>()")]
     func ImplicitCast.ImplicitCast(this&) -> Int64;
@@ -128,4 +130,14 @@ public struct UInt32 : Addition<UInt32, UInt32>,
     [IntrinsicFunction("UInt32.Cast<Float32>()")]
     func ExplicitCast.Cast(this&) -> Float32;
 
+    [IntrinsicFunction("UInt32.Cast<Char>()")]
+    func ExplicitCast.Cast(this&) -> Char;
+
+
+    func Comparable.Compare(this&, other: UInt32&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

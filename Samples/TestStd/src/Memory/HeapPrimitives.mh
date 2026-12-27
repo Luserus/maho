@@ -145,6 +145,15 @@ public func SliceBorrowAt<TVal>(buf: TVal[]&, index: NUInt) -> TVal& where TVal 
     }
 }
 
+public func SliceBorrowMutAt<TVal>(buf: TVal[] mut&, index: NUInt) -> TVal mut& where TVal : Sized
+{
+    unsafe
+    {
+        let basePtr: TVal mut* = buf as TVal mut*;
+        return PtrFromAddressMut::<TVal>(basePtr.address + (index * Metadata<TVal>.SizeOf())) as TVal mut&;
+    }
+}
+
 public func SliceWriteUninit<TVal>(buf: TVal[] mut&, index: NUInt, value: TVal) -> () where TVal : Sized
 {
     unsafe

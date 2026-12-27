@@ -7,6 +7,7 @@ public struct Char : Equality<Bool, Char>,
               LessThanOrEqual<Bool, Char>,
               GreaterThan<Bool, Char>,
               GreaterThanOrEqual<Bool, Char>,
+              Comparable<Char>,
               ExplicitCast<UInt32>
 {
     [IntrinsicFunction("Char.Equality(Char, Char)")]
@@ -30,6 +31,13 @@ public struct Char : Equality<Bool, Char>,
     [IntrinsicFunction("Char.Cast<UInt32>()")]
     func ExplicitCast.Cast(this&) -> UInt32;
 
+    func Comparable.Compare(this&, other: Char&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
+
     [IntrinsicFunction("Char.<c>")]
-    public literal c(v: char);
+    public literal c<v: char>;
 }

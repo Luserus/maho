@@ -20,6 +20,7 @@ public struct NInt : Addition<NInt, NInt>,
               UnaryNegation<NInt>,
               UnaryPositive<NInt>,
               BitwiseNot<NInt>,
+               Comparable<NInt>,
                ImplicitCast<Int64>,
                ImplicitCast<Int128>,
                ImplicitCast<Float128>,
@@ -76,7 +77,7 @@ public struct NInt : Addition<NInt, NInt>,
     func BitwiseNot.BitwiseNot(this) -> NInt;
 
     [IntrinsicFunction("NInt.<ni>")]
-    public literal ni(v: int);
+    public literal ni<v: int>;
 
     [IntrinsicFunction("NInt.Cast<Int64>()")]
     func ImplicitCast.ImplicitCast(this&) -> Int64;
@@ -123,4 +124,11 @@ public struct NInt : Addition<NInt, NInt>,
     [IntrinsicFunction("NInt.Cast<Float64>()")]
     func ExplicitCast.Cast(this&) -> Float64;
 
+
+    func Comparable.Compare(this&, other: NInt&) -> Ordering
+    {
+        if (*this < *other) { return Ordering.Less; }
+        if (*this > *other) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
 }

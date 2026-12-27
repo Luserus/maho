@@ -67,7 +67,7 @@ public sealed partial class ExpressionResolutionTests
             public struct Meters
             {
                 public Value: int32;
-                public literal m(v: int)
+                public literal m<v: int>
                 {
                     let res: Meters;
                     res.Value = v;
@@ -109,7 +109,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Concrete : Add<Concrete, Concrete>
             {
-                public literal int() { let res: Concrete; return res; }
+                public literal int<v: int> { let res: Concrete; return res; }
                 func Add.Add(this, r: Concrete) -> Concrete { return this; }
                 public func Abs(this) -> Concrete { return this; }
             }
@@ -136,7 +136,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Concrete
             {
-                public literal int() { let res: Concrete; return res; }
+                public literal int<v: int> { let res: Concrete; return res; }
                 public func Abs(&this) -> Concrete { return this; }
             }
 
@@ -161,7 +161,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Concrete : Add<Concrete, Concrete>
             {
-                public literal int() { let res: Concrete; return res; }
+                public literal int<v: int> { let res: Concrete; return res; }
                 func Add.Add(this, r: Concrete) -> Concrete { return this; }
             }
 
@@ -437,8 +437,8 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Overloaded
             {
-                public literal lit1(v: int) { let res: Overloaded; return res; }
-                public literal lit2(v: int) { let res: Overloaded; return res; }
+                public literal lit1<v: int> { let res: Overloaded; return res; }
+                public literal lit2<v: int> { let res: Overloaded; return res; }
             }
 
             public struct Host
@@ -500,7 +500,7 @@ public sealed partial class ExpressionResolutionTests
                 func Add.Add(this, r: int32) -> uint64;
 
                 [IntrinsicFunction("UInt64.<u64>")]
-                public literal u64(v: int);
+                public literal u64<v: int>;
             }
 
             public struct Host
@@ -618,11 +618,11 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c<v: char>; }
 
             public struct Tag
             {
-                public literal u8(v: char) { let t: Tag; return t; }
+                public literal u8<v: char> { let t: Tag; return t; }
             }
 
             public struct Host
@@ -656,11 +656,11 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c<v: char>; }
 
             public struct Tag
             {
-                public literal u8(v: char) { let t: Tag; return t; }
+                public literal u8<v: char> { let t: Tag; return t; }
             }
 
             public struct Host
@@ -690,11 +690,11 @@ public sealed partial class ExpressionResolutionTests
     {
         var compilation = Compilation.FromSource($$"""
             {{CompilerTestBed.FullPrelude}}
-            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c(v: char); }
+            [IntrinsicType("Char")] public struct char { [IntrinsicFunction("Char.<c>")] public literal c<v: char>; }
 
             public struct Tag
             {
-                public literal u8(v: char) { let t: Tag; return t; }
+                public literal u8<v: char> { let t: Tag; return t; }
             }
 
             public struct Host
@@ -714,7 +714,7 @@ public sealed partial class ExpressionResolutionTests
     public void UnsuffixedLiteral_RequiresLiteralMethodOnTarget_WhileVarStillDefaultsToInt32()
     {
         var preludeWithoutInt32Literal = Prelude.Replace(
-            """[IntrinsicFunction("Int32.<i32>")] public literal i32(v: int);""",
+            """[IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>;""",
             "");
 
         var compilation = Compilation.FromSource($$"""
@@ -740,7 +740,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Bad
             {
-                public literal bad(v: int32)
+                public literal bad<v: int32>
                 {
                     let res: Bad;
                     return res;
@@ -749,7 +749,7 @@ public sealed partial class ExpressionResolutionTests
             """);
 
         Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0596");
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0120");
     }
 
     [Fact]
@@ -789,7 +789,7 @@ public sealed partial class ExpressionResolutionTests
             public struct CustomText
             {
                 bytes: uint8[];
-                public literal ct(v: str) -> CustomText&'static
+                public literal ct<v: str> -> CustomText&'static
                 {
                     return default;
                 }
@@ -810,7 +810,7 @@ public sealed partial class ExpressionResolutionTests
             public struct BadUnsized
             {
                 bytes: uint8[];
-                public literal bu(v: str) { }
+                public literal bu<v: str> { }
             }
             """);
 
@@ -823,7 +823,7 @@ public sealed partial class ExpressionResolutionTests
             public struct BadUnsizedVal
             {
                 bytes: uint8[];
-                public literal bu(v: str) -> BadUnsizedVal
+                public literal bu<v: str> -> BadUnsizedVal
                 {
                     let res: BadUnsizedVal = default;
                     return res;

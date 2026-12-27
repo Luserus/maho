@@ -226,6 +226,9 @@ internal static partial class SyntaxSpan
             case DynTypeModifier n:
                 visitor.Visit("DynKeyword", n.DynKeyword);
                 break;
+            case SomeTypeModifier n:
+                visitor.Visit("SomeKeyword", n.SomeKeyword);
+                break;
             case ElseExpression n:
                 visitor.Visit("Keyword", n.Keyword);
                 visitor.Visit("Expression", n.Expression);
@@ -317,6 +320,10 @@ internal static partial class SyntaxSpan
                 break;
             case FunctionEmptyBody n:
                 visitor.Visit("Semicolon", n.Semicolon);
+                break;
+            case FromEndExpression n:
+                visitor.Visit("CaretToken", n.CaretToken);
+                visitor.Visit("Operand", n.Operand);
                 break;
             case FunctionLambdaBody n:
                 visitor.Visit("LambdaArrow", n.LambdaArrow);
@@ -773,6 +780,13 @@ internal static partial class SyntaxSpan
                 visitor.Visit("HashToken", n.HashToken);
                 visitor.Visit("Keyword", n.Keyword);
                 visitor.Visit("Name", n.Name);
+                break;
+            case RangeExpression n:
+                if (n.Start is not null) visitor.Visit("Start", n.Start);
+                visitor.Visit("DotDotToken", n.DotDotToken);
+                if (n.End is not null) visitor.Visit("End", n.End);
+                if (n.StepDotDotToken is not null) visitor.Visit("StepDotDotToken", n.StepDotDotToken);
+                if (n.Step is not null) visitor.Visit("Step", n.Step);
                 break;
             case PragmaDirective n:
                 visitor.Visit("HashToken", n.HashToken);

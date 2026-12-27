@@ -16,7 +16,11 @@ internal sealed partial class Parser
         // NUD: prefix operators or primary
         var (kind, length) = GetCombinedOperatorData();
 
-        if (length > 0 && operatorTable.TryGetValue(kind, out var prefixEntry) && prefixEntry.IsPrefix)
+        if (length > 0 && kind is TokenKind.DotDot or TokenKind.DotDotEquals)
+        {
+            left = ParsePrefixRangeExpression();
+        }
+        else if (length > 0 && operatorTable.TryGetValue(kind, out var prefixEntry) && prefixEntry.IsPrefix)
         {
             // consume the prefix operator (combined)
             var opToken = ConsumeOperator();
@@ -28,7 +32,9 @@ internal sealed partial class Parser
             }
             int rbp = prefixEntry.PrefixBindingPower;
             var right = ParseExpectedExpression(anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: rbp);
-            left = new UnaryExpression(opToken, right, UnaryPosition.Prefix, mutToken);
+            left = opToken.Kind is TokenKind.Caret
+                ? new FromEndExpression(opToken, right)
+                : new UnaryExpression(opToken, right, UnaryPosition.Prefix, mutToken);
         }
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && CanStartRefUnaryExpression())
         {
@@ -42,6 +48,80 @@ internal sealed partial class Parser
             left = ParsePrimaryExpression();
 
         return ParseExpressionContinuation(left, minBindingPower);
+    }
+
+    /// <summary> Checks whether the current token can begin the end operand of a range expression. </summary>
+    private bool CanStartRangeOperand()
+    {
+        if (GetCombinedOperatorData().Kind is TokenKind.DotDot or TokenKind.DotDotEquals or TokenKind.DotDotDot)
+            return false;
+
+        return CurrentToken.Kind switch
+        {
+            TokenKind.Integer or TokenKind.Float or TokenKind.Char or TokenKind.String
+                or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedChar or TokenKind.SuffixedString
+                or TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace or TokenKind.LessThanSign
+                or TokenKind.Dollar or TokenKind.Caret or TokenKind.Plus or TokenKind.Minus
+                or TokenKind.Asterisk or TokenKind.Ampersand or TokenKind.ExclamationMark
+                or TokenKind.Tilde or TokenKind.PlusPlus or TokenKind.MinusMinus => true,
+            TokenKind.Identifier => CurrentToken.MatchingKind is not MatchingKeywordKind.Else
+                and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
+                and not MatchingKeywordKind.Where and not MatchingKeywordKind.In,
+            _ => false
+        };
+    }
+
+    /// <summary> Parses a prefix range expression (<c>..</c>, <c>..end</c>, <c>..=end</c>, <c>..end..step</c>, <c>..=end..step</c>). </summary>
+    private RangeExpression ParsePrefixRangeExpression()
+    {
+        var dotDot = ConsumeOperator();
+        bool isInclusive = dotDot.Kind is TokenKind.DotDotEquals;
+        if (!isInclusive && !CanStartRangeOperand())
+            return new RangeExpression(start: null, dotDot, end: null, isInclusive: false);
+
+        string context = isInclusive ? "after '..='" : "after '..'";
+        var end = ParseExpectedExpression(context: context, anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: 43);
+        return ParseOptionalRangeStep(start: null, dotDot, end, isInclusive);
+    }
+
+    /// <summary> Parses an infix, open-end, or stepping range continuation after a parsed lower bound. </summary>
+    private RangeExpression ParseRangeContinuation(Expression start)
+    {
+        var dotDot = ConsumeOperator();
+        bool isInclusive = dotDot.Kind is TokenKind.DotDotEquals;
+        if (!isInclusive && !CanStartRangeOperand())
+            return new RangeExpression(start, dotDot, end: null, isInclusive: false);
+
+        string context = isInclusive ? "after '..='" : "after '..'";
+        var end = ParseExpectedExpression(context: context, anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: 43);
+        return ParseOptionalRangeStep(start, dotDot, end, isInclusive);
+    }
+
+    /// <summary> Parses an optional unparenthesized <c>..step</c> clause, rejecting extra range operators (<c>a..b..c..d</c> or <c>..=</c> step). </summary>
+    private RangeExpression ParseOptionalRangeStep(Expression? start, Token dotDot, Expression end, bool isInclusive)
+    {
+        var (nextKind, _) = GetCombinedOperatorData();
+        if (nextKind is TokenKind.DotDotEquals)
+        {
+            var badOp = ConsumeOperator();
+            diagnostics.ReportUnexpectedToken(badOp.Span, GetTokenDisplay(badOp), badOp.Source);
+            return new RangeExpression(start, dotDot, end, isInclusive);
+        }
+
+        if (nextKind is not TokenKind.DotDot)
+            return new RangeExpression(start, dotDot, end, isInclusive);
+
+        var stepDotDot = ConsumeOperator();
+        var step = ParseExpectedExpression(context: "after '..' for range step", anchor: MissingTokenAnchor.AfterPrevious, minBindingPower: 43);
+
+        var (extraKind, _) = GetCombinedOperatorData();
+        if (extraKind is TokenKind.DotDot or TokenKind.DotDotEquals)
+        {
+            var extraOp = ConsumeOperator();
+            diagnostics.ReportUnexpectedToken(extraOp.Span, GetTokenDisplay(extraOp), extraOp.Source);
+        }
+
+        return new RangeExpression(start, dotDot, end, isInclusive, stepDotDot, step);
     }
 
     /// <summary> Returns whether <c>ref</c> at the current expression position starts a prefix <c>ref [mut] expr</c> unary operation. </summary>
@@ -89,7 +169,8 @@ internal sealed partial class Parser
                 left = new PackIndexExpression(left, [dot1, dot2, dot3], openBracket, indexExpr, closeBracket);
                 continue;
             }
-            else if (CurrentToken.Kind is TokenKind.Dot)
+            else if (CurrentToken.Kind is TokenKind.Dot &&
+                     GetCombinedOperatorData().Kind is not (TokenKind.DotDot or TokenKind.DotDotEquals or TokenKind.DotDotDot))
             {
                 var dot = Consume();
                 var identifier = ExpectIdentifierToken("after '.'");
@@ -146,6 +227,15 @@ internal sealed partial class Parser
                     left = new MemberAccessExpression(left, arrow, identifier, colonColon, lessThan, genericArguments, greaterThan);
                 else
                     left = new MemberAccessExpression(left, arrow, identifier);
+                continue;
+            }
+
+            if (kind is TokenKind.DotDot or TokenKind.DotDotEquals)
+            {
+                if (42 < minBindingPower)
+                    break;
+
+                left = ParseRangeContinuation(left);
                 continue;
             }
 

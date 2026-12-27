@@ -1535,6 +1535,10 @@ internal sealed partial class Parser
             {
                 prefixModifiers.Add(new DynTypeModifier(Consume()));
             }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Some && IsSomeTypeModifierStart())
+            {
+                prefixModifiers.Add(new SomeTypeModifier(Consume()));
+            }
             else if (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && IsRefTypeModifierStart())
             {
                 var refTok = Consume();
@@ -1563,6 +1567,13 @@ internal sealed partial class Parser
     }
 
     /// <summary> Returns whether <c>ref</c> at the current token begins a <c>ref [mut] T</c> managed reference type. </summary>
+    private bool IsSomeTypeModifierStart()
+    {
+        var next = Peek();
+        return next.Kind is TokenKind.Identifier or TokenKind.LeftParen &&
+               next.Span.GetStartLine(text) == CurrentToken.Span.GetStartLine(text);
+    }
+
     private bool IsRefTypeModifierStart()
     {
         var next = Peek();
@@ -2091,7 +2102,7 @@ internal sealed partial class Parser
             if (CurrentToken.Kind is TokenKind.Equals)
             {
                 equals = Consume();
-                if (kind is not GenericParameterKind.Type && IsLiteralTokenKind(CurrentToken.Kind))
+                if (kind is not GenericParameterKind.Type && (IsLiteralTokenKind(CurrentToken.Kind) || CurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False))
                     defaultType = new LiteralGenericArgument(new LiteralExpression(Consume()));
                 else if (kind is not GenericParameterKind.Type && CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
                     defaultType = new ConstGenericArgument(ParseConstExpression());
@@ -2119,18 +2130,14 @@ internal sealed partial class Parser
     {
         var literalKeyword = Consume();
         var suffix = ExpectIdentifierToken("for the literal suffix");
-        NamedSyntax identifier = new SimpleName(suffix);
-        if (CurrentToken.Kind is TokenKind.LessThanSign && LooksLikeGenericParameters(fromLookahead: false).Success)
-        {
-            var lessThan = Consume();
-            var genericParameters = ParseGenericParameterList();
-            var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close the generic parameter list");
-            identifier = new GenericName(suffix, lessThan, genericParameters, greaterThan);
-        }
+        var lessThan = ExpectToken(TokenKind.LessThanSign, "'<'", "after the literal suffix");
+        var genericParameters = ParseGenericParameterList();
+        var greaterThan = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close the generic parameter list");
+        NamedSyntax identifier = new GenericName(suffix, lessThan, genericParameters, greaterThan);
 
-        var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after the literal suffix");
-        var parameters = ParseParameterList();
-        var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the literal parameter list");
+        var openParen = CreateMissingToken();
+        var parameters = new SeparatedSyntaxList<Parameter>([]);
+        var closeParen = CreateMissingToken();
 
         Token? arrowToken = null;
         TypeSyntax returnType;

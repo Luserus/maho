@@ -911,6 +911,7 @@ internal sealed partial class DiagnosticsManager
             Resolution.CompileTimeLiteralKind.Float => "float",
             Resolution.CompileTimeLiteralKind.Str => "string",
             Resolution.CompileTimeLiteralKind.Char => "char",
+            Resolution.CompileTimeLiteralKind.Bool => "boolean",
             _ => "literal"
         };
 

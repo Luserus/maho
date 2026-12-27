@@ -428,7 +428,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 if ((t.IsLiteral || ContainsUncollapsedLiteral(t)) &&
                     (constValueDepth == 0 || (exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral)))
                 {
-                    bool hasExplicitReturn = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError;
+                    bool hasExplicitReturn = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsOpaque;
                     var targetType = hasExplicitReturn
                         ? expectedReturnType
                         : CollapseLiteralToDefault(t);
@@ -438,7 +438,33 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 // Final expression acts as implicit return: verify type compatibility against expected return type
                 if (exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !t.IsUnresolved && !t.IsError)
                 {
-                    if (!expectedReturnType.IsAssignableFrom(t, context))
+                    if (expectedReturnType.SpecialType is OpaqueSemanticType opFinal)
+                    {
+                        if (!opFinal.TargetTrait.IsAssignableFrom(t, context))
+                        {
+                            context.Diagnostics.ReportReturnTypeMismatch(
+                                exprStmt.Expression.GetSpan() ?? default,
+                                t.ToQualifiedString(context),
+                                opFinal.TargetTrait.ToQualifiedString(context),
+                                exprLabel: t.ToLabelString(context, scope),
+                                returnLabel: opFinal.ToDisplayString(context),
+                                source: exprStmt.GetSource());
+                        }
+                        else if (context.OpaqueReturnConcreteTypes.TryGetValue(opFinal.OwnerCallable, out var prevFinal) &&
+                                 !prevFinal.Equals(t))
+                        {
+                            context.Diagnostics.ReportError(
+                                "MH0342",
+                                $"opaque return type '{opFinal.ToDisplayString(context)}' must return a single concrete type across all paths (got '{t.ToDisplayString(context)}', previously '{prevFinal.ToDisplayString(context)}'); use a trait reference ('{opFinal.TargetTrait.ToDisplayString(context)} mut&'), 'Box<{opFinal.TargetTrait.ToDisplayString(context)}>', or an enum for multiple concrete types",
+                                exprStmt.Expression.GetSpan() ?? default,
+                                exprStmt.GetSource());
+                        }
+                        else
+                        {
+                            context.OpaqueReturnConcreteTypes[opFinal.OwnerCallable] = t;
+                        }
+                    }
+                    else if (!expectedReturnType.IsAssignableFrom(t, context))
                     {
                         context.Diagnostics.ReportReturnTypeMismatch(
                             exprStmt.Expression.GetSpan() ?? default,
@@ -504,7 +530,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
         if (returnStmt.Statement.Expression is { } expr)
         {
-            if (!expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral)
+            if (!expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral && !expectedReturnType.IsOpaque)
                 expectedExpressionTypes[expr] = expectedReturnType;
 
             var returnedType = ResolveExpression(expr, scope, containingFunction);
@@ -512,6 +538,34 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
             if (returnedType.IsError || returnedType.Kind == TypeRefKind.Error)
                 return;
+
+            if (expectedReturnType.SpecialType is OpaqueSemanticType opRet)
+            {
+                if (!opRet.TargetTrait.IsAssignableFrom(returnedType, context))
+                {
+                    context.Diagnostics.ReportReturnTypeMismatch(
+                        span,
+                        returnedType.ToQualifiedString(context),
+                        opRet.TargetTrait.ToQualifiedString(context),
+                        exprLabel: returnedType.ToLabelString(context, scope),
+                        returnLabel: opRet.ToDisplayString(context),
+                        source: returnStmt.GetSource());
+                }
+                else if (context.OpaqueReturnConcreteTypes.TryGetValue(opRet.OwnerCallable, out var prevConcrete) &&
+                         !prevConcrete.Equals(returnedType))
+                {
+                    context.Diagnostics.ReportError(
+                        "MH0342",
+                        $"opaque return type '{opRet.ToDisplayString(context)}' must return a single concrete type across all paths (got '{returnedType.ToDisplayString(context)}', previously '{prevConcrete.ToDisplayString(context)}'); use a trait reference ('{opRet.TargetTrait.ToDisplayString(context)} mut&'), 'Box<{opRet.TargetTrait.ToDisplayString(context)}>', or an enum for multiple concrete types",
+                        span,
+                        returnStmt.GetSource());
+                }
+                else
+                {
+                    context.OpaqueReturnConcreteTypes[opRet.OwnerCallable] = returnedType;
+                }
+                return;
+            }
 
             if (lambdaReturnTypes.Count > 0)
                 lambdaReturnTypes.Peek().Add(returnedType);

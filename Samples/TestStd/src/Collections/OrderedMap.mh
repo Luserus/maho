@@ -2,14 +2,14 @@ using Std.Memory;
 
 namespace Std.Collections;
 
-/// <summary>Insertion-order-preserving map backed by parallel key/value lists and a hash index.</summary>
+// Insertion-order-preserving map backed by parallel key/value lists and a hash index.
 public struct OrderedMap<K, V, A = GlobalAllocator> where K : Hashable, Equatable<K>, Clone, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
     internal keys: List<K, A>;
     internal values: List<V, A>;
     internal index: Dict<K, NUInt, A>;
 
-    public Len: NUInt { get { return this->keys.Len; } }
+    public Length: NUInt { get { return this->keys.Length; } }
     public IsEmpty: Bool { get { return this->keys.IsEmpty; } }
 
     public func Insert(this mut&, key: K, value: V) -> ()
@@ -26,7 +26,7 @@ public struct OrderedMap<K, V, A = GlobalAllocator> where K : Hashable, Equatabl
             },
             None =>
             {
-                let pos: NUInt = this->keys.Len;
+                let pos: NUInt = this->keys.Length;
                 let idxKey: K = key.Clone();
                 this->keys.Add(key);
                 this->values.Add(value);
@@ -56,5 +56,92 @@ public extension<K, V, A> OrderedMap<K, V, A> : Constructor<> where K : Hashable
         this->keys = new List<K, A>();
         this->values = new List<V, A>();
         this->index = new Dict<K, NUInt, A>();
+    }
+}
+
+// Immutable insertion-order key-value iterator over an OrderedMap.
+public struct OrderedMapIter<K, V> : Iterator<(K&, V&)> where K : Struct, Sized where V : Struct, Sized
+{
+    internal keys: K[]&;
+    internal values: V[]&;
+    internal index: NUInt;
+    internal length: NUInt;
+
+    func Iterator.Next(this mut&) -> (K&, V&)?
+    {
+        if (this.index >= this.length)
+            return <(K&, V&)?>.None;
+        let i: NUInt = this.index;
+        this.index = this.index + 1;
+        return <(K&, V&)?>.Some((SliceBorrowAt::<K>(this.keys, i), SliceBorrowAt::<V>(this.values, i)));
+    }
+}
+
+// Mutable-value insertion-order iterator over an OrderedMap.
+// Keys remain immutable (K&) to preserve hash-index consistency.
+public struct OrderedMapIterMut<K, V> : Iterator<(K&, V mut&)> where K : Struct, Sized where V : Struct, Sized
+{
+    internal keys: K[]&;
+    internal values: V[] mut&;
+    internal index: NUInt;
+    internal length: NUInt;
+
+    func Iterator.Next(this mut&) -> (K&, V mut&)?
+    {
+        if (this.index >= this.length)
+            return <(K&, V mut&)?>.None;
+        let i: NUInt = this.index;
+        this.index = this.index + 1;
+        return <(K&, V mut&)?>.Some((SliceBorrowAt::<K>(this.keys, i), SliceBorrowMutAt::<V>(this.values, i)));
+    }
+}
+
+public extension<K, V, A> OrderedMap<K, V, A> : Iterable<(K&, V&), OrderedMapIter<K, V>>, IterableMut<(K&, V mut&), OrderedMapIterMut<K, V>>
+    where K : Hashable, Equatable<K>, Clone, Struct, Sized
+    where V : Struct, Sized
+    where A : Allocator, Struct
+{
+    func Iterable.Iterate(this&) -> OrderedMapIter<K, V>
+    {
+        return new OrderedMapIter<K, V>
+        {
+            keys = this.keys.data,
+            values = this.values.data,
+            index = 0,
+            length = this.keys.length
+        };
+    }
+
+    func IterableMut.IterateMut(this mut&) -> OrderedMapIterMut<K, V>
+    {
+        return new OrderedMapIterMut<K, V>
+        {
+            keys = this.keys.data,
+            values = this.values.data,
+            index = 0,
+            length = this.keys.length
+        };
+    }
+
+    public func Iter(this&) -> OrderedMapIter<K, V>
+    {
+        return new OrderedMapIter<K, V>
+        {
+            keys = this.keys.data,
+            values = this.values.data,
+            index = 0,
+            length = this.keys.length
+        };
+    }
+
+    public func IterMut(this mut&) -> OrderedMapIterMut<K, V>
+    {
+        return new OrderedMapIterMut<K, V>
+        {
+            keys = this.keys.data,
+            values = this.values.data,
+            index = 0,
+            length = this.keys.length
+        };
     }
 }

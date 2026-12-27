@@ -927,7 +927,10 @@ public sealed class ModuleGraph
             string refNormalized = NormalizeSignatureForCrossModuleMatch(refCanonical);
             int exactNormMatch = -1;
             int paramsOnlyMatch = -1;
+            int paramsAndSliceRetMatch = -1;
             string refParamsPart = ExtractSignatureParams(refNormalized);
+            string refReturnPart = ExtractSignatureReturn(refNormalized);
+            bool refReturnsSlice = refReturnPart.Contains("[]", StringComparison.Ordinal) || refReturnPart.Contains("Slice", StringComparison.Ordinal) || refReturnPart.Contains("Str", StringComparison.Ordinal);
 
             foreach (int r in candidates)
             {
@@ -949,22 +952,53 @@ public sealed class ModuleGraph
                     string candNormalized = NormalizeSignatureForCrossModuleMatch(candCanonical);
                     if (exactNormMatch < 0 && candNormalized == refNormalized)
                         exactNormMatch = r;
-                    else if (paramsOnlyMatch < 0 && ExtractSignatureParams(candNormalized) == refParamsPart)
-                        paramsOnlyMatch = r;
+                    else if (ExtractSignatureParams(candNormalized) == refParamsPart)
+                    {
+                        string candRet = ExtractSignatureReturn(candNormalized);
+                        bool candReturnsSlice = candRet.Contains("[]", StringComparison.Ordinal) || candRet.Contains("Slice", StringComparison.Ordinal) || candRet.Contains("Str", StringComparison.Ordinal);
+                        if (paramsAndSliceRetMatch < 0 && candReturnsSlice == refReturnsSlice)
+                            paramsAndSliceRetMatch = r;
+                        if (paramsOnlyMatch < 0)
+                            paramsOnlyMatch = r;
+                    }
                 }
                 catch (InvalidDataException) { }
             }
 
             if (exactNormMatch >= 0)
                 return exactNormMatch;
+            if (paramsAndSliceRetMatch >= 0)
+                return paramsAndSliceRetMatch;
             if (paramsOnlyMatch >= 0)
                 return paramsOnlyMatch;
         }
 
-        // 3. Match generic arity + exact parameter count from call site.
+        // 3. Match generic arity + exact parameter count + slice-vs-scalar return shape from call site.
         if (callArgCount.HasValue)
         {
             int arity = callArgCount.Value;
+            string refRet = hasRefSig ? ExtractSignatureReturn(NormalizeSignatureForCrossModuleMatch(FormatCanonicalSignature(fromModule, refSig, normalizeLifetimes: false))) : string.Empty;
+            bool hasRefRet = hasRefSig && refRet.Length > 0;
+            bool refRetSlice = refRet.Contains("[]", StringComparison.Ordinal) || refRet.Contains("Slice", StringComparison.Ordinal) || refRet.Contains("Str", StringComparison.Ordinal);
+
+            if (hasRefRet)
+            {
+                foreach (int r in candidates)
+                {
+                    int candGenCount = targetModule.GetFuncGenericParamCount(r);
+                    bool genOk = mr.GenericArity > 0 ? candGenCount == mr.GenericArity : candGenCount == 0;
+                    if (genOk && targetModule.GetFuncParamCount(r) == arity)
+                    {
+                        uint cBlob = targetModule.Meta.FuncDefs[r].SignatureBlob;
+                        if (cBlob == 0) continue;
+                        string candRet = ExtractSignatureReturn(NormalizeSignatureForCrossModuleMatch(FormatCanonicalSignature(targetModule, targetModule.Meta.Blobs.GetBlob(cBlob), normalizeLifetimes: false)));
+                        bool candRetSlice = candRet.Contains("[]", StringComparison.Ordinal) || candRet.Contains("Slice", StringComparison.Ordinal) || candRet.Contains("Str", StringComparison.Ordinal);
+                        if (candRetSlice == refRetSlice)
+                            return r;
+                    }
+                }
+            }
+
             foreach (int r in candidates)
             {
                 int candGenCount = targetModule.GetFuncGenericParamCount(r);
@@ -1034,6 +1068,12 @@ public sealed class ModuleGraph
     {
         int arrow = sig.LastIndexOf(" -> ", StringComparison.Ordinal);
         return arrow >= 0 ? sig[..arrow] : sig;
+    }
+
+    private static string ExtractSignatureReturn(string sig)
+    {
+        int arrow = sig.LastIndexOf(" -> ", StringComparison.Ordinal);
+        return arrow >= 0 ? sig[(arrow + 4)..] : string.Empty;
     }
 
     public bool TryResolveIntrinsicOp(LoadedModule fromModule, MetaToken token, out uint opId)

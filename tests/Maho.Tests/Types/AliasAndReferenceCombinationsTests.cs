@@ -18,13 +18,13 @@ public sealed class AliasAndReferenceCombinationsTests
         public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
         [IntrinsicType("Never")]
         public struct Never;
 
@@ -54,7 +54,7 @@ public sealed class AliasAndReferenceCombinationsTests
         {
             data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(v: str) -> Str&'static;
+            public literal s<v: str> -> Str&'static;
         }
 
         [IntrinsicType("Reference")]
@@ -495,7 +495,7 @@ public sealed class AliasAndReferenceCombinationsTests
             {
                 public val: int8;
 
-                public literal u8(b: char)
+                public literal u8<b: char>
                 {
                     let bc: ByteChar = default;
                     return bc;

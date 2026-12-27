@@ -33,7 +33,7 @@ public struct BufferedWriter<W> : Writer, Destructor where W : Writer
 
     internal func FlushBufferOnly(this mut&) -> Result<(), IoError>
     {
-        let len: NUInt = this->buf.Len;
+        let len: NUInt = this->buf.Length;
         if (len == 0)
             return Result<(), IoError>.Ok(());
 
@@ -93,7 +93,7 @@ public struct BufferedWriter<W> : Writer, Destructor where W : Writer
         if (dataLen == 0)
             return Result<NUInt, IoError>.Ok(0);
 
-        if (this->buf.Len + dataLen > this->capacity)
+        if (this->buf.Length + dataLen > this->capacity)
         {
             let fl: Result<(), IoError> = this->FlushBufferOnly();
             match (fl)
@@ -116,7 +116,7 @@ public struct BufferedWriter<W> : Writer, Destructor where W : Writer
 
     public func WriteByte(this mut&, b: UInt8) -> Result<(), IoError>
     {
-        if (this->buf.Len >= this->capacity)
+        if (this->buf.Length >= this->capacity)
         {
             let fl: Result<(), IoError> = this->FlushBufferOnly();
             match (fl)

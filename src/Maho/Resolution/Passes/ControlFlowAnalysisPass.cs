@@ -40,7 +40,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         var cfg = BuildCFG(body, callableHandle);
         ctx.SetControlFlowGraph(callableHandle, cfg);
         AnalyzeReachability(cfg, ctx);
-        VerifyReturnsAndDivergence(name, returnType, cfg, decl.Signature.Identifier.GetSpan() ?? default, decl.GetSource());
+        VerifyReturnsAndDivergence(name, returnType, cfg, decl.Signature.Identifier.GetSpan() ?? default, decl.GetSource(), isGenerator: Maho.Lowering.IL.GeneratorLowerer.ContainsYield(body));
     }
 
     /// <summary>
@@ -190,7 +190,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         var cfg = BuildCFG(item.Body, item.Handle);
         AnalyzeReachability(cfg, context);
         if (item.VerifyReturns)
-            VerifyReturnsAndDivergence(item.Name, item.ReturnType, cfg, item.Span, item.Source);
+            VerifyReturnsAndDivergence(item.Name, item.ReturnType, cfg, item.Span, item.Source, isGenerator: Maho.Lowering.IL.GeneratorLowerer.ContainsYield(item.Body));
         return cfg;
     }
 
@@ -675,6 +675,14 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             case BinaryExpression b:
                 return ContainsTryOperator(b.LeftExpression) || ContainsTryOperator(b.RightExpression);
 
+            case FromEndExpression fe:
+                return ContainsTryOperator(fe.Operand);
+
+            case RangeExpression r:
+                return (r.Start is not null && ContainsTryOperator(r.Start)) ||
+                       (r.End is not null && ContainsTryOperator(r.End)) ||
+                       (r.Step is not null && ContainsTryOperator(r.Step));
+
             case CallExpression c:
                 if (ContainsTryOperator(c.Callee)) return true;
                 foreach (var arg in c.Arguments)
@@ -701,9 +709,13 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         TypeRef returnType,
         ControlFlowGraph cfg,
         TextSpan span,
-        SourceText? source)
+        SourceText? source,
+        bool isGenerator = false)
     {
         if (returnType.IsError || returnType.IsUnresolved || returnType.IsInferred)
+            return;
+
+        if (isGenerator)
             return;
 
         bool exitReachable = cfg.Exit.IsReachable;

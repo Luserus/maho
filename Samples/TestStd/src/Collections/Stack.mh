@@ -7,7 +7,7 @@ public struct Stack<T, A = GlobalAllocator> where T : Struct, Sized where A : Al
 {
     internal items: List<T, A>;
 
-    public Len: NUInt { get { return this->items.Len; } }
+    public Length: NUInt { get { return this->items.Length; } }
     public Capacity: NUInt { get { return this->items.Capacity; } }
     public IsEmpty: Bool { get { return this->items.IsEmpty; } }
 
@@ -17,9 +17,9 @@ public struct Stack<T, A = GlobalAllocator> where T : Struct, Sized where A : Al
 
     public func Pop(this mut&) -> Optional<T>
     {
-        if (this->items.Len == 0)
+        if (this->items.Length == 0)
             return Optional<T>.None;
-        return this->items.RemoveAt(this->items.Len - 1);
+        return this->items.RemoveAt(this->items.Length - 1);
     }
 
     public func Peek(this&) -> Optional<T&> => this->items.Last();
@@ -32,6 +32,61 @@ public extension<T, A> Stack<T, A> : Constructor<> where T : Struct, Sized where
     func Constructor.Init(this mut&) -> ()
     {
         this->items = new List<T, A>();
+    }
+}
+
+// Immutable LIFO (top-to-bottom) iterator over a Stack.
+public struct StackIter<T> : Iterator<T&> where T : Struct, Sized
+{
+    internal data: T[]&;
+    internal remaining: NUInt;
+
+    func Iterator.Next(this mut&) -> T&?
+    {
+        if (this.remaining == 0)
+            return <T&?>.None;
+        this.remaining = this.remaining - 1;
+        return <T&?>.Some(SliceBorrowAt::<T>(this.data, this.remaining));
+    }
+}
+
+// Mutable LIFO (top-to-bottom) iterator over a Stack.
+public struct StackIterMut<T> : Iterator<T mut&> where T : Struct, Sized
+{
+    internal data: T[] mut&;
+    internal remaining: NUInt;
+
+    func Iterator.Next(this mut&) -> T mut&?
+    {
+        if (this.remaining == 0)
+            return <T mut&?>.None;
+        this.remaining = this.remaining - 1;
+        return <T mut&?>.Some(SliceBorrowMutAt::<T>(this.data, this.remaining));
+    }
+}
+
+public extension<T, A> Stack<T, A> : Iterable<T&, StackIter<T>>, IterableMut<T mut&, StackIterMut<T>>
+    where T : Struct, Sized
+    where A : Allocator, Struct
+{
+    func Iterable.Iterate(this&) -> StackIter<T>
+    {
+        return new StackIter<T> { data = this.items.data, remaining = this.items.length };
+    }
+
+    func IterableMut.IterateMut(this mut&) -> StackIterMut<T>
+    {
+        return new StackIterMut<T> { data = this.items.data, remaining = this.items.length };
+    }
+
+    public func Iter(this&) -> StackIter<T>
+    {
+        return new StackIter<T> { data = this.items.data, remaining = this.items.length };
+    }
+
+    public func IterMut(this mut&) -> StackIterMut<T>
+    {
+        return new StackIterMut<T> { data = this.items.data, remaining = this.items.length };
     }
 }
 

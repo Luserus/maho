@@ -10,13 +10,13 @@ public sealed class TransmuteAndReinterpAsTests
         {{ConstantFoldingTests.ConstantFoldingPrelude}}
 
         [IntrinsicType("UInt32")]
-        public struct uint32 { [IntrinsicFunction("UInt32.<u32>")] public literal u32(v: int); }
+        public struct uint32 { [IntrinsicFunction("UInt32.<u32>")] public literal u32<v: int>; }
 
         [IntrinsicType("Float32")]
-        public struct float32 { [IntrinsicFunction("Float32.<f32>")] public literal f32(v: float); }
+        public struct float32 { [IntrinsicFunction("Float32.<f32>")] public literal f32<v: float>; }
 
         [IntrinsicType("Float64")]
-        public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64(v: float); }
+        public struct float64 { [IntrinsicFunction("Float64.<f64>")] public literal f64<v: float>; }
 
         namespace Std.Memory
         {

@@ -524,11 +524,15 @@ internal sealed partial class ExpressionResolutionPass
     /// <summary>Unwraps leading <see cref="AliasSemanticType"/> and <see cref="DynSemanticType"/> layers for direct member access.</summary>
     private static TypeRef UnwrapAliasesAndDyn(TypeRef type)
     {
-        while (type.SpecialType is AliasSemanticType or DynSemanticType)
+        while (type.SpecialType is AliasSemanticType or DynSemanticType or OpaqueSemanticType)
         {
-            type = type.SpecialType is AliasSemanticType alias
-                ? alias.TargetType
-                : ((DynSemanticType)type.SpecialType!).TargetType;
+            type = type.SpecialType switch
+            {
+                AliasSemanticType alias => alias.TargetType,
+                DynSemanticType d => d.TargetType,
+                OpaqueSemanticType op => op.TargetTrait,
+                _ => type
+            };
         }
         return type;
     }
@@ -541,7 +545,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         bool unwrapPointer = IsPointerArrowWrapper(receiverType);
         bool unwrappedIndirection = false;
-        while (opReturnType.SpecialType is AliasSemanticType or DynSemanticType ||
+        while (opReturnType.SpecialType is AliasSemanticType or DynSemanticType or OpaqueSemanticType ||
                (!unwrappedIndirection &&
                 (opReturnType.SpecialType is ReferenceSemanticType or ManagedReferenceSemanticType ||
                  (unwrapPointer && opReturnType.SpecialType is PointerSemanticType))))
@@ -563,9 +567,13 @@ internal sealed partial class ExpressionResolutionPass
             }
             else
             {
-                opReturnType = opReturnType.SpecialType is AliasSemanticType al
-                    ? al.TargetType
-                    : ((DynSemanticType)opReturnType.SpecialType!).TargetType;
+                opReturnType = opReturnType.SpecialType switch
+                {
+                    AliasSemanticType al => al.TargetType,
+                    DynSemanticType d => d.TargetType,
+                    OpaqueSemanticType op => op.TargetTrait,
+                    _ => opReturnType
+                };
             }
         }
         return opReturnType;
@@ -2424,8 +2432,9 @@ internal sealed partial class ExpressionResolutionPass
     private TypeRef ResolveIndex(IndexExpression index, Scope scope, SymbolHandle containingFunction)
     {
         var targetType = ResolveExpression(index.Expression, scope, containingFunction);
+        var argTypes = new List<TypeRef>(index.Arguments.Count);
         foreach (var arg in index.Arguments)
-            ResolveExpression(arg, scope, containingFunction);
+            argTypes.Add(ResolveExpression(arg, scope, containingFunction));
 
         if (targetType.IsLiteral)
         {
@@ -2434,8 +2443,11 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         var unwrapped = targetType;
+        bool isMutableRef = false;
         while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType)
         {
+            if (unwrapped.SpecialType is ReferenceSemanticType refT && refT.IsMutable)
+                isMutableRef = true;
             unwrapped = unwrapped.SpecialType switch
             {
                 AliasSemanticType al => al.TargetType,
@@ -2445,28 +2457,91 @@ internal sealed partial class ExpressionResolutionPass
             };
         }
 
-        if (unwrapped.SpecialType is SliceSemanticType sliceSemantic)
-            return sliceSemantic.ElementType;
-        if (unwrapped.SpecialType is ArraySemanticType arraySemantic)
-            return arraySemantic.ElementType;
+        if (unwrapped.SpecialType is SliceSemanticType or ArraySemanticType)
+        {
+            var elemType = unwrapped.SpecialType is SliceSemanticType ss
+                ? ss.ElementType
+                : ((ArraySemanticType)unwrapped.SpecialType!).ElementType;
+
+            if (index.Arguments.Count == 1 && argTypes.Count == 1)
+            {
+                var argExpr = index.Arguments[0];
+                var argType = argTypes[0];
+
+                if (argType.IsLiteral)
+                {
+                    var nuintTarget = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuH)
+                        ? TypeRef.Resolved(nuH)
+                        : CollapseLiteralToDefault(argType);
+                    argType = CollapseExpression(argExpr, nuintTarget, scope, containingFunction, allowDefaultUnconstrained: true);
+                    argTypes[0] = argType;
+                }
+
+                if (IsSteppingRangeType(argType))
+                {
+                    context.Diagnostics.ReportTypeMismatch(
+                        index.OpenBracketToken.Span,
+                        "[]",
+                        index.Expression.GetSpan() ?? default,
+                        targetType.ToQualifiedString(context),
+                        argExpr.GetSpan() ?? default,
+                        argType.ToQualifiedString(context),
+                        lhsLabel: targetType.ToLabelString(context, scope),
+                        rhsLabel: argType.ToLabelString(context, scope),
+                        opName: KnownIntrinsics.OpIndexerGetter,
+                        source: index.GetSource());
+                    return TypeRef.Error;
+                }
+
+                if (TryGetRangeIntrinsicKind(argType, out _))
+                {
+                    context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH);
+                    var sliceType = TypeRef.Slice(elemType, dimension: 1, sliceHandle: sliceH != default ? sliceH : null);
+                    return TypeRef.Reference(sliceType, isMutable: isMutableRef);
+                }
+            }
+
+            return elemType;
+        }
+
         if (unwrapped.SpecialType is PointerSemanticType ptrSemantic)
             return ptrSemantic.ElementType;
 
-        // User-defined indexer (including Str, collections, and custom types)
-        if (TryResolveIndexer(targetType, index, out var indexerResult))
+        // User-defined indexer (including Str, String, List, and custom types)
+        if (TryResolveIndexer(targetType, index, argTypes, scope, containingFunction, out var indexerResult))
             return indexerResult;
+
+        if (index.Arguments.Count == 1 && argTypes.Count == 1 &&
+            !targetType.IsError && !targetType.IsUnresolved && !argTypes[0].IsError && !argTypes[0].IsUnresolved)
+        {
+            context.Diagnostics.ReportTypeMismatch(
+                index.OpenBracketToken.Span,
+                "[]",
+                index.Expression.GetSpan() ?? default,
+                targetType.ToQualifiedString(context),
+                index.Arguments[0].GetSpan() ?? default,
+                argTypes[0].ToQualifiedString(context),
+                lhsLabel: targetType.ToLabelString(context, scope),
+                rhsLabel: argTypes[0].ToLabelString(context, scope),
+                opName: KnownIntrinsics.OpIndexerGetter,
+                source: index.GetSource());
+            return TypeRef.Error;
+        }
 
         return TypeRef.Unresolved;
     }
 
     /// <summary>
-    /// Attempts to resolve a user-defined indexer getter operator on the target type.
+    /// Attempts to resolve a user-defined indexer getter operator on the target type, matching argument types
+    /// against both concrete and trait-bounded generic <c>IndexerGetter</c> declarations (including extensions).
     /// </summary>
-    /// <param name="targetType">The type being indexed.</param>
-    /// <param name="index">The index expression syntax node.</param>
-    /// <param name="result">The return type of the indexer method.</param>
-    /// <returns><see langword="true"/> if a matching indexer was found; otherwise <see langword="false"/>.</returns>
-    private bool TryResolveIndexer(TypeRef targetType, IndexExpression index, out TypeRef result)
+    private bool TryResolveIndexer(
+        TypeRef targetType,
+        IndexExpression index,
+        List<TypeRef> argTypes,
+        Scope scope,
+        SymbolHandle containingFunction,
+        out TypeRef result)
     {
         result = TypeRef.Unresolved;
         var unwrapped = targetType;
@@ -2492,48 +2567,268 @@ internal sealed partial class ExpressionResolutionPass
         if (!TryGetOperatorsForType(OperatorKind.IndexerGetter, unwrapped, out var candidates))
             return false;
 
-        Dictionary<SymbolHandle, TypeRef>? typeArgs = null;
+        var recvTypeArgs = new Dictionary<SymbolHandle, TypeRef>();
+        var recvTypeArgList = new List<TypeRef>();
         if (unwrapped.SpecialType is GenericSemanticType gst && typeSym is TypeSymbol ts && ts.GenericParameters.Count == gst.TypeArguments.Count)
         {
-            typeArgs = new Dictionary<SymbolHandle, TypeRef>(ts.GenericParameters.Count);
             for (int i = 0; i < ts.GenericParameters.Count; i++)
-                typeArgs[ts.GenericParameters[i]] = gst.TypeArguments[i];
+            {
+                recvTypeArgs[ts.GenericParameters[i]] = gst.TypeArguments[i];
+                recvTypeArgList.Add(gst.TypeArguments[i]);
+            }
         }
 
-        var candidateScopes = new List<Scope> { GetOwnedScope(typeSym) };
+        var candidateEntries = new List<(Scope Scope, ExtensionSymbol? Extension)> { (GetOwnedScope(typeSym), null) };
         foreach (var conf in context.Conformances)
         {
             if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == unwrappedH &&
                 context.GetSymbol(conf.OwnerHandle) is ExtensionSymbol ext)
             {
-                candidateScopes.Add(GetOwnedScope(ext));
+                candidateEntries.Add((GetOwnedScope(ext), ext));
             }
         }
 
-        foreach (var scope in candidateScopes)
+        // Also check conformances declared in referenced modules (e.g. Std.Core extensions when compiling TestApp)
+        foreach (var mod in context.GetGlobalModules())
         {
-            foreach (var sym in scope.Symbols.Values)
+            if (ReferenceEquals(mod, context))
+                continue;
+            foreach (var conf in mod.Conformances)
             {
-                if (sym is not MethodSymbol method)
+                if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == unwrappedH &&
+                    context.GetSymbol(conf.OwnerHandle) is ExtensionSymbol ext)
+                {
+                    candidateEntries.Add((GetOwnedScope(ext), ext));
+                }
+            }
+        }
+
+        TypeRef singleArg = argTypes.Count == 1 ? argTypes[0] : TypeRef.Unresolved;
+        Expression? singleArgExpr = index.Arguments.Count == 1 ? index.Arguments[0] : null;
+
+        // First pass: exact/trait-bounded matches without collapsing literals; second pass: collapse literal to parameter type (or NUInt for ResolveIndex).
+        for (int pass = 0; pass < 2; pass++)
+        {
+            foreach (var (candScope, ext) in candidateEntries)
+            {
+                foreach (var sym in candScope.Symbols.Values)
+                {
+                    if (sym is not MethodSymbol method)
+                        continue;
+
+                    foreach (var cand in candidates)
+                    {
+                        var ifaceSym = context.GetTypeSymbol(cand.TraitHandle);
+                        if (ifaceSym is null)
+                            continue;
+
+                        bool isMatch = method.Flags.HasFlag(FunctionFlags.TraitScoped)
+                            ? method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
+                            : context.GetMethodSymbol(cand.MethodHandle) is { } opM && method.Name.MatchesName(opM.Name) &&
+                              TypeRef.IsSubtypeOf(unwrappedH, cand.TraitHandle, context);
+                        if (!isMatch)
+                            continue;
+
+                        // Determine index parameter type (skip receiver parameter if present).
+                        int idxParamSlot = method.Parameters.Count > 0 && context.GetParameterSymbol(method.Parameters[0]) is { IsReceiver: true } ? 1 : 0;
+                        if (method.Parameters.Count <= idxParamSlot || context.GetParameterSymbol(method.Parameters[idxParamSlot]) is not { } idxParam)
+                            continue;
+
+                        var subst = new Dictionary<SymbolHandle, TypeRef>(recvTypeArgs);
+                        if (ext is not null && unwrapped.SpecialType is GenericSemanticType extRecvGst &&
+                            ext.TargetTypeRef.SpecialType is GenericSemanticType extTargetGst &&
+                            extTargetGst.TypeArguments.Count == extRecvGst.TypeArguments.Count)
+                        {
+                            for (int i = 0; i < extTargetGst.TypeArguments.Count; i++)
+                            {
+                                if (extTargetGst.TypeArguments[i].Handle is { Kind: SymbolKind.GenericParameter } gph)
+                                    subst[gph] = extRecvGst.TypeArguments[i];
+                            }
+                        }
+
+                        var paramType = subst.Count > 0 ? SubstituteTypeRef(idxParam.Type, subst) : idxParam.Type;
+                        var candidateArg = singleArg;
+
+                        if (paramType.Handle is { Kind: SymbolKind.GenericParameter } indexGpH &&
+                            context.GetGenericParameterSymbol(indexGpH) is { } indexGp)
+                        {
+                            if (candidateArg.IsLiteral && pass == 1 &&
+                                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nuH))
+                            {
+                                var nuintType = TypeRef.Resolved(nuH);
+                                if (TypeSatisfiesConstraints(nuintType, indexGp.Constraints))
+                                {
+                                    candidateArg = CollapseExpression(singleArgExpr!, nuintType, scope, containingFunction, allowDefaultUnconstrained: true);
+                                    argTypes[0] = candidateArg;
+                                }
+                            }
+
+                            if (candidateArg.IsLiteral || candidateArg.IsUnresolved || candidateArg.IsError)
+                                continue;
+
+                            if (!TypeSatisfiesConstraints(candidateArg, indexGp.Constraints))
+                                continue;
+
+                            subst[indexGpH] = candidateArg;
+                            context.ResolvedTree.AddReference(index, ResolutionContext.GetHandle(method));
+
+                            var callTypeArgs = new List<TypeRef>();
+                            if (ext is not null && ext.GenericParameters.Count > 0)
+                            {
+                                foreach (var gpH in ext.GenericParameters)
+                                {
+                                    if (subst.TryGetValue(gpH, out var mapped))
+                                        callTypeArgs.Add(mapped);
+                                }
+                            }
+                            else
+                            {
+                                callTypeArgs.AddRange(recvTypeArgList);
+                                foreach (var gpH in method.GenericParameters)
+                                {
+                                    if (subst.TryGetValue(gpH, out var mapped))
+                                        callTypeArgs.Add(mapped);
+                                }
+                            }
+                            if (callTypeArgs.Count > 0)
+                                context.ResolvedTree.AddIndexCallTypeArguments(index, callTypeArgs);
+
+                            result = SubstituteTypeRef(method.ReturnType, subst);
+                            return true;
+                        }
+                        else
+                        {
+                            if (candidateArg.IsLiteral)
+                            {
+                                if (pass == 0)
+                                    continue;
+                                if (singleArgExpr is not null && !paramType.IsUnresolved && !paramType.IsError &&
+                                    IsLiteralCompatibleWith(candidateArg, paramType))
+                                {
+                                    candidateArg = CollapseExpression(singleArgExpr, paramType, scope, containingFunction, allowDefaultUnconstrained: true);
+                                    argTypes[0] = candidateArg;
+                                }
+                                else
+                                {
+                                    continue;
+                                }
+                            }
+
+                            if (pass == 0 && !candidateArg.IsUnresolved && !candidateArg.IsError &&
+                                !IsAssignableOrImplicitCast(paramType, candidateArg, singleArgExpr))
+                                continue;
+
+                            if (pass == 1 && !candidateArg.IsUnresolved && !candidateArg.IsError &&
+                                !IsAssignableOrImplicitCast(paramType, candidateArg, singleArgExpr))
+                                continue;
+
+                            context.ResolvedTree.AddReference(index, ResolutionContext.GetHandle(method));
+                            if (recvTypeArgList.Count > 0)
+                                context.ResolvedTree.AddIndexCallTypeArguments(index, recvTypeArgList);
+                            result = subst.Count > 0 ? SubstituteTypeRef(method.ReturnType, subst) : method.ReturnType;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary> Checks whether <paramref name="candidate"/> satisfies every trait bound in <paramref name="constraints"/>. </summary>
+    private bool TypeSatisfiesConstraints(TypeRef candidate, IReadOnlyList<TypeRef> constraints)
+    {
+        foreach (var constraint in constraints)
+        {
+            if (constraint.Handle is not { } traitH)
+                continue;
+            var uh = context.UnwrapAlias(traitH);
+            if (context.DiscoveredIntrinsics.TryGetKind(uh, out var ik) &&
+                ik is IntrinsicTypeKind.Layout or IntrinsicTypeKind.Sized or IntrinsicTypeKind.Struct or IntrinsicTypeKind.Unmanaged)
+                continue;
+            if (!TypeSatisfiesTrait(candidate, uh, depth: 0))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary> Checks whether <paramref name="candidate"/> implements <paramref name="traitHandle"/> directly or via a conditional extension conformance. </summary>
+    private bool TypeSatisfiesTrait(TypeRef candidate, SymbolHandle traitHandle, int depth)
+    {
+        if (depth > 4)
+            return false;
+
+        var unwrapped = candidate;
+        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType)
+        {
+            unwrapped = unwrapped.SpecialType switch
+            {
+                AliasSemanticType al => al.TargetType,
+                ReferenceSemanticType rf => rf.ElementType,
+                DynSemanticType d => d.TargetType,
+                _ => unwrapped
+            };
+        }
+
+        if (unwrapped.Handle is not { } candH)
+            return false;
+        var candUh = context.UnwrapAlias(candH);
+
+        if (TypeRef.IsSubtypeOf(candUh, traitHandle, context))
+            return true;
+
+        foreach (var mod in context.GetGlobalModules())
+        {
+            foreach (var conf in mod.Conformances)
+            {
+                if (context.UnwrapAlias(conf.TraitHandle) != traitHandle)
+                    continue;
+                if (conf.TargetType.Handle is not { } targetH || context.UnwrapAlias(targetH) != candUh)
                     continue;
 
-                foreach (var cand in candidates)
-                {
-                    var ifaceSym = context.GetTypeSymbol(cand.TraitHandle);
-                    if (ifaceSym is null)
-                        continue;
-
-                    bool isMatch = method.Flags.HasFlag(FunctionFlags.TraitScoped)
-                        ? method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
-                        : context.GetMethodSymbol(cand.MethodHandle) is { } opM && method.Name.MatchesName(opM.Name) &&
-                          TypeRef.IsSubtypeOf(unwrappedH, cand.TraitHandle, context);
-                    if (!isMatch)
-                        continue;
-
-                    context.ResolvedTree.AddReference(index, ResolutionContext.GetHandle(method));
-                    result = typeArgs is not null ? SubstituteTypeRef(method.ReturnType, typeArgs) : method.ReturnType;
+                if (conf.TargetType.SpecialType is not GenericSemanticType tGst)
                     return true;
+
+                if (unwrapped.SpecialType is not GenericSemanticType cGst ||
+                    cGst.TypeArguments.Count != tGst.TypeArguments.Count)
+                    continue;
+
+                var extSym = context.GetSymbol(conf.OwnerHandle) as ExtensionSymbol;
+                var match = true;
+                for (int i = 0; i < tGst.TypeArguments.Count; i++)
+                {
+                    var ta = tGst.TypeArguments[i];
+                    var ca = cGst.TypeArguments[i];
+                    if (ta.Handle is { Kind: SymbolKind.GenericParameter } gpH)
+                    {
+                        if (context.GetGenericParameterSymbol(gpH) is { } gp &&
+                            !TypeSatisfiesConstraints(ca, gp.Constraints))
+                        {
+                            match = false;
+                            break;
+                        }
+                    }
+                    else if (ta.AsLiteral is { } tLit && ca.AsLiteral is { } cLit)
+                    {
+                        if (tLit.LiteralKind != cLit.LiteralKind || tLit.RawText != cLit.RawText)
+                        {
+                            match = false;
+                            break;
+                        }
+                    }
+                    else if (ta.Handle is { } tah && ca.Handle is { } cah &&
+                             context.UnwrapAlias(tah) != context.UnwrapAlias(cah))
+                    {
+                        match = false;
+                        break;
+                    }
                 }
+
+                if (match && extSym is not null)
+                    return true;
+                if (match)
+                    return true;
             }
         }
 

@@ -23,7 +23,8 @@ public enum ResolvedTypeArgKind : byte
     Union,
     Dyn,
     Function,
-    Generic
+    Generic,
+    Literal
 }
 
 /// <summary>
@@ -42,6 +43,8 @@ public sealed class ResolvedTypeArg
     public bool IsDependentArrayLength { get; }
     public uint ArrayLength { get; }
     public CallingConventionKind CallingConvention { get; }
+    public byte LiteralKind { get; }
+    public string LiteralText { get; }
 
     private ResolvedTypeArg(
         ResolvedTypeArgKind kind,
@@ -52,7 +55,9 @@ public sealed class ResolvedTypeArg
         bool isExplicit = false,
         bool isDependentArrayLength = false,
         uint arrayLength = 0,
-        CallingConventionKind callingConvention = CallingConventionKind.Default)
+        CallingConventionKind callingConvention = CallingConventionKind.Default,
+        byte literalKind = 0,
+        string literalText = "")
     {
         Kind = kind;
         NominalType = nominalType;
@@ -63,6 +68,8 @@ public sealed class ResolvedTypeArg
         IsDependentArrayLength = isDependentArrayLength;
         ArrayLength = arrayLength;
         CallingConvention = callingConvention;
+        LiteralKind = literalKind;
+        LiteralText = literalText;
     }
 
     public static ResolvedTypeArg Nominal(ResolvedType type) => new(ResolvedTypeArgKind.Nominal, nominalType: type);
@@ -77,6 +84,7 @@ public sealed class ResolvedTypeArg
     public static ResolvedTypeArg Dyn(ResolvedTypeArg[] traits, bool isExplicit) => new(ResolvedTypeArgKind.Dyn, children: traits, isExplicit: isExplicit);
     public static ResolvedTypeArg Function(CallingConventionKind abi, ResolvedTypeArg[] parameters, ResolvedTypeArg returnType) => new(ResolvedTypeArgKind.Function, element: returnType, children: parameters, callingConvention: abi);
     public static ResolvedTypeArg Generic(ResolvedType baseType, ResolvedTypeArg[] args) => new(ResolvedTypeArgKind.Generic, nominalType: baseType, children: args);
+    public static ResolvedTypeArg Literal(byte kind, string rawText) => new(ResolvedTypeArgKind.Literal, literalKind: kind, literalText: rawText);
 
     public bool IsNominal => Kind == ResolvedTypeArgKind.Nominal;
 
@@ -211,6 +219,13 @@ public sealed class ResolvedTypeArg
                 sb.Append('E');
                 break;
             }
+            case ResolvedTypeArgKind.Literal:
+                sb.Append('L');
+                sb.Append(LiteralKind);
+                sb.Append('_');
+                sb.Append(LiteralText.Length);
+                sb.Append(LiteralText);
+                break;
         }
     }
 

@@ -74,7 +74,9 @@ internal sealed partial class Parser
 
         while (LookaheadCurrentToken.Kind is not TokenKind.GreaterThanSign and not TokenKind.EndToken)
         {
-            if (IsLiteralTokenKind(LookaheadCurrentToken.Kind) || LookaheadCurrentToken.Kind is TokenKind.Lifetime)
+            if (IsLiteralTokenKind(LookaheadCurrentToken.Kind) ||
+                LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False ||
+                LookaheadCurrentToken.Kind is TokenKind.Lifetime)
                 LookaheadConsume();
             else
             {
@@ -132,7 +134,9 @@ internal sealed partial class Parser
         while (LookaheadCurrentToken.Kind is not TokenKind.GreaterThanSign and not TokenKind.EndToken)
         {
             argumentCount++;
-            if (IsLiteralTokenKind(LookaheadCurrentToken.Kind) || LookaheadCurrentToken.Kind is TokenKind.Lifetime)
+            if (IsLiteralTokenKind(LookaheadCurrentToken.Kind) ||
+                LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False ||
+                LookaheadCurrentToken.Kind is TokenKind.Lifetime)
                 LookaheadConsume();
             else
             {
@@ -343,13 +347,27 @@ internal sealed partial class Parser
                     lookaheadCurrent = saved;
                     return (false, LookaheadResultContext.FailedParseTypeSyntax);
                 }
-                LookaheadConsume();
+                if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const)
+                {
+                    LookaheadConsume();
+                    var (_, ctOk, _) = LookaheadParseTypeSyntax();
+                    if (!ctOk)
+                    {
+                        lookaheadCurrent = saved;
+                        return (false, LookaheadResultContext.FailedParseTypeSyntax);
+                    }
+                }
+                else
+                {
+                    LookaheadConsume();
+                }
             }
 
             if (LookaheadCurrentToken.Kind is TokenKind.Equals)
             {
                 LookaheadConsume();
-                if (IsLiteralTokenKind(LookaheadCurrentToken.Kind))
+                if (IsLiteralTokenKind(LookaheadCurrentToken.Kind) ||
+                    LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
                 {
                     LookaheadConsume();
                 }
@@ -491,7 +509,8 @@ internal sealed partial class Parser
 
         while (LookaheadCurrentToken.Kind is not TokenKind.GreaterThanSign and not TokenKind.EndToken)
         {
-            if (IsLiteralTokenKind(LookaheadCurrentToken.Kind))
+            if (IsLiteralTokenKind(LookaheadCurrentToken.Kind) ||
+                LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
                 nodesAndSeparators.Add(new LiteralGenericArgument(new LiteralExpression(LookaheadConsume())));
             else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && LookaheadPeek().Kind is TokenKind.LeftBrace)
             {
@@ -649,6 +668,10 @@ internal sealed partial class Parser
             {
                 prefixModifiers.Add(new DynTypeModifier(LookaheadConsume()));
             }
+            else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Some && LookaheadIsSomeTypeModifierStart())
+            {
+                prefixModifiers.Add(new SomeTypeModifier(LookaheadConsume()));
+            }
             else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Ref && LookaheadIsRefTypeModifierStart())
             {
                 var refTok = LookaheadConsume();
@@ -683,6 +706,13 @@ internal sealed partial class Parser
     }
 
     /// <summary> Lookahead check for whether <c>ref [mut] T</c> starts a managed reference type. </summary>
+    private bool LookaheadIsSomeTypeModifierStart()
+    {
+        var next = LookaheadPeek();
+        return next.Kind is TokenKind.Identifier or TokenKind.LeftParen &&
+               next.Span.GetStartLine(text) == LookaheadCurrentToken.Span.GetStartLine(text);
+    }
+
     private bool LookaheadIsRefTypeModifierStart()
     {
         var next = LookaheadPeek();
@@ -1367,7 +1397,9 @@ internal sealed partial class Parser
                     var emptyBlock = new BlockExpression(openBrace, [], null, new Token(openBrace.Source, default, TokenKind.RightBrace, [], []));
                     defaultType = new ConstGenericArgument(new ConstExpression(constKw, emptyBlock));
                 }
-                else if (kind is not GenericParameterKind.Type && IsLiteralTokenKind(LookaheadCurrentToken.Kind))
+                else if (kind is not GenericParameterKind.Type &&
+                         (IsLiteralTokenKind(LookaheadCurrentToken.Kind) ||
+                          LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False))
                 {
                     defaultType = new LiteralGenericArgument(new LiteralExpression(LookaheadConsume()));
                 }

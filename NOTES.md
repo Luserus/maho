@@ -45,3 +45,22 @@ Currently, `GlobalAllocator` (`Samples/TestStd/src/Memory/GlobalAllocator.mh`) d
   - Provide a non-Linux `_start` (or user-defined entry point) and a pluggable panic/abort hook (no libc `abort()`).
   - Support linker-script, `-nostdlib`, and `-ffreestanding` flags in `Miryo`.
 - **Direct stack allocation (`StackAlloc`):** Lower call-site `alloca <T>, i64 %count` returning a slice/pointer in `LlvmFunctionEmitter.cs`. Guard dynamic `alloca` inside loops with `@llvm.stacksave`/`@llvm.stackrestore` (and prefer fixed-size stack arrays on small kernel stacks).
+
+## Selective Extension Imports / Direct Qualified Extension Calls
+
+Currently, calling an extension method in Maho requires importing the entire namespace with `using <Namespace>;`, which pulls in unrelated symbols and offers no escape hatch when only a single extension is needed.
+
+### Todo (compiler frontend)
+- Support selective extension import (e.g. importing a single extension or target type's extension set without importing the whole namespace), and/or
+- Support direct qualified invocation of extension members without a `using` directive (so domain-specific extensions in `Std.Text`, `Std.IO`, etc. can be called explicitly without polluting scope).
+- Keep inherent primitive extensions in the target type's namespace (e.g. `namespace Std;`), and domain-specific extensions in their category namespace (`Std.Text`, `Std.IO`, `Std.Net`).
+
+## Yielding Generators Inside `try`/`catch`/`finally`
+
+Currently, `yield` / `yield break` inside `try`, `catch`, or `finally` blocks emits a lowering error (`EI0005`), because suspending out of an active exception-handling region requires state-aware unwinding/cleanup transitions.
+
+### Todo
+- Track active exception-handling region IDs alongside generator suspension states in `GeneratorLowerer.cs`.
+- Synthesize cleanup edges on early `Drop` and exception propagation so `finally` blocks execute on suspend-abort and `catch` blocks stay isolated per state range.
+
+

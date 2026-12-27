@@ -36,6 +36,9 @@ public sealed class LspStdioHost
     private bool supportsCodeLensRefresh;
     private bool shutdownRequested;
     private int serverRequestCounter;
+    private bool showFunctionRuntimeType = true;
+    private string parameterTypeVerbosity = "full";
+    private string returnTypeVerbosity = "full";
 
     /// <summary>
     /// Initializes an LSP stdio host using the specified fallback compiler version, optional Maho home path,
@@ -167,22 +170,26 @@ public sealed class LspStdioHost
         switch (method)
         {
             case "initialize":
-                if (@params.ValueKind == JsonValueKind.Object &&
-                    @params.TryGetProperty("capabilities", out var caps) &&
-                    caps.TryGetProperty("workspace", out var wsCaps))
+                if (@params.ValueKind == JsonValueKind.Object)
                 {
-                    if (wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
-                        stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
-                        rsProp.ValueKind == JsonValueKind.True)
+                    if (@params.TryGetProperty("initializationOptions", out var initOpts))
+                        ApplyHoverSettings(initOpts);
+                    if (@params.TryGetProperty("capabilities", out var caps) &&
+                        caps.TryGetProperty("workspace", out var wsCaps))
                     {
-                        supportsSemanticTokensRefresh = true;
-                    }
+                        if (wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
+                            stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
+                            rsProp.ValueKind == JsonValueKind.True)
+                        {
+                            supportsSemanticTokensRefresh = true;
+                        }
 
-                    if (wsCaps.TryGetProperty("codeLens", out var clCaps) &&
-                        clCaps.TryGetProperty("refreshSupport", out var clRsProp) &&
-                        clRsProp.ValueKind == JsonValueKind.True)
-                    {
-                        supportsCodeLensRefresh = true;
+                        if (wsCaps.TryGetProperty("codeLens", out var clCaps) &&
+                            clCaps.TryGetProperty("refreshSupport", out var clRsProp) &&
+                            clRsProp.ValueKind == JsonValueKind.True)
+                        {
+                            supportsCodeLensRefresh = true;
+                        }
                     }
                 }
 
@@ -329,6 +336,28 @@ public sealed class LspStdioHost
     {
         switch (method)
         {
+            case "workspace/didChangeConfiguration":
+                {
+                    if (@params.ValueKind == JsonValueKind.Object &&
+                        @params.TryGetProperty("settings", out var settingsElem))
+                    {
+                        if (settingsElem.ValueKind == JsonValueKind.Object &&
+                            settingsElem.TryGetProperty("maho", out var mahoElem))
+                        {
+                            if (mahoElem.ValueKind == JsonValueKind.Object &&
+                                mahoElem.TryGetProperty("hover", out var hoverElem))
+                                ApplyHoverSettings(hoverElem);
+                            else
+                                ApplyHoverSettings(mahoElem);
+                        }
+                        else
+                        {
+                            ApplyHoverSettings(settingsElem);
+                        }
+                    }
+                    break;
+                }
+
             case "textDocument/didOpen":
                 {
                     if (@params.TryGetProperty("textDocument", out var td) &&
@@ -458,7 +487,9 @@ public sealed class LspStdioHost
                 effectiveOptions,
                 CheckOnly: true,
                 SourceOverrides: overrides,
-                WatchPaths: watchPaths);
+                WatchPaths: watchPaths,
+                ParameterTypeVerbosity: parameterTypeVerbosity,
+                ReturnTypeVerbosity: returnTypeVerbosity);
 
             var response = CompilerServerClient.QueryTooling(project.TargetVersion, request, mahoHome);
             return response;
@@ -597,7 +628,8 @@ public sealed class LspStdioHost
                 return;
             }
 
-            var sub = await CompilerServerClient.SubscribeWatchAsync(
+            CompilerWatchSubscription? sub = null;
+            sub = await CompilerServerClient.SubscribeWatchAsync(
                 normVersion,
                 watchPaths,
                 changedPath =>
@@ -606,7 +638,22 @@ public sealed class LspStdioHost
                     _ = Task.Run(() => NotifyProjectChangedAsync());
                 },
                 mahoHome,
-                ct).ConfigureAwait(false);
+                ct,
+                onDisconnected: () =>
+                {
+                    if (sub is not null && watchSubscriptions.TryRemove(normVersion, out var removed) && !ReferenceEquals(removed, sub))
+                        watchSubscriptions.TryAdd(normVersion, removed);
+                    projectContextCache.Clear();
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await Task.Delay(250).ConfigureAwait(false);
+                            await NotifyProjectChangedAsync().ConfigureAwait(false);
+                        }
+                        catch { }
+                    });
+                }).ConfigureAwait(false);
             watchSubscriptions[normVersion] = sub;
         }
         catch (FileNotFoundException) { }
@@ -918,8 +965,35 @@ public sealed class LspStdioHost
             span.GetProperty("endLocation").GetProperty("column").GetInt32()
         );
 
+    private void ApplyHoverSettings(JsonElement elem)
+    {
+        if (elem.ValueKind != JsonValueKind.Object)
+            return;
+
+        if (elem.TryGetProperty("hover", out var nested) && nested.ValueKind == JsonValueKind.Object)
+            elem = nested;
+
+        if (elem.TryGetProperty("showFunctionRuntimeType", out var showRt) &&
+            showRt.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            showFunctionRuntimeType = showRt.GetBoolean();
+        }
+        if (elem.TryGetProperty("parameterTypeVerbosity", out var pv) &&
+            pv.GetString() is { } pvStr &&
+            pvStr is "short" or "qualified" or "full")
+        {
+            parameterTypeVerbosity = pvStr;
+        }
+        if (elem.TryGetProperty("returnTypeVerbosity", out var rv) &&
+            rv.GetString() is { } rvStr &&
+            rvStr is "short" or "qualified" or "full")
+        {
+            returnTypeVerbosity = rvStr;
+        }
+    }
+
     /// <summary>Converts a compiler hover JSON payload into an LSP Markdown hover object.</summary>
-    private static JsonObject? ConvertHover(JsonElement? elem)
+    private JsonObject? ConvertHover(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj)
             return null;
@@ -930,7 +1004,8 @@ public sealed class LspStdioHost
 
         var sb = new StringBuilder();
         sb.Append("```maho\n").Append(display);
-        bool showFirstClassType = !string.IsNullOrWhiteSpace(qualifiedType) &&
+        bool showFirstClassType = showFunctionRuntimeType &&
+            !string.IsNullOrWhiteSpace(qualifiedType) &&
             !string.Equals(qualifiedType, display, StringComparison.Ordinal) &&
             (display.StartsWith("func ", StringComparison.Ordinal) ||
              display.Contains("func(", StringComparison.Ordinal) ||

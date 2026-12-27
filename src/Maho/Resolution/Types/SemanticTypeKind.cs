@@ -13,6 +13,7 @@ internal enum SemanticTypeKind : byte
     Union,
     Untagged,
     Dyn,
+    Opaque,
     Function,
     Literal,
     Generic,

@@ -774,12 +774,16 @@ internal sealed class OwnershipTypeClassifier
             HasLifecycleOperator(handle, OperatorKind.Finalizer))
             return true;
 
+        var subst = BuildTypeSubstitutionMap(type, context.GetSymbol(handle));
         foreach (var field in GetAllStructFields(type))
         {
             if (context.GetFieldSymbol(field) is { } symbol &&
-                !symbol.Flags.HasFlag(VariableFlags.Static) &&
-                RequiresDrop(symbol.Type))
-                return true;
+                !symbol.Flags.HasFlag(VariableFlags.Static))
+            {
+                var fieldType = subst.Count > 0 ? symbol.Type.Substitute(subst) : symbol.Type;
+                if (RequiresDrop(fieldType))
+                    return true;
+            }
         }
         return false;
     }
@@ -863,12 +867,16 @@ internal sealed class OwnershipTypeClassifier
                 return OwnershipKind.Move;
         }
 
+        var subst = BuildTypeSubstitutionMap(type, context.GetSymbol(handle));
         foreach (var fieldHandle in GetAllStructFields(type))
         {
             if (context.GetFieldSymbol(fieldHandle) is { } field &&
-                !field.Flags.HasFlag(VariableFlags.Static) &&
-                Classify(field.Type) == OwnershipKind.Move)
-                return OwnershipKind.Move;
+                !field.Flags.HasFlag(VariableFlags.Static))
+            {
+                var fieldType = subst.Count > 0 ? field.Type.Substitute(subst) : field.Type;
+                if (Classify(fieldType) == OwnershipKind.Move)
+                    return OwnershipKind.Move;
+            }
         }
 
         return OwnershipKind.Copy;
