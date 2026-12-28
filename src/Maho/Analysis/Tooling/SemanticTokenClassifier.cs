@@ -417,6 +417,8 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case GenericParameterSyntax gp:
+                if (gp.VarianceToken is not null)
+                    AddToken(gp.VarianceToken, "modifier", priority: 115);
                 AddToken(gp.Identifier, "typeParameter", ["declaration"], priority: 115);
                 if (gp.ValueKindToken is not null)
                     AddToken(gp.ValueKindToken, "keyword", priority: 125);
@@ -633,6 +635,14 @@ internal sealed class SemanticTokenClassifier
                 else
                     AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(asExpr.Type);
+                return;
+
+            case IsExpression isExpr:
+                CollectAstDeclarationsAndKeywords(isExpr.Expression);
+                AddToken(isExpr.IsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                CollectAstDeclarationsAndKeywords(isExpr.Type);
+                if (isExpr.PatternBinding is { } bindTok)
+                    AddToken(bindTok, "variable", priority: 100);
                 return;
 
             case FromEndExpression fromEnd:
@@ -1523,10 +1533,10 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
         MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or MatchingKeywordKind.Some or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
-        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly => ("modifier", null),
+        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Out => ("modifier", null),
 
         MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
-        MatchingKeywordKind.In or MatchingKeywordKind.Match or MatchingKeywordKind.Return or MatchingKeywordKind.Yield or
+        MatchingKeywordKind.In or MatchingKeywordKind.Is or MatchingKeywordKind.Match or MatchingKeywordKind.Return or MatchingKeywordKind.Yield or
         MatchingKeywordKind.Break or MatchingKeywordKind.Goto or MatchingKeywordKind.Throw or MatchingKeywordKind.Try or
         MatchingKeywordKind.Catch or MatchingKeywordKind.Finally or MatchingKeywordKind.Where or MatchingKeywordKind.With or
         MatchingKeywordKind.As => ("keyword", ControlKeywordModifiers),

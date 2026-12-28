@@ -1135,6 +1135,13 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 return asExpr;
             }
 
+            case IsExpression isExpr:
+            {
+                var inner = ExpandExpression(isExpr.Expression, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                if (!ReferenceEquals(inner, isExpr.Expression)) isExpr.Expression = inner;
+                return isExpr;
+            }
+
             case TupleExpression tuple:
             {
                 var args = ExpandSeparatedExpressions(tuple.Arguments, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed, out bool argsChanged);

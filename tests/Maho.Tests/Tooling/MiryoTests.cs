@@ -389,6 +389,8 @@ public sealed class MiryoTests
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_Clean_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
+        File.WriteAllText(Path.Combine(tempDir, "App.mhpr"), "EntryFile : \"Program.mh\";\n");
+        File.WriteAllText(Path.Combine(tempDir, "Program.mh"), "");
         Directory.CreateDirectory(Path.Combine(tempDir, "bin"));
         Directory.CreateDirectory(Path.Combine(tempDir, "obj"));
 
@@ -400,6 +402,54 @@ public sealed class MiryoTests
 
             Assert.False(Directory.Exists(Path.Combine(tempDir, "bin")));
             Assert.False(Directory.Exists(Path.Combine(tempDir, "obj")));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoCommandLine_Clean_WithoutProjectOrWorkspace_FailsAndPreservesBinObj()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_CleanNoProj_" + Guid.NewGuid().ToString("N"));
+        string binDir = Path.Combine(tempDir, "bin");
+        string objDir = Path.Combine(tempDir, "obj");
+        Directory.CreateDirectory(binDir);
+        Directory.CreateDirectory(objDir);
+
+        try
+        {
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int exitCode = MiryoCommandLine.Run(["clean", tempDir, "--color=never"], swOut, swErr);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("no Maho project or workspace found", swErr.ToString());
+            Assert.True(Directory.Exists(binDir));
+            Assert.True(Directory.Exists(objDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoCommandLine_Clean_RefusesToDeleteProjectRoot()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_CleanRoot_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        File.WriteAllText(Path.Combine(tempDir, "App.mhpr"), "EntryFile : \"Program.mh\";\nBinDirectory : \".\";\n");
+        File.WriteAllText(Path.Combine(tempDir, "Program.mh"), "");
+
+        try
+        {
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int exitCode = MiryoCommandLine.Run(["clean", tempDir, "--color=never"], swOut, swErr);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("refusing to delete project/workspace root", swErr.ToString());
+            Assert.True(Directory.Exists(tempDir));
         }
         finally
         {

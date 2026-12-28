@@ -82,6 +82,12 @@ internal static partial class SyntaxSpan
                 visitor.Visit("AsKeyword", n.AsKeyword);
                 visitor.Visit("Type", n.Type);
                 break;
+            case IsExpression n:
+                visitor.Visit("Expression", n.Expression);
+                visitor.Visit("IsKeyword", n.IsKeyword);
+                visitor.Visit("Type", n.Type);
+                if (n.PatternBinding is not null) visitor.Visit("PatternBinding", n.PatternBinding);
+                break;
             case AssignmentClause n:
                 visitor.Visit("AssignmentOperator", n.AssignmentOperator);
                 visitor.Visit("Initializer", n.Initializer);

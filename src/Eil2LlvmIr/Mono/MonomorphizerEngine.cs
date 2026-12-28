@@ -151,10 +151,22 @@ public sealed class MonomorphizerEngine
             case EilOpCode.Select: dst.EmitSelect(bb, P(inst.Dst), O(inst.Operands[0]), O(inst.Operands[1]), O(inst.Operands[2])); break;
             case EilOpCode.Ret: dst.EmitRet(bb, O(inst.Operands[0])); break;
             case EilOpCode.Call: dst.EmitCall(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
+            case EilOpCode.CallVirt: dst.EmitCallVirt(bb, P(inst.Dst), Sub(inst.Token), inst.Slot, Ops(inst.Operands)); break;
+            case EilOpCode.CallDyn:
+                dst.EmitCallDyn(bb, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token), inst.Slot, inst.Operands.Length > 1 ? Ops(inst.Operands[1..]) : []);
+                break;
+            case EilOpCode.CallIndirect:
+                dst.EmitCallIndirect(bb, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token), inst.Operands.Length > 1 ? Ops(inst.Operands[1..]) : []);
+                break;
             case EilOpCode.CallExtern: dst.EmitCallExtern(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
             case EilOpCode.TailCall: dst.EmitTailCall(bb, Sub(inst.Token), Ops(inst.Operands)); break;
+            case EilOpCode.Throw: dst.EmitThrow(bb, O(inst.Operands[0])); break;
+            case EilOpCode.Rethrow: dst.EmitRethrow(bb); break;
+            case EilOpCode.Resume: dst.EmitResume(bb); break;
             case EilOpCode.AggStruct: dst.EmitAggStruct(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
             case EilOpCode.AggTuple: dst.EmitAggTuple(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
+            case EilOpCode.AggArray: dst.EmitAggArray(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
+            case EilOpCode.AggArrayRepeat: dst.EmitAggArrayRepeat(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0]), O(inst.Operands[1])); break;
             case EilOpCode.AggVariant: dst.EmitAggVariant(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
             case EilOpCode.AggDiscriminant: dst.EmitAggDiscriminant(bb, P(inst.Dst), P(inst.TargetPlace)); break;
             case EilOpCode.AggSlice: dst.EmitAggSlice(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0]), O(inst.Operands[1])); break;
@@ -164,10 +176,19 @@ public sealed class MonomorphizerEngine
             case EilOpCode.CastBit: dst.EmitCast(bb, EilOpCode.CastBit, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token)); break;
             case EilOpCode.CastPtr: dst.EmitCast(bb, EilOpCode.CastPtr, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token)); break;
             case EilOpCode.CastPtrInt: dst.EmitCast(bb, EilOpCode.CastPtrInt, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token), inst.Flags); break;
+            case EilOpCode.CastUpcast: dst.EmitCast(bb, EilOpCode.CastUpcast, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token)); break;
+            case EilOpCode.CastDowncast: dst.EmitCast(bb, EilOpCode.CastDowncast, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token), inst.Flags); break;
+            case EilOpCode.CastIsType: dst.EmitCast(bb, EilOpCode.CastIsType, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token)); break;
+            case EilOpCode.DynMake: dst.EmitDynMake(bb, P(inst.Dst), O(inst.Operands[0]), Sub(inst.Token), Sub(inst.SecondaryToken)); break;
+            case EilOpCode.DynData: dst.EmitDynData(bb, P(inst.Dst), O(inst.Operands[0])); break;
+            case EilOpCode.DynVTable: dst.EmitDynVTable(bb, P(inst.Dst), O(inst.Operands[0])); break;
             case EilOpCode.AggUntagged: dst.EmitAggUntagged(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0])); break;
             case EilOpCode.TypeSizeOf: dst.EmitTypeQuery(bb, EilOpCode.TypeSizeOf, P(inst.Dst), Sub(inst.Token)); break;
             case EilOpCode.TypeAlignOf: dst.EmitTypeQuery(bb, EilOpCode.TypeAlignOf, P(inst.Dst), Sub(inst.Token)); break;
             case EilOpCode.TypeStrideOf: dst.EmitTypeQuery(bb, EilOpCode.TypeStrideOf, P(inst.Dst), Sub(inst.Token)); break;
+            case EilOpCode.TypeOffsetOf: dst.EmitTypeQuery(bb, EilOpCode.TypeOffsetOf, P(inst.Dst), Sub(inst.Token), inst.Flags); break;
+            case EilOpCode.TypeTraitQuery: dst.EmitTypeQuery(bb, EilOpCode.TypeTraitQuery, P(inst.Dst), Sub(inst.Token), inst.Flags); break;
+            case EilOpCode.TypeToken: dst.EmitTypeQuery(bb, EilOpCode.TypeToken, P(inst.Dst), Sub(inst.Token)); break;
             default: dst.EmitNop(bb); break;
         }
     }

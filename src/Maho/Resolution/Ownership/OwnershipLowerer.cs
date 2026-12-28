@@ -875,6 +875,10 @@ internal sealed class OwnershipLowerer
                 LowerValue(asExpr.Expression, scope);
                 break;
 
+            case IsExpression isExpr:
+                LowerValue(isExpr.Expression, scope);
+                break;
+
             case UnaryExpression unary when unary.OperatorToken.Kind == TokenKind.Ampersand:
                 bool mutable = TypeRef.UnwrapDyn(context.GetRequiredExpressionType(unary)).SpecialType is ReferenceSemanticType reference && reference.IsMutable;
                 EmitEphemeralBorrow(unary.Operand, unary, mutable, scope);

@@ -295,7 +295,7 @@ public sealed class GenericEnv
         }
     }
 
-    private static void SkipTypeSig(ReadOnlySpan<byte> sig, ref int pos)
+    internal static void SkipTypeSig(ReadOnlySpan<byte> sig, ref int pos)
     {
         if ((uint)pos >= (uint)sig.Length) return;
         var tag = (TypeSigTag)sig[pos++];
@@ -368,8 +368,23 @@ public sealed class GenericEnv
                     break;
                 }
             case TypeSigTag.Alias:
-                _ = VarInt.ReadUInt32(sig, ref pos);
+            case TypeSigTag.Conformance:
+            case TypeSigTag.PackIndex:
+                if (tag == TypeSigTag.Alias)
+                {
+                    _ = VarInt.ReadUInt32(sig, ref pos);
+                    SkipTypeSig(sig, ref pos);
+                }
+                else
+                {
+                    SkipTypeSig(sig, ref pos);
+                    _ = VarInt.ReadUInt32(sig, ref pos);
+                }
+                break;
+            case TypeSigTag.Projection:
                 SkipTypeSig(sig, ref pos);
+                SkipTypeSig(sig, ref pos);
+                _ = VarInt.ReadUInt32(sig, ref pos);
                 break;
             case TypeSigTag.Literal:
                 {

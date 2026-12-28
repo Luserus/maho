@@ -412,6 +412,9 @@ internal sealed partial class SafetyAnalysisPass
             case AsExpression asExpr:
                 CollectUsageFromExpr(asExpr.Expression, readLocals, readParams, firstEventByLocal, trackFirstEvent);
                 break;
+            case IsExpression isExpr:
+                CollectUsageFromExpr(isExpr.Expression, readLocals, readParams, firstEventByLocal, trackFirstEvent);
+                break;
             case TupleExpression tuple:
                 foreach (var el in tuple.Arguments)
                     CollectUsageFromExpr(el, readLocals, readParams, firstEventByLocal, false);

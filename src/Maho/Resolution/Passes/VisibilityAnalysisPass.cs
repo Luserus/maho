@@ -464,6 +464,11 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                 CheckTypeSyntaxAccessibility(asExpr.Type);
                 break;
 
+            case IsExpression isExpr:
+                CheckExpression(isExpr.Expression, isAssignmentLhs: false);
+                CheckTypeSyntaxAccessibility(isExpr.Type);
+                break;
+
             case ObjectInitializerExpression objInit:
                 CheckTypeSyntaxAccessibility(objInit.Type);
                 if (objInit.AllocationArguments is { } allocArgs)

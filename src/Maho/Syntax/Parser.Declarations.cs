@@ -2039,6 +2039,19 @@ internal sealed partial class Parser
                 continue;
             }
 
+            Token? varianceToken = null;
+            GenericParameterVariance variance = GenericParameterVariance.Invariant;
+            if (CurrentToken.Kind is TokenKind.Identifier &&
+                CurrentToken.MatchingKind is MatchingKeywordKind.Out or MatchingKeywordKind.In &&
+                Peek().Kind is TokenKind.Identifier &&
+                CanBeDeclaredIdentifier(Peek().MatchingKind))
+            {
+                varianceToken = Consume();
+                variance = varianceToken.MatchingKind == MatchingKeywordKind.Out
+                    ? GenericParameterVariance.Covariant
+                    : GenericParameterVariance.Contravariant;
+            }
+
             if (CurrentToken.Kind is not TokenKind.Identifier || !CanBeDeclaredIdentifier(CurrentToken.MatchingKind))
             {
                 diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the generic parameter name");
@@ -2110,7 +2123,7 @@ internal sealed partial class Parser
                     defaultType = ParseTypeSyntax();
             }
 
-            nodesAndSeparators.Add(new GenericParameterSyntax(identifier, ellipsis, colon, valueKindToken, kind, equals, defaultType, constantType: constantType));
+            nodesAndSeparators.Add(new GenericParameterSyntax(identifier, ellipsis, colon, valueKindToken, kind, equals, defaultType, constantType: constantType, varianceToken: varianceToken, variance: variance));
 
             if (CurrentToken.Kind is TokenKind.Comma)
                 nodesAndSeparators.Add(Consume());

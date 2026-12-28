@@ -314,6 +314,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ValidateModifiers();
             ValidateMethodOverrides();
             ValidateGenericParameterDefaults();
+            ValidateGenericVariancePositions();
             ValidateMainEntryPoints();
             ResolveAndValidateModuleAttributes();
             ValidateCallingConventionsAndExports();

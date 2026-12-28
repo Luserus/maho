@@ -608,6 +608,10 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 break;
             }
 
+            case IsExpression isExpr:
+                CheckExpression(isExpr.Expression, isAssignmentLhs: false);
+                break;
+
             case LiteralExpression lit:
                 if (context.ResolvedTree.TryGetReference(lit, out var litOpHandle) &&
                     context.GetSymbol(litOpHandle) is { } litOpSym)

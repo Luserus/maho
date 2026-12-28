@@ -113,16 +113,25 @@ public struct CharsView<'a> : Iterable<Char, CharIter<'a>>
         return list;
     }
 
-    internal func ResolveByteOffset(this&, charIndex: NUInt) -> NUInt
+    internal func ResolveByteRange(this&, startChar: NUInt, endChar: NUInt) -> (NUInt, NUInt)
     {
+        if (endChar <= startChar)
+            return (0, 0);
         let mut iter: CharIter<'a> = CharIter<'a>.FromBytes(this.bytes);
         let mut cur: NUInt = 0;
-        while (cur < charIndex && !iter.IsAtEnd)
+        let mut startByte: NUInt = this.bytes.Length;
+        while (!iter.IsAtEnd)
         {
+            if (cur == startChar)
+                startByte = iter.ByteOffset;
+            if (cur == endChar)
+                return (startByte, iter.ByteOffset);
             let _ch = iter.Next();
             cur = cur + 1;
         }
-        return iter.ByteOffset;
+        if (cur == startChar)
+            startByte = iter.ByteOffset;
+        return (startByte, iter.ByteOffset);
     }
 }
 
@@ -145,8 +154,7 @@ public extension<'a, R> CharsView<'a> : IndexerGetter<R, Str&> where R : RangeBo
     {
         let count = this.Count();
         let (startChar, endChar) = index.ResolveRange(count);
-        let startByte = this.ResolveByteOffset(startChar);
-        let endByte = this.ResolveByteOffset(endChar);
+        let (startByte, endByte) = this.ResolveByteRange(startChar, endChar);
         return unsafe { Str.FromBytesUnchecked(this.bytes[startByte..endByte]) };
     }
 }

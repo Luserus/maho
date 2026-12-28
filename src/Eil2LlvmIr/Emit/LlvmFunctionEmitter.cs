@@ -1413,6 +1413,49 @@ public sealed class LlvmFunctionEmitter
                         return false;
                     }
                 }
+                if ((ownerSimple == "TypeInfo" && fnSimple == "Of") || fnSimple == "GetTypeInfo")
+                {
+                    var tiValTy = new LlvmTypeInfo("{ i64, i64, i64, ptr }", 32, 8);
+                    string? tiPtrVal = null;
+                    if (args.Count >= 1 && (args[0].Type.IsDyn || args[0].Type.LlvmType == layout.DynType.LlvmType))
+                    {
+                        string vtPtr = ExtractDynField(ir, args[0].Value, layout.DynType, 1, nextTemp);
+                        string tiPtr = nextTemp();
+                        ir.Line($"{tiPtr} = load ptr, ptr {vtPtr}, align {layout.Target.PointerBytes}");
+                        tiPtrVal = tiPtr;
+                    }
+                    else
+                    {
+                        bool recvIsClass = effEnv is { TypeArgs.Length: > 0 } &&
+                            effEnv.TypeArgs[0].TryGetBaseNominal(out var tiNom) &&
+                            tiNom.Row.TypeKind == TypeKind.Class;
+                        if (fnSimple == "GetTypeInfo" && args.Count >= 1 && recvIsClass && args[0].Type.IsPointerLike)
+                        {
+                            string vtPtr = nextTemp();
+                            ir.Line($"{vtPtr} = load ptr, ptr {args[0].Value}, align {layout.Target.PointerBytes}");
+                            string tiPtr = nextTemp();
+                            ir.Line($"{tiPtr} = load ptr, ptr {vtPtr}, align {layout.Target.PointerBytes}");
+                            tiPtrVal = tiPtr;
+                        }
+                        else if (vtables is not null && effEnv is { TypeArgs.Length: > 0 } &&
+                            effEnv.TypeArgs[0].TryGetBaseNominal(out var staticNom))
+                        {
+                            tiPtrVal = vtables.GetTypeInfoSymbol(staticNom.Module, staticNom.Token);
+                        }
+                    }
+
+                    if (tiPtrVal is not null)
+                    {
+                        string tiLoaded = nextTemp();
+                        ir.Line($"{tiLoaded} = load {tiValTy.LlvmType}, ptr {tiPtrVal}, align 8");
+                        StoreToPlace(ir, hdr, inst.Dst, tiLoaded, tiValTy, slotInfo, slotType, ssaValues, nextTemp);
+                    }
+                    else
+                    {
+                        StoreToPlace(ir, hdr, inst.Dst, "zeroinitializer", tiValTy, slotInfo, slotType, ssaValues, nextTemp);
+                    }
+                    return false;
+                }
                 if (fnSimple is "Arrow" or "ArrowMut" && args.Count >= 1)
                 {
                     bool srcIsDirect = inst.Operands.Length > 0 &&

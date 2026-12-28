@@ -158,6 +158,11 @@ internal static class MetadataLoader
                     gpSym.HasExplicitManaged = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitManaged);
                     gpSym.HasExplicitUnmanaged = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitUnmanaged);
                     gpSym.HasExplicitStruct = gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.HasExplicitStruct);
+                    gpSym.Variance = gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.Covariant)
+                        ? Maho.Syntax.GenericParameterVariance.Covariant
+                        : gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.Contravariant)
+                            ? Maho.Syntax.GenericParameterVariance.Contravariant
+                            : Maho.Syntax.GenericParameterVariance.Invariant;
                     gpHandles.Add(ResolutionContext.GetHandle(gpSym));
                 }
                 if (sym is TypeSymbol ts2) ts2.GenericParameters = gpHandles;

@@ -689,6 +689,14 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidateRangeType(KnownIntrinsics.RangeFull, 0, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.SteppingRange, 3, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.SteppingRangeInclusive, 3, typesByIntrinsic);
+
+        if (typesByIntrinsic.TryGetValue(KnownIntrinsics.TypeInfo, out var tiList) &&
+            tiList.Count == 1 &&
+            !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.TypeInfo))
+        {
+            var entry = tiList[0];
+            context.DiscoveredIntrinsics.Register(KnownIntrinsics.TypeInfo, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+        }
     }
 
     /// <summary>

@@ -55,6 +55,8 @@ internal enum MatchingKeywordKind : byte
     Token,
     Nameof,
     As,
+    Is,
+    Out,
     Ref,
     Operator,
     Prefix,

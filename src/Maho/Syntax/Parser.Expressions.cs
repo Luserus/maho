@@ -9,7 +9,7 @@ internal sealed partial class Parser
 {
     /// <summary> Parses an expression. </summary>
     /// <returns> The expression node. </returns>
-    private Expression ParseExpression(int minBindingPower = 0)
+    private Expression ParseExpression(int minBindingPower = 0, bool stopAfterBlock = false)
     {
         Expression left;
 
@@ -45,7 +45,11 @@ internal sealed partial class Parser
             left = new UnaryExpression(refToken, right, UnaryPosition.Prefix, mutToken);
         }
         else
+        {
             left = ParsePrimaryExpression();
+            if (stopAfterBlock && EndsWithBlock(left))
+                return left;
+        }
 
         return ParseExpressionContinuation(left, minBindingPower);
     }
@@ -66,7 +70,7 @@ internal sealed partial class Parser
                 or TokenKind.Tilde => true,
             TokenKind.Identifier => CurrentToken.MatchingKind is not MatchingKeywordKind.Else
                 and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
-                and not MatchingKeywordKind.Where and not MatchingKeywordKind.In,
+                and not MatchingKeywordKind.Where and not MatchingKeywordKind.In and not MatchingKeywordKind.Is,
             _ => false
         };
     }
@@ -206,6 +210,28 @@ internal sealed partial class Parser
                 var asKeyword = Consume();
                 var targetType = ParseTypeSyntax();
                 left = new AsExpression(left, asKeyword, targetType);
+
+                continue;
+            }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Is)
+            {
+                const int isBindingPower = 45;
+
+                if (isBindingPower < minBindingPower)
+                    break;
+
+                var isKeyword = Consume();
+                var targetType = ParseTypeSyntax();
+                Token? binding = null;
+                if (CurrentToken.Kind is TokenKind.Identifier &&
+                    CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
+                    CurrentToken.MatchingKind is not (MatchingKeywordKind.Else or MatchingKeywordKind.As or MatchingKeywordKind.Is
+                        or MatchingKeywordKind.In or MatchingKeywordKind.Out or MatchingKeywordKind.Where
+                        or MatchingKeywordKind.Mut or MatchingKeywordKind.With))
+                {
+                    binding = Consume();
+                }
+                left = new IsExpression(left, isKeyword, targetType, binding);
 
                 continue;
             }
@@ -738,7 +764,7 @@ internal sealed partial class Parser
             return WrapStatementInSyntheticBlock(statement);
         }
 
-        return ParseExpectedExpression(expectedContext, MissingTokenAnchor.AfterPrevious);
+        return ParseExpectedExpression(expectedContext, MissingTokenAnchor.AfterPrevious, stopAfterBlock: true);
     }
 
     /// <summary> Wraps a single local statement in a synthetic brace-less <see cref="BlockExpression"/>. </summary>

@@ -169,6 +169,10 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveAs(asExpr, scope, containingFunction);
                 break;
 
+            case IsExpression isExpr:
+                result = ResolveIs(isExpr, scope, containingFunction);
+                break;
+
             case ArrayCreationExpression arrayCreation:
                 result = ResolveArrayCreation(arrayCreation, scope, containingFunction);
                 break;

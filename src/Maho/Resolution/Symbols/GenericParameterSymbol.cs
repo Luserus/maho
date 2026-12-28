@@ -7,6 +7,7 @@ internal sealed class GenericParameterSymbol : Symbol
 {
     public Symbol GenericSymbol { get; }
     public GenericParameterKind ParameterKind { get; }
+    public GenericParameterVariance Variance { get; internal set; }
     public bool IsVariadic { get; }
     public GenericParameterSyntax? Syntax { get; }
     public Parameter? LiteralParameterSyntax { get; internal set; }

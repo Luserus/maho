@@ -1742,4 +1742,42 @@ public sealed partial class ParserTests
         var fromEndExpr = Assert.IsType<FromEndExpression>(Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[3]).Declaration.Declarator.Initializer!.Initializer);
         Assert.IsType<ParenthesizedExpression>(fromEndExpr.Operand);
     }
+
+    [Fact]
+    public void Parse_BlockExpressionStatement_DoesNotContinueIntoNextStatement()
+    {
+        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+            func Main(c: bool, p: int32 mut&, x: int32, a: int32, b: int32, pair: (int32, int32)) -> ()
+            {
+                if (c) { Foo(); }
+                *p = 1;
+                if (c) { Foo(); } else { Bar(); }
+                -x;
+                while (c) { Foo(); }
+                (a, b) = pair;
+                let v = if (c) { 1 } else { 2 } * 3;
+            }
+            """);
+
+        Assert.Empty(diagnostics.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+        Assert.Equal(7, body.Locals.Count);
+
+        Assert.IsType<IfExpression>(Assert.IsType<LocalExpressionStatement>(body.Locals[0]).Expression);
+        var assignStmt = Assert.IsType<AssignmentExpression>(Assert.IsType<LocalExpressionStatement>(body.Locals[1]).Expression);
+        Assert.IsType<UnaryExpression>(assignStmt.LhsExpression);
+
+        Assert.IsType<IfExpression>(Assert.IsType<LocalExpressionStatement>(body.Locals[2]).Expression);
+        Assert.IsType<UnaryExpression>(Assert.IsType<LocalExpressionStatement>(body.Locals[3]).Expression);
+
+        Assert.IsType<WhileExpression>(Assert.IsType<LocalExpressionStatement>(body.Locals[4]).Expression);
+        var tupleAssign = Assert.IsType<AssignmentExpression>(Assert.IsType<LocalExpressionStatement>(body.Locals[5]).Expression);
+        Assert.IsType<TupleExpression>(tupleAssign.LhsExpression);
+
+        var decl = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[6]);
+        var mul = Assert.IsType<BinaryExpression>(decl.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.Asterisk, mul.OperatorToken.Kind);
+        Assert.IsType<IfExpression>(mul.LeftExpression);
+    }
 }

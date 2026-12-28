@@ -506,9 +506,9 @@ internal static partial class CompilerTestBed
             func Arrow(this&) -> TReturn;
         }
 
-        public struct Box<T> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : Layout
+        public struct Box<out T> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : Layout
         {
-            public pointer: T mut&;
+            internal pointer: T mut&;
 
             func Destructor.Drop(this mut&) -> ()
             {

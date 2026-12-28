@@ -956,6 +956,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 CheckExpression(asExpr.Expression);
                 break;
 
+            case IsExpression isExpr:
+                CheckExpression(isExpr.Expression);
+                break;
+
             case LambdaExpression lambda:
                 CheckExpression(lambda.Body);
                 break;

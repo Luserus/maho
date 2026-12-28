@@ -23,6 +23,22 @@ internal sealed class ResolvedTree
     private readonly Dictionary<IfExpression, bool> constIfBranchDecisions = [];
     private readonly Dictionary<ForExpression, IReadOnlyList<ConstantValue>> constForElements = [];
     private readonly Dictionary<ForExpression, ForLoopLoweringInfo> forLoopInfos = [];
+    private readonly Dictionary<IsExpression, IsCheckInfo> isCheckInfos = [];
+
+    /// <summary>Resolved semantic and lowering info for an <c>is</c> expression.</summary>
+    internal sealed record IsCheckInfo(
+        TypeRef TargetType,
+        bool? StaticResult,
+        TypeRef BindingType,
+        SymbolHandle BindingHandle = default,
+        SymbolHandle MetadataFieldHandle = default,
+        bool IsDerefValueBinding = false,
+        bool KeepFatMetadata = false);
+
+    public void SetIsCheckInfo(IsExpression isExpr, IsCheckInfo info) => isCheckInfos[isExpr] = info;
+
+    public bool TryGetIsCheckInfo(IsExpression isExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IsCheckInfo? info) =>
+        isCheckInfos.TryGetValue(isExpr, out info);
 
     /// <summary>Resolved lowering metadata for a runtime <c>for</c> loop over <c>Iterable</c>/<c>Iterator</c>.</summary>
     internal sealed record ForLoopLoweringInfo(

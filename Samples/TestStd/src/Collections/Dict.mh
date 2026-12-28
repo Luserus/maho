@@ -2,7 +2,7 @@ using Std.Memory;
 
 namespace Std.Collections;
 
-public struct Dict<K, V, A = GlobalAllocator> : Destructor, CollectionWith<NUInt> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
+public struct Dict<K, V, A = GlobalAllocator> : Destructor, CollectionAdd<K, V>, CollectionWith<NUInt> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
     internal states: UInt8[] mut&;
     internal hashes: UInt64[] mut&;
@@ -194,10 +194,12 @@ public struct Dict<K, V, A = GlobalAllocator> : Destructor, CollectionWith<NUInt
         SliceWriteUninit::<V>(this->values, targetIdx, value);
     }
 
-    func CollectionWith.With(this mut&, args: NUInt) -> ()
+    func CollectionAdd.Add(this mut&, key: K, value: V) -> () => this->Insert(key, value);
+
+    func CollectionWith.With(this mut&, capacity: NUInt) -> ()
     {
-        if (args > this->states->Length)
-            this->Rehash(args);
+        if (capacity > this->states->Length)
+            this->Rehash(capacity);
     }
 
     public func ContainsKey(this&, key: K&) -> Bool

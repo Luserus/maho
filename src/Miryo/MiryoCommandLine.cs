@@ -907,7 +907,7 @@ public static partial class MiryoCommandLine
         return process.ExitCode;
     }
 
-    /// <summary> Executes the <c>miryo clean</c> command to delete <c>target</c>, <c>bin</c>, and <c>obj</c> artifact directories. </summary>
+    /// <summary> Executes the <c>miryo clean</c> command to delete build artifact directories for a Maho workspace or project. </summary>
     private static int ExecuteClean(string[] args, TextWriter stdout, TextWriter stderr, MiryoInvocation? invocation = null)
     {
         string? targetDir = null;
@@ -943,43 +943,93 @@ public static partial class MiryoCommandLine
         }
 
         var wsOrProj = MiryoBuildSystem.FindWorkspaceOrProject(targetDir);
+        if (wsOrProj is null)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: no Maho project or workspace found in '{FormatDisplayPath(targetDir, invocation)}'.");
+            return 1;
+        }
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        string NormalizeDir(string path) => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        bool IsSameOrAncestor(string candidate, string protectedPath)
+        {
+            string c = NormalizeDir(candidate);
+            string p = NormalizeDir(protectedPath);
+            if (string.Equals(c, p, comparison))
+                return true;
+            string prefix = c + Path.DirectorySeparatorChar;
+            return p.StartsWith(prefix, comparison);
+        }
+
+        string miryoInstallDir = MiryoBootstrap.GetMiryoInstallDirectory();
+        string[] protectedRoots =
+        [
+            miryoInstallDir,
+            MiryoBootstrap.GetMiryoHomeRoot(miryoInstallDir),
+            AppContext.BaseDirectory
+        ];
+
+        var cleanedDirs = new HashSet<string>(comparer);
+        int cleanedCount = 0;
+        bool hadError = false;
+
+        void TryClean(string? dir, string ownerRoot)
+        {
+            if (string.IsNullOrWhiteSpace(dir))
+                return;
+
+            string fullDir = NormalizeDir(dir);
+            if (!Directory.Exists(fullDir) || !cleanedDirs.Add(fullDir))
+                return;
+
+            if (string.Equals(fullDir, NormalizeDir(ownerRoot), comparison))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: refusing to delete project/workspace root '{FormatDisplayPath(fullDir, invocation)}'.");
+                hadError = true;
+                return;
+            }
+
+            foreach (string protectedRoot in protectedRoots)
+            {
+                if (!string.IsNullOrWhiteSpace(protectedRoot) && IsSameOrAncestor(fullDir, protectedRoot))
+                {
+                    stderr.WriteLine($"{FormatError("error", useColors)}: refusing to delete '{FormatDisplayPath(fullDir, invocation)}' because it contains the running Miryo/toolchain installation.");
+                    hadError = true;
+                    return;
+                }
+            }
+
+            try
+            {
+                Directory.Delete(fullDir, true);
+                cleanedCount++;
+            }
+            catch (Exception ex)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: failed to delete '{FormatDisplayPath(fullDir, invocation)}': {ex.Message}");
+                hadError = true;
+            }
+        }
+
         if (wsOrProj is { IsWorkspace: true } wsInfo)
         {
             try
             {
                 var ws = MiryoBuildSystem.LoadWorkspace(wsInfo.FilePath);
-                int wsCleanedCount = 0;
-                var cleanedDirs = new HashSet<string>(StringComparer.Ordinal);
-
-                void TryClean(string dir)
-                {
-                    if (Directory.Exists(dir) && cleanedDirs.Add(dir))
-                    {
-                        try
-                        {
-                            Directory.Delete(dir, true);
-                            wsCleanedCount++;
-                        }
-                        catch (Exception ex)
-                        {
-                            stderr.WriteLine($"{FormatError("error", useColors)}: failed to delete '{FormatDisplayPath(dir, invocation)}': {ex.Message}");
-                        }
-                    }
-                }
-
-                TryClean(ws.BinDirectory);
-                TryClean(ws.ObjDirectory);
+                TryClean(ws.BinDirectory, ws.WorkspaceDirectory);
+                TryClean(ws.ObjDirectory, ws.WorkspaceDirectory);
 
                 foreach (var proj in ws.Projects)
                 {
-                    TryClean(Path.Combine(proj.ProjectDirectory, "bin"));
-                    TryClean(Path.Combine(proj.ProjectDirectory, "obj"));
-                    if (proj.ObjDirectory is not null)
-                        TryClean(proj.ObjDirectory);
+                    TryClean(Path.Combine(proj.ProjectDirectory, "bin"), proj.ProjectDirectory);
+                    TryClean(Path.Combine(proj.ProjectDirectory, "obj"), proj.ProjectDirectory);
+                    TryClean(proj.BinDirectory, proj.ProjectDirectory);
+                    TryClean(proj.ObjDirectory, proj.ProjectDirectory);
                 }
 
-                stdout.WriteLine($"cleaned {wsCleanedCount} build artifact directories.");
-                return 0;
+                stdout.WriteLine($"cleaned {cleanedCount} build artifact directories.");
+                return hadError ? 1 : 0;
             }
             catch (Exception ex)
             {
@@ -988,30 +1038,22 @@ public static partial class MiryoCommandLine
             }
         }
 
-        string cleanBaseDir = Directory.Exists(targetDir) ? targetDir : (Path.GetDirectoryName(targetDir) ?? targetDir);
-        string[] cleanTargets = ["bin", "obj"];
-        int cleanedCount = 0;
-
-        foreach (string target in cleanTargets)
+        try
         {
-            string dir = Path.Combine(cleanBaseDir, target);
+            var project = MiryoBuildSystem.LoadProject(wsOrProj.Value.FilePath);
+            TryClean(Path.Combine(project.ProjectDirectory, "bin"), project.ProjectDirectory);
+            TryClean(Path.Combine(project.ProjectDirectory, "obj"), project.ProjectDirectory);
+            TryClean(project.BinDirectory, project.ProjectDirectory);
+            TryClean(project.ObjDirectory, project.ProjectDirectory);
 
-            if (Directory.Exists(dir))
-            {
-                try
-                {
-                    Directory.Delete(dir, true);
-                    cleanedCount++;
-                }
-                catch (Exception ex)
-                {
-                    stderr.WriteLine($"{FormatError("error", useColors)}: failed to delete '{FormatDisplayPath(dir, invocation)}': {ex.Message}");
-                }
-            }
+            stdout.WriteLine($"cleaned {cleanedCount} build artifact directories.");
+            return hadError ? 1 : 0;
         }
-
-        stdout.WriteLine($"cleaned {cleanedCount} build artifact directories.");
-        return 0;
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: failed to clean project: {ex.Message}");
+            return 1;
+        }
     }
 
     /// <summary> Writes top-level CLI usage information for Miryo to <paramref name="writer"/>. </summary>

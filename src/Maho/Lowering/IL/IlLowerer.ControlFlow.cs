@@ -592,6 +592,47 @@ internal sealed partial class IlLowerer
         }
     }
 
+    private static void EmitConditionIsBindings(LowerState s, ref uint bb, Expression condition)
+    {
+        switch (condition)
+        {
+            case ParenthesizedExpression paren:
+                EmitConditionIsBindings(s, ref bb, paren.Expression);
+                break;
+            case BinaryExpression bin when bin.OperatorToken.Kind == TokenKind.AmpersandAmpersand:
+                EmitConditionIsBindings(s, ref bb, bin.LeftExpression);
+                EmitConditionIsBindings(s, ref bb, bin.RightExpression);
+                break;
+            case IsExpression isExpr when isExpr.PatternBinding is not null:
+                {
+                    var res = s.Ctx.Resolution;
+                    if (!res.ResolvedTree.TryGetIsCheckInfo(isExpr, out var isInfo) || isInfo.BindingHandle == default)
+                        break;
+                    if (!s.VarByHandle.TryGetValue(isInfo.BindingHandle, out uint dstSlot))
+                        break;
+                    var srcVal = LowerExpr(s, ref bb, isExpr.Expression);
+                    if (s.Body.IsBlockTerminated(bb))
+                        break;
+                    var targetTok = ResolveTypeToken(s.Ctx, isExpr.Type, s.IsOpenGeneric);
+                    if (isInfo.StaticResult == true)
+                    {
+                        s.Body.EmitAssignInit(bb, EilPlace.Var(dstSlot), srcVal);
+                    }
+                    else if (isInfo.IsDerefValueBinding)
+                    {
+                        uint ptrTmp = s.AllocTemp(bb);
+                        s.Body.EmitCast(bb, EilOpCode.CastDowncast, EilPlace.Var(ptrTmp), srcVal, targetTok, extraFlag: 0);
+                        s.Body.EmitAssignInit(bb, EilPlace.Var(dstSlot), EilOperand.Copy(EilPlace.Var(ptrTmp, EilPlaceProj.DerefPtr())));
+                    }
+                    else
+                    {
+                        s.Body.EmitCast(bb, EilOpCode.CastDowncast, EilPlace.Var(dstSlot), srcVal, targetTok, extraFlag: 0);
+                    }
+                    break;
+                }
+        }
+    }
+
     private static EilOperand LowerIfExpr(LowerState s, ref uint bb, IfExpression ifExpr)
     {
         // Compile-time `const if` folding in concrete bodies.
@@ -617,6 +658,7 @@ internal sealed partial class IlLowerer
         s.Body.EmitBrIf(bb, cond, thenBb, elseBb);
 
         uint curThen = thenBb;
+        EmitConditionIsBindings(s, ref curThen, ifExpr.Condition);
         var thenVal = LowerExpr(s, ref curThen, ifExpr.ThenExpression);
         bool thenTerminated = s.Body.IsBlockTerminated(curThen);
 

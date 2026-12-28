@@ -1109,6 +1109,7 @@ public sealed partial class SemanticModel
         AssignmentExpression assign => assign.EqualsOperator.Span,
         UnaryExpression unary => unary.OperatorToken.Span,
         AsExpression asExpr => asExpr.AsKeyword.Span,
+        IsExpression isExpr => isExpr.IsKeyword.Span,
         IndexExpression idx => idx.OpenBracketToken.Span,
         GenericIndexExpression genIdx => genIdx.LessThanToken.Span,
         PackIndexExpression packIdx => packIdx.OpenBracketToken.Span,

@@ -90,4 +90,4 @@ Multi-payload enums/unions (e.g. `Result<T, E>`) and non-scalar struct/tuple pay
 
 ### Multi-term collection expression
 
-Probably make an intrinsic attribute for multi-term default collection expression collapse type, for example, for `Dict<K, V>`. If not intrinsic type then some other way to resolve `[expr : expr]` to a concrete type.
+Resolved: keep unconstrained `[expr : expr : ...]` resolving to `Array<(T1, T2, ...), N>` (no `Dict` intrinsic or default-collection attribute, keeping literals zero-alloc, `no_std`-safe, and consistent across all arities). Target-typed collection expressions use `CollectionAdd<TArgs...>` (whose generic arity defines term count and element types) plus optional `CollectionWith<TArgs...>`. `Dict<K, V, A>` implements `CollectionAdd<K, V>`, and `Array`/`Slice` of tuples accept matching multi-term elements.

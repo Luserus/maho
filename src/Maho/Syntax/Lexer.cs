@@ -437,7 +437,9 @@ internal sealed partial class Lexer
         {
             2 when identifier.SequenceEqual("if") => MatchingKeywordKind.If,
             2 when identifier.SequenceEqual("as") => MatchingKeywordKind.As,
+            2 when identifier.SequenceEqual("is") => MatchingKeywordKind.Is,
             2 when identifier.SequenceEqual("in") => MatchingKeywordKind.In,
+            3 when identifier.SequenceEqual("out") => MatchingKeywordKind.Out,
             3 when identifier.SequenceEqual("for") => MatchingKeywordKind.For,
             3 when identifier.SequenceEqual("get") => MatchingKeywordKind.Get,
             3 when identifier.SequenceEqual("new") => MatchingKeywordKind.New,

@@ -49,6 +49,10 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveType(asExpr.Type, scope, reportDiagnostics: !IsNonIndirectionTypeSyntax(asExpr.Type), isTraitBoundContext: IsNonIndirectionTypeSyntax(asExpr.Type));
                 ResolveExpression(asExpr.Expression, scope, containingSymbol);
                 break;
+            case IsExpression isExpr:
+                ResolveType(isExpr.Type, scope, reportDiagnostics: !IsNonIndirectionTypeSyntax(isExpr.Type), isTraitBoundContext: IsNonIndirectionTypeSyntax(isExpr.Type));
+                ResolveExpression(isExpr.Expression, scope, containingSymbol);
+                break;
             case TypeAsExpression typeAs:
                 var resolvedTypeAsTarget = ResolveType(typeAs.TargetType, scope);
                 context.TryPrebindConformanceTrait(typeAs.TraitType, scope);

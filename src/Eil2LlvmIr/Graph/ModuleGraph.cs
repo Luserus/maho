@@ -7,6 +7,7 @@ using EishoCodec.Container;
 using EishoCodec.IL;
 using EishoCodec.Tables;
 using Eil2LlvmIr.Emit;
+using Eil2LlvmIr.Mono;
 
 namespace Eil2LlvmIr.Graph;
 
@@ -440,7 +441,7 @@ public sealed class LoadedModule
             pos++; // abi
             uint pc = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
             for (uint i = 0; i < pc; i++)
-                _ = ExtractTypeNameOne(sig, ref pos);
+                GenericEnv.SkipTypeSig(sig, ref pos);
             return ExtractTypeNameOne(sig, ref pos);
         }
         catch (InvalidDataException) { return string.Empty; }
@@ -449,13 +450,20 @@ public sealed class LoadedModule
     private string ExtractTypeNameOne(ReadOnlySpan<byte> sig, ref int pos)
     {
         if ((uint)pos >= (uint)sig.Length) return string.Empty;
+        int startPos = pos;
         var tag = (EishoCodec.Heaps.TypeSigTag)sig[pos++];
         switch (tag)
         {
             case EishoCodec.Heaps.TypeSigTag.Nominal:
                 return GetTypeName(new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos)));
             case EishoCodec.Heaps.TypeSigTag.Generic:
-                return GetTypeName(new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos)));
+            {
+                string name = GetTypeName(new MetaToken(EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos)));
+                uint ac = EishoCodec.Heaps.VarInt.ReadUInt32(sig, ref pos);
+                for (uint i = 0; i < ac; i++)
+                    GenericEnv.SkipTypeSig(sig, ref pos);
+                return name;
+            }
             case EishoCodec.Heaps.TypeSigTag.Pointer:
             case EishoCodec.Heaps.TypeSigTag.ManagedReference:
                 pos++;
@@ -464,7 +472,7 @@ public sealed class LoadedModule
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0)
-                    _ = ExtractTypeNameOne(sig, ref pos);
+                    GenericEnv.SkipTypeSig(sig, ref pos);
                 return ExtractTypeNameOne(sig, ref pos);
             }
             case EishoCodec.Heaps.TypeSigTag.LifetimeVar:
@@ -475,6 +483,8 @@ public sealed class LoadedModule
                 return string.Empty;
             }
             default:
+                pos = startPos;
+                GenericEnv.SkipTypeSig(sig, ref pos);
                 return string.Empty;
         }
     }

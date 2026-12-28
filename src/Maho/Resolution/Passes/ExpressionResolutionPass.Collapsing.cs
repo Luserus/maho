@@ -528,6 +528,28 @@ internal sealed partial class ExpressionResolutionPass
         SymbolHandle containingFunction,
         bool allowDefaultUnconstrained)
     {
+        if (TryFindCollectionTraitContract(targetType, OperatorKind.CollectionAdd, out var addTermTypes, out var resolvedAddMethod))
+        {
+            if (resolvedAddMethod != default)
+                context.ResolvedTree.AddReference(colExpr, resolvedAddMethod);
+
+            foreach (var item in colExpr.Expressions)
+            {
+                IReadOnlyList<Expression> terms = item is MultiTermExpression m ? [.. m.Terms] : [item];
+                if (terms.Count != addTermTypes.Count)
+                    return TypeRef.Error;
+                for (int i = 0; i < terms.Count; i++)
+                {
+                    var collapsedTerm = CollapseExpression(terms[i], addTermTypes[i], scope, containingFunction, allowDefaultUnconstrained);
+                    if (collapsedTerm.IsError)
+                        return TypeRef.Error;
+                }
+            }
+
+            context.SetExpressionType(colExpr, targetType);
+            return targetType;
+        }
+
         TypeRef? elemTarget = null;
         if (targetType.SpecialType is ArraySemanticType arrSem)
         {
@@ -550,6 +572,20 @@ internal sealed partial class ExpressionResolutionPass
 
         foreach (var item in colExpr.Expressions)
         {
+            if (item is MultiTermExpression mt && itemTarget.SpecialType is TupleSemanticType tupTarget)
+            {
+                if (mt.Terms.Count != tupTarget.Elements.Count)
+                    return TypeRef.Error;
+                for (int i = 0; i < mt.Terms.Count; i++)
+                {
+                    var collapsedTerm = CollapseExpression(mt.Terms[i], tupTarget.Elements[i].Type, scope, containingFunction, allowDefaultUnconstrained);
+                    if (collapsedTerm.IsError)
+                        return TypeRef.Error;
+                }
+                context.SetExpressionType(mt, itemTarget);
+                continue;
+            }
+
             var collapsedItem = CollapseExpression(item, itemTarget, scope, containingFunction, allowDefaultUnconstrained);
             if (collapsedItem.IsError)
                 return TypeRef.Error;

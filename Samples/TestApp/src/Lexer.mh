@@ -117,56 +117,45 @@ internal struct Lexer
 
     public func IsAtEnd(this&) -> Bool => this.pos >= this.source.Length;
 
-    public func Peek(this&) -> Char
+    private func DecodeCharAt(this&, index: NUInt, outNextIdx: NUInt mut&) -> Char
     {
-        if (this.pos >= this.source.Length)
+        if (index >= this.source.Length)
         {
+            *outNextIdx = index;
             return '\0';
         }
-        let mut nextIdx: NUInt = this.pos;
-        return match (Char.DecodeUtf8At(this.source.Bytes, this.pos, &nextIdx))
+        
+        *outNextIdx = index;
+        
+        return match (Char.DecodeUtf8At(this.source.Bytes, index, outNextIdx))
         {
             Some(ch) => ch,
-            None => (this.source.Bytes[this.pos] as UInt32) as Char
+            None =>
+            {
+                *outNextIdx = index + 1;
+                unsafe { Char.FromUInt32Unchecked(65533) } // U+FFFD replacement character
+            }
         };
+    }
+
+    public func Peek(this&) -> Char
+    {
+        let mut nextIdx: NUInt = this.pos;
+        return this.DecodeCharAt(this.pos, &nextIdx);
     }
 
     public func PeekNext(this&) -> Char
     {
-        if (this.pos >= this.source.Length)
-        {
-            return '\0';
-        }
         let mut nextIdx: NUInt = this.pos;
-        let _ = Char.DecodeUtf8At(this.source.Bytes, this.pos, &nextIdx);
-        if (nextIdx == this.pos)
-        {
-            nextIdx = this.pos + 1;
-        }
-        if (nextIdx >= this.source.Length)
-        {
-            return '\0';
-        }
+        let _ = this.DecodeCharAt(this.pos, &nextIdx);
         let mut afterIdx: NUInt = nextIdx;
-        return match (Char.DecodeUtf8At(this.source.Bytes, nextIdx, &afterIdx))
-        {
-            Some(ch) => ch,
-            None => (this.source.Bytes[nextIdx] as UInt32) as Char
-        };
+        return this.DecodeCharAt(nextIdx, &afterIdx);
     }
 
     public func Advance(this mut&) -> Char
     {
         let mut nextIdx: NUInt = this.pos;
-        let ch: Char = match (Char.DecodeUtf8At(this.source.Bytes, this.pos, &nextIdx))
-        {
-            Some(decoded) => decoded,
-            None =>
-            {
-                nextIdx = this.pos + 1;
-                (this.source.Bytes[this.pos] as UInt32) as Char
-            }
-        };
+        let ch: Char = this.DecodeCharAt(this.pos, &nextIdx);
         this.pos = nextIdx;
         if (ch == '\n')
         {

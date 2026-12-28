@@ -291,6 +291,8 @@ internal sealed class MetadataLowerer
                 if (gp.HasExplicitStruct) eFlags |= GenericParamExtraFlags.HasExplicitStruct;
                 if (gp.DefaultType is not null) eFlags |= GenericParamExtraFlags.HasDefault;
                 if (gp.ConstantType.IsResolved) eFlags |= GenericParamExtraFlags.HasConstantType;
+                if (gp.Variance == GenericParameterVariance.Covariant) eFlags |= GenericParamExtraFlags.Covariant;
+                if (gp.Variance == GenericParameterVariance.Contravariant) eFlags |= GenericParamExtraFlags.Contravariant;
 
                 var gpTok = b.GenericParamDefs.Add(new GenericParamDefRow
                 {
@@ -1009,6 +1011,7 @@ internal sealed class MetadataLowerer
                         });
                     uint accSigBlob = b.Blobs.Add(accSigEnc.ToBytes());
 
+                    uint firstGp = EmitGenericParams(prop.GenericParameters, isMethod: true);
                     string mangled = isSetter
                         ? $"<set:{prop.Name.Text}>"
                         : $"<get:{prop.Name.Text}>";
@@ -1018,7 +1021,7 @@ internal sealed class MetadataLowerer
                         Owner = ownerTok,
                         PackedFlags = FuncDefRow.Pack(eFlags, EishoSpecialFunc.None, EishoCallingConv.Default, 0),
                         SignatureBlob = accSigBlob,
-                        FirstGenericParam = (uint)b.GenericParamDefs.Count,
+                        FirstGenericParam = firstGp,
                         FirstParam = firstParam,
                         BodyRow = EishoFormat.NoneIndex
                     });
@@ -2104,7 +2107,8 @@ internal sealed class MetadataLowerer
             Parent = ownerTok,
             NameStr = ctx.Builder.Strings.Add(mangled),
             SignatureBlob = sigBlob,
-            TargetKind = (ushort)TableId.FuncDef
+            TargetKind = (ushort)TableId.FuncDef,
+            GenericArity = (ushort)prop.GenericParameters.Count
         });
         var prev = ctx.PropertyAccessors.TryGetValue(propHandle, out var existing) ? existing : (Getter: MetaToken.Null, Setter: MetaToken.Null);
         ctx.PropertyAccessors[propHandle] = isSetter ? (prev.Getter, refTok) : (refTok, prev.Setter);

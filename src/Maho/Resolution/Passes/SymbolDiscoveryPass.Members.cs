@@ -517,7 +517,25 @@ internal sealed partial class SymbolDiscoveryPass
             }
 
             DiscoverBlockExpressions(ifExpr.Condition, ifScope, containingSymbol, containingMethod);
-            DiscoverBlockExpressions(ifExpr.ThenExpression, ifScope, containingSymbol, containingMethod);
+
+            var isBindings = new List<IsExpression>();
+            CollectConditionIsBindings(ifExpr.Condition, isBindings);
+            Scope thenScope = ifScope;
+            if (isBindings.Count > 0)
+            {
+                thenScope = context.CreateScope(ifScope);
+                context.RegisterSyntaxScope(ifExpr.ThenExpression, thenScope);
+                foreach (var isBind in isBindings)
+                {
+                    if (isBind.PatternBinding is { } bindTok)
+                    {
+                        var bindSym = context.CreateLocalVariableSymbol(thenScope, context.GetScopedSymbolPart(bindTok), containingSymbol, null);
+                        context.ResolvedTree.AddReference(isBind, ResolutionContext.GetHandle(bindSym));
+                    }
+                }
+            }
+
+            DiscoverBlockExpressions(ifExpr.ThenExpression, thenScope, containingSymbol, containingMethod);
             if (ifExpr.ElseExpression is not null)
                 DiscoverBlockExpressions(ifExpr.ElseExpression.Expression, ifScope, containingSymbol, containingMethod);
         }
@@ -598,6 +616,10 @@ internal sealed partial class SymbolDiscoveryPass
         else if (expr is AsExpression asExpr)
         {
             DiscoverBlockExpressions(asExpr.Expression, scope, containingSymbol, containingMethod);
+        }
+        else if (expr is IsExpression isExpr)
+        {
+            DiscoverBlockExpressions(isExpr.Expression, scope, containingSymbol, containingMethod);
         }
         else if (expr is TypeAsExpression or TypeExpression)
         {
@@ -737,6 +759,23 @@ internal sealed partial class SymbolDiscoveryPass
     /// <summary>
     /// Creates generic parameter symbols from the trailing <see cref="GenericName"/> of <paramref name="name"/>, if any.
     /// </summary>
+    private static void CollectConditionIsBindings(Expression condition, List<IsExpression> results)
+    {
+        switch (condition)
+        {
+            case IsExpression isExpr when isExpr.PatternBinding is not null:
+                results.Add(isExpr);
+                break;
+            case ParenthesizedExpression paren:
+                CollectConditionIsBindings(paren.Expression, results);
+                break;
+            case BinaryExpression bin when bin.OperatorToken.Kind == TokenKind.AmpersandAmpersand:
+                CollectConditionIsBindings(bin.LeftExpression, results);
+                CollectConditionIsBindings(bin.RightExpression, results);
+                break;
+        }
+    }
+
     private List<SymbolHandle> ResolveGenericParameters(NamedSyntax name, Scope scope, Symbol genericSymbol)
     {
         var genericName = GetGenericName(name);
@@ -757,6 +796,7 @@ internal sealed partial class SymbolDiscoveryPass
         foreach (var genericParameter in list)
         {
             var symbol = context.CreateGenericParameterSymbol(scope, context.GetScopedSymbolPart(genericParameter.Identifier), genericSymbol, genericParameter.Kind, genericParameter.IsVariadic, genericParameter);
+            symbol.Variance = genericParameter.Variance;
             genericParameters.Add(ResolutionContext.GetHandle(symbol));
         }
 

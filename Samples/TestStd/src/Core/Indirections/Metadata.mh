@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Metadata")]
-public struct Metadata<T> where T : Layout
+public struct Metadata<out T> where T : Layout
 {
     [IntrinsicFunction("Metadata.Size()")]
     public func Size(this&) -> NUInt;

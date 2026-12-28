@@ -768,22 +768,132 @@ internal sealed partial class IlLowerer
 
             case CollectionExpression coll:
                 {
+                    var colType = res.GetExpressionType(coll);
+                    if (res.ResolvedTree.TryGetReference(coll, out var addMethodH) &&
+                        addMethodH.Kind is SymbolKind.Method or SymbolKind.Function)
+                    {
+                        var typeTok = colType is { IsResolved: true }
+                            ? ResolveTypeRefToken(s.Ctx, colType.Value, s.IsOpenGeneric)
+                            : GetUnitTypeToken(s.Ctx);
+                        uint dst = s.AllocTemp(bb);
+                        if (colType is { IsResolved: true })
+                            s.VarTypes[dst] = colType.Value;
+                        s.Body.EmitAssign(bb, EilPlace.Var(dst), EilOperand.Constant(EilConst.Init(EilConstInitKind.Default, typeTok)));
+
+                        List<TypeRef>? colTypeArgs = colType?.SpecialType is GenericSemanticType cg && cg.TypeArguments.Count > 0
+                            ? [.. cg.TypeArguments]
+                            : null;
+
+                        foreach (var mod in coll.Modifiers)
+                        {
+                            if (mod is CollectionConstructorModifier withMod &&
+                                res.ResolvedTree.TryGetReference(withMod, out var withMethodH) &&
+                                withMethodH.Kind is SymbolKind.Method or SymbolKind.Function)
+                            {
+                                var withArgs = new List<EilOperand>(withMod.Arguments.Count + 1);
+                                uint recvPtr = s.AllocTemp(bb);
+                                s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), EilPlace.Var(dst), EilBorrowKind.EphemeralCall);
+                                withArgs.Add(EilOperand.MoveVar(recvPtr));
+                                foreach (var arg in withMod.Arguments)
+                                {
+                                    var av = LowerExpr(s, ref bb, arg);
+                                    if (s.Body.IsBlockTerminated(bb))
+                                        return av;
+                                    withArgs.Add(av);
+                                }
+                                uint tmp = s.AllocTemp(bb);
+                                EmitResolvedCall(s, bb, EilPlace.Var(tmp), withMethodH, withArgs, colTypeArgs);
+                                s.Body.EmitBorrowEnd(bb, recvPtr);
+                            }
+                        }
+
+                        foreach (var item in coll.Expressions)
+                        {
+                            IReadOnlyList<Expression> terms = item is MultiTermExpression mt ? [.. mt.Terms] : [item];
+                            var addArgs = new List<EilOperand>(terms.Count + 1);
+                            uint recvPtr = s.AllocTemp(bb);
+                            s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), EilPlace.Var(dst), EilBorrowKind.EphemeralCall);
+                            addArgs.Add(EilOperand.MoveVar(recvPtr));
+                            foreach (var term in terms)
+                            {
+                                var tv = LowerExpr(s, ref bb, term);
+                                if (s.Body.IsBlockTerminated(bb))
+                                    return tv;
+                                addArgs.Add(tv);
+                            }
+                            uint tmp = s.AllocTemp(bb);
+                            EmitResolvedCall(s, bb, EilPlace.Var(tmp), addMethodH, addArgs, colTypeArgs);
+                            s.Body.EmitBorrowEnd(bb, recvPtr);
+                        }
+
+                        return EilOperand.MoveVar(dst);
+                    }
+
                     var elems = new List<EilOperand>(coll.Expressions.Count);
                     foreach (var e in coll.Expressions)
                     {
-                        var inner = e is MultiTermExpression mt && mt.Terms.Count > 0 ? mt.Terms[^1] : e;
-                        var ev = LowerExpr(s, ref bb, inner);
-                        if (s.Body.IsBlockTerminated(bb))
-                            return ev;
+                        EilOperand ev;
+                        if (e is MultiTermExpression mt)
+                        {
+                            var termOps = new List<EilOperand>(mt.Terms.Count);
+                            foreach (var term in mt.Terms)
+                            {
+                                var tv = LowerExpr(s, ref bb, term);
+                                if (s.Body.IsBlockTerminated(bb))
+                                    return tv;
+                                termOps.Add(tv);
+                            }
+                            var elemType = res.GetExpressionType(mt);
+                            if (elemType is not { IsResolved: true })
+                            {
+                                elemType = colType?.SpecialType switch
+                                {
+                                    ArraySemanticType arrS => arrS.ElementType,
+                                    SliceSemanticType slS => slS.ElementType,
+                                    _ => null
+                                };
+                            }
+                            var tupleTok = elemType is { IsResolved: true }
+                                ? ResolveTypeRefToken(s.Ctx, elemType.Value, s.IsOpenGeneric)
+                                : s.Ctx.TupleTypeDefToken;
+                            uint tDst = s.AllocTemp(bb);
+                            s.Body.EmitAggTuple(bb, EilPlace.Var(tDst), tupleTok, termOps);
+                            ev = EilOperand.MoveVar(tDst);
+                        }
+                        else
+                        {
+                            ev = LowerExpr(s, ref bb, e);
+                            if (s.Body.IsBlockTerminated(bb))
+                                return ev;
+                        }
                         elems.Add(ev);
                     }
-                    uint dst = s.AllocTemp(bb);
-                    s.Body.EmitAggArray(bb, EilPlace.Var(dst), GetUnitTypeToken(s.Ctx), elems);
-                    return EilOperand.MoveVar(dst);
+                    var arrTok = colType is { IsResolved: true }
+                        ? ResolveTypeRefToken(s.Ctx, colType.Value, s.IsOpenGeneric)
+                        : GetUnitTypeToken(s.Ctx);
+                    uint arrDst = s.AllocTemp(bb);
+                    s.Body.EmitAggArray(bb, EilPlace.Var(arrDst), arrTok, elems);
+                    return EilOperand.MoveVar(arrDst);
                 }
 
             case MultiTermExpression mt:
-                return mt.Terms.Count > 0 ? LowerExpr(s, ref bb, mt.Terms[^1]) : EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                {
+                    var termOps = new List<EilOperand>(mt.Terms.Count);
+                    foreach (var term in mt.Terms)
+                    {
+                        var tv = LowerExpr(s, ref bb, term);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return tv;
+                        termOps.Add(tv);
+                    }
+                    var mtType = res.GetExpressionType(mt);
+                    var tupleTok = mtType is { IsResolved: true }
+                        ? ResolveTypeRefToken(s.Ctx, mtType.Value, s.IsOpenGeneric)
+                        : s.Ctx.TupleTypeDefToken;
+                    uint dst = s.AllocTemp(bb);
+                    s.Body.EmitAggTuple(bb, EilPlace.Var(dst), tupleTok, termOps);
+                    return EilOperand.MoveVar(dst);
+                }
 
             case NamedArgumentExpression na:
                 return LowerExpr(s, ref bb, na.Value);
@@ -904,6 +1014,44 @@ internal sealed partial class IlLowerer
                     var tok = ResolveTypeToken(s.Ctx, te.Type, s.IsOpenGeneric);
                     uint dst = s.AllocTemp(bb);
                     s.Body.EmitTypeQuery(bb, EilOpCode.TypeToken, EilPlace.Var(dst), tok);
+                    return EilOperand.MoveVar(dst);
+                }
+
+            case IsExpression isExpr:
+                {
+                    if (res.ResolvedTree.TryGetIsCheckInfo(isExpr, out var isInfo) && isInfo.StaticResult is { } staticBool)
+                        return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, staticBool ? 1 : 0));
+
+                    EilOperand operand;
+                    if (isInfo is not null && isInfo.MetadataFieldHandle != default)
+                    {
+                        var exprType = res.GetExpressionType(isExpr.Expression);
+                        bool isBuiltinCarrier = exprType?.SpecialType is ReferenceSemanticType or PointerSemanticType;
+                        if (!isBuiltinCarrier)
+                        {
+                            var carrierPlace = LowerToPlace(s, ref bb, isExpr.Expression, out _);
+                            if (s.Body.IsBlockTerminated(bb))
+                                return EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, 0));
+                            var fieldTok = ResolveFieldToken(s.Ctx, isInfo.MetadataFieldHandle);
+                            uint metaTmp = s.AllocTemp(bb);
+                            s.Body.EmitAssignInit(bb, EilPlace.Var(metaTmp), EilOperand.Copy(carrierPlace.WithProj(EilPlaceProj.Field(fieldTok))));
+                            operand = EilOperand.MoveVar(metaTmp);
+                        }
+                        else
+                        {
+                            operand = LowerExpr(s, ref bb, isExpr.Expression);
+                        }
+                    }
+                    else
+                    {
+                        operand = LowerExpr(s, ref bb, isExpr.Expression);
+                    }
+
+                    if (s.Body.IsBlockTerminated(bb))
+                        return operand;
+                    var targetTok = ResolveTypeToken(s.Ctx, isExpr.Type, s.IsOpenGeneric);
+                    uint dst = s.AllocTemp(bb);
+                    s.Body.EmitCast(bb, EilOpCode.CastIsType, EilPlace.Var(dst), operand, targetTok);
                     return EilOperand.MoveVar(dst);
                 }
 

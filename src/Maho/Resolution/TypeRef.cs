@@ -907,7 +907,21 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                             bool match = true;
                             for (int i = 0; i < targetGen.TypeArguments.Count; i++)
                             {
-                                if (!targetGen.TypeArguments[i].IsAssignableFrom(srcGen.TypeArguments[i], context))
+                                var targetArg = targetGen.TypeArguments[i];
+                                var srcArg = srcGen.TypeArguments[i];
+                                var variance = GetGenericParameterVariance(unwrappedTargetH, i, context);
+                                bool argMatch = variance switch
+                                {
+                                    GenericParameterVariance.Covariant =>
+                                        targetArg.IsAssignableFrom(srcArg, context) &&
+                                        IsAbiCompatibleForGenericVariance(unwrappedTargetH, targetArg, srcArg, context),
+                                    GenericParameterVariance.Contravariant =>
+                                        srcArg.IsAssignableFrom(targetArg, context) &&
+                                        IsAbiCompatibleForGenericVariance(unwrappedTargetH, srcArg, targetArg, context),
+                                    _ =>
+                                        AreInvariantTypeArgsEqual(targetArg, srcArg, context)
+                                };
+                                if (!argMatch)
                                 {
                                     match = false;
                                     break;
@@ -1239,6 +1253,46 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return false;
     }
 
+    private static GenericParameterVariance GetGenericParameterVariance(SymbolHandle ownerHandle, int index, ResolutionContext context)
+    {
+        var ownerSym = context.GetSymbol(ownerHandle);
+        IReadOnlyList<SymbolHandle> gpHandles = ownerSym switch
+        {
+            TypeSymbol ts => ts.GenericParameters,
+            NestedTypeSymbol nts => nts.GenericParameters,
+            _ => []
+        };
+        if ((uint)index >= (uint)gpHandles.Count)
+            return GenericParameterVariance.Invariant;
+        return context.GetGenericParameterSymbol(gpHandles[index])?.Variance ?? GenericParameterVariance.Invariant;
+    }
+
+    private static bool IsAbiCompatibleForGenericVariance(SymbolHandle ownerHandle, TypeRef targetArg, TypeRef srcArg, ResolutionContext context)
+    {
+        if (targetArg.Equals(srcArg) || targetArg.Kind == TypeRefKind.Never || srcArg.Kind == TypeRefKind.Never)
+            return true;
+
+        var t = UnwrapDyn(targetArg);
+        var s = UnwrapDyn(srcArg);
+        if (t.SpecialType is ReferenceSemanticType or ManagedReferenceSemanticType or PointerSemanticType &&
+            s.SpecialType is ReferenceSemanticType or ManagedReferenceSemanticType or PointerSemanticType)
+        {
+            return true;
+        }
+
+        bool targetIsTrait = targetArg.SpecialType is DynSemanticType ||
+            (t.Handle is { } th && context.GetTypeSymbol(context.UnwrapAlias(th)) is { TypeKind: TypeKind.Trait });
+        if (targetIsTrait)
+            return true;
+
+        bool targetIsClass = t.Handle is { } tch && context.GetTypeSymbol(context.UnwrapAlias(tch)) is { TypeKind: TypeKind.Class };
+        bool srcIsClass = s.Handle is { } sch && context.GetTypeSymbol(context.UnwrapAlias(sch)) is { TypeKind: TypeKind.Class };
+        if (targetIsClass && srcIsClass)
+            return true;
+
+        return false;
+    }
+
     /// <summary>Checks lifetime assignability between structurally equal <see cref="TypeRef"/> values with variance rules.</summary>
     private static bool AreStructuralLifetimesAssignable(TypeRef target, TypeRef source, bool invariant, ResolutionContext context)
     {
@@ -1284,9 +1338,22 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (target.SpecialType is GenericSemanticType tGen && source.SpecialType is GenericSemanticType sGen && tGen.TypeArguments.Count == sGen.TypeArguments.Count)
         {
+            var ownerH = target.Handle is { } th ? context.UnwrapAlias(th) : default;
             for (int i = 0; i < tGen.TypeArguments.Count; i++)
             {
-                if (!AreStructuralLifetimesAssignable(tGen.TypeArguments[i], sGen.TypeArguments[i], invariant, context))
+                var variance = ownerH != default
+                    ? GetGenericParameterVariance(ownerH, i, context)
+                    : GenericParameterVariance.Invariant;
+                bool ok = variance switch
+                {
+                    GenericParameterVariance.Covariant =>
+                        AreStructuralLifetimesAssignable(tGen.TypeArguments[i], sGen.TypeArguments[i], invariant, context),
+                    GenericParameterVariance.Contravariant =>
+                        AreStructuralLifetimesAssignable(sGen.TypeArguments[i], tGen.TypeArguments[i], invariant, context),
+                    _ =>
+                        AreStructuralLifetimesAssignable(tGen.TypeArguments[i], sGen.TypeArguments[i], invariant: true, context)
+                };
+                if (!ok)
                     return false;
             }
             return true;
@@ -1336,8 +1403,40 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     }
 
     /// <summary>Checks mutable pointee assignability where embedded lifetimes remain invariant.</summary>
+    private static bool AreInvariantTypeArgsEqual(TypeRef target, TypeRef source, ResolutionContext context)
+    {
+        if (target.Equals(source))
+            return true;
+        if (target.Kind != source.Kind)
+            return false;
+        if (target.Handle is { } th && source.Handle is { } sh && context.UnwrapAlias(th) != context.UnwrapAlias(sh))
+            return false;
+        if (target.SpecialType is ReferenceSemanticType tr && source.SpecialType is ReferenceSemanticType sr)
+            return tr.IsMutable == sr.IsMutable &&
+                   IsLifetimeAssignable(tr.Lifetime, sr.Lifetime, invariant: true, context) &&
+                   AreInvariantTypeArgsEqual(tr.ElementType, sr.ElementType, context);
+        if (target.SpecialType is PointerSemanticType tp && source.SpecialType is PointerSemanticType sp)
+            return tp.IsMutable == sp.IsMutable && AreInvariantTypeArgsEqual(tp.ElementType, sp.ElementType, context);
+        if (target.SpecialType is GenericSemanticType tg && source.SpecialType is GenericSemanticType sg)
+        {
+            if (tg.TargetHandle != sg.TargetHandle || tg.TypeArguments.Count != sg.TypeArguments.Count)
+                return false;
+            for (int i = 0; i < tg.TypeArguments.Count; i++)
+                if (!AreInvariantTypeArgsEqual(tg.TypeArguments[i], sg.TypeArguments[i], context))
+                    return false;
+            return true;
+        }
+        return false;
+    }
+
     private static bool AreInvariantPointeeAssignable(TypeRef targetElem, TypeRef sourceElem, ResolutionContext context)
     {
+        if (targetElem.SpecialType is GenericSemanticType tg && sourceElem.SpecialType is GenericSemanticType sg &&
+            context.UnwrapAlias(tg.TargetHandle) == context.UnwrapAlias(sg.TargetHandle))
+        {
+            return AreInvariantTypeArgsEqual(targetElem, sourceElem, context);
+        }
+
         if (!IsElementAssignableWithUnsizing(targetElem, sourceElem, context))
             return false;
 

@@ -1266,6 +1266,204 @@ internal sealed partial class DeclarationResolutionPass
     /// Validates that every explicit default type on a generic parameter satisfies <c>Sized</c>/<c>Unsized</c>
     /// requirements and all declared generic constraints.
     /// </summary>
+    private void ValidateGenericVariancePositions()
+    {
+        IEnumerable<Symbol> allTypes = context.TypeSymbols.Cast<Symbol>().Concat(context.NestedTypeSymbols);
+        foreach (var typeSym in allTypes)
+        {
+            IReadOnlyList<SymbolHandle> gpHandles = typeSym switch
+            {
+                TypeSymbol ts => ts.GenericParameters,
+                NestedTypeSymbol nts => nts.GenericParameters,
+                _ => []
+            };
+            if (gpHandles.Count == 0)
+                continue;
+
+            var variances = new Dictionary<SymbolHandle, GenericParameterVariance>();
+            foreach (var gph in gpHandles)
+            {
+                var gp = context.GetGenericParameterSymbol(gph);
+                if (gp is not null && gp.Variance != GenericParameterVariance.Invariant)
+                    variances[gph] = gp.Variance;
+            }
+            if (variances.Count == 0)
+                continue;
+
+            bool ownerIsTrait = typeSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+            var scope = GetOwnedScope(typeSym);
+            foreach (var member in scope.Symbols.Values)
+            {
+                switch (member)
+                {
+                    case FieldSymbol fs when fs.DirectAccessibility == Accessibility.Public:
+                        CheckTypeVariance(fs.Type, GenericParameterVariance.Covariant, fs.Name.Text, fs.Syntax?.GetSpan() ?? default, fs.Syntax?.GetSource(), allowMutRefOutput: false, variances);
+                        break;
+
+                    case PropertySymbol ps when ownerIsTrait || ps.Flags.HasFlag(FunctionFlags.Public):
+                        bool hasGetter = ps.Syntax?.Body?.Accessors.Any(a => a.Kind == PropertyAccessorKind.Get) == true || ps.GetterFlags != FunctionFlags.None;
+                        bool hasSetter = ps.Syntax?.Body?.Accessors.Any(a => a.Kind == PropertyAccessorKind.Set) == true;
+                        if (hasGetter)
+                            CheckTypeVariance(ps.Type, GenericParameterVariance.Covariant, ps.Name.Text, ps.Syntax?.GetSpan() ?? default, ps.Syntax?.GetSource(), allowMutRefOutput: false, variances);
+                        if (hasSetter)
+                            CheckTypeVariance(ps.Type, GenericParameterVariance.Contravariant, ps.Name.Text, ps.Syntax?.GetSpan() ?? default, ps.Syntax?.GetSource(), allowMutRefOutput: false, variances);
+                        break;
+
+                    case MethodSymbol ms:
+                        if (ms.Flags.HasFlag(FunctionFlags.UnsafeOnly))
+                            break;
+                        if (ms.ExplicitTraitName is { } tn && tn.Last.Text == "Constructor")
+                            break;
+                        if (!ownerIsTrait && !ms.Flags.HasFlag(FunctionFlags.Public) && ms.ExplicitTraitName is null)
+                            break;
+
+                        bool hasMutReceiver = ms.Parameters.Count > 0 &&
+                            context.GetParameterSymbol(ms.Parameters[0]) is { IsReceiver: true, ReceiverKind: ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutPointer or ReceiverKind.MutManagedReference };
+
+                        foreach (var ph in ms.Parameters)
+                        {
+                            var p = context.GetParameterSymbol(ph);
+                            if (p is null || p.IsReceiver)
+                                continue;
+                            CheckTypeVariance(p.Type, GenericParameterVariance.Contravariant, ms.Name.Text, p.Syntax?.GetSpan() ?? ms.Syntax?.GetSpan() ?? default, p.Syntax?.GetSource() ?? ms.Syntax?.GetSource(), allowMutRefOutput: false, variances);
+                        }
+                        if (ms.ReturnType.IsResolved)
+                        {
+                            CheckTypeVariance(ms.ReturnType, GenericParameterVariance.Covariant, ms.Name.Text, ms.Syntax?.GetSpan() ?? default, ms.Syntax?.GetSource(), allowMutRefOutput: hasMutReceiver, variances);
+                        }
+                        break;
+                }
+            }
+        }
+    }
+
+    private void CheckTypeVariance(
+        TypeRef type,
+        GenericParameterVariance position,
+        string memberName,
+        TextSpan span,
+        SourceText? source,
+        bool allowMutRefOutput,
+        Dictionary<SymbolHandle, GenericParameterVariance> variances)
+    {
+        if (type.IsError || type.IsUnresolved)
+            return;
+
+        if (type.Handle is { } h && variances.TryGetValue(context.UnwrapAlias(h), out var declared))
+        {
+            if (position == GenericParameterVariance.Invariant || position != declared)
+            {
+                string declLabel = declared == GenericParameterVariance.Covariant ? "covariant ('out')" : "contravariant ('in')";
+                string posLabel = position switch
+                {
+                    GenericParameterVariance.Covariant => "covariant",
+                    GenericParameterVariance.Contravariant => "contravariant",
+                    _ => "invariant"
+                };
+                var gpSym = context.GetGenericParameterSymbol(context.UnwrapAlias(h));
+                context.Diagnostics.ReportInvalidVariancePosition(
+                    span,
+                    gpSym?.Name.Text ?? "T",
+                    declLabel,
+                    posLabel,
+                    memberName,
+                    source);
+            }
+            return;
+        }
+
+        switch (type.SpecialType)
+        {
+            case ReferenceSemanticType rf:
+                CheckTypeVariance(
+                    rf.ElementType,
+                    rf.IsMutable && !allowMutRefOutput ? GenericParameterVariance.Invariant : position,
+                    memberName,
+                    span,
+                    source,
+                    allowMutRefOutput: false,
+                    variances);
+                break;
+            case ManagedReferenceSemanticType mr:
+                CheckTypeVariance(
+                    mr.ElementType,
+                    mr.IsMutable && !allowMutRefOutput ? GenericParameterVariance.Invariant : position,
+                    memberName,
+                    span,
+                    source,
+                    allowMutRefOutput: false,
+                    variances);
+                break;
+            case PointerSemanticType pt:
+                CheckTypeVariance(
+                    pt.ElementType,
+                    pt.IsMutable && !allowMutRefOutput ? GenericParameterVariance.Invariant : position,
+                    memberName,
+                    span,
+                    source,
+                    allowMutRefOutput: false,
+                    variances);
+                break;
+            case AliasSemanticType al:
+                CheckTypeVariance(al.TargetType, position, memberName, span, source, allowMutRefOutput, variances);
+                break;
+            case DynSemanticType dn:
+                CheckTypeVariance(dn.TargetType, position, memberName, span, source, allowMutRefOutput, variances);
+                break;
+            case OptionalSemanticType op:
+                CheckTypeVariance(op.ElementType, position, memberName, span, source, allowMutRefOutput: false, variances);
+                break;
+            case SliceSemanticType sl:
+                CheckTypeVariance(sl.ElementType, position, memberName, span, source, allowMutRefOutput: false, variances);
+                break;
+            case ArraySemanticType ar:
+                CheckTypeVariance(ar.ElementType, position, memberName, span, source, allowMutRefOutput: false, variances);
+                break;
+            case TupleSemanticType tup:
+                foreach (var el in tup.Elements)
+                    CheckTypeVariance(el.Type, position, memberName, span, source, allowMutRefOutput: false, variances);
+                break;
+            case FunctionSemanticType fn:
+                CheckTypeVariance(fn.ReturnType, position, memberName, span, source, allowMutRefOutput: false, variances);
+                var flipped = position switch
+                {
+                    GenericParameterVariance.Covariant => GenericParameterVariance.Contravariant,
+                    GenericParameterVariance.Contravariant => GenericParameterVariance.Covariant,
+                    _ => GenericParameterVariance.Invariant
+                };
+                foreach (var p in fn.ParameterTypes)
+                    CheckTypeVariance(p, flipped, memberName, span, source, allowMutRefOutput: false, variances);
+                break;
+            case GenericSemanticType gen:
+                var ownerSym = context.GetSymbol(context.UnwrapAlias(gen.TargetHandle));
+                IReadOnlyList<SymbolHandle> gpHandles = ownerSym switch
+                {
+                    TypeSymbol ts => ts.GenericParameters,
+                    NestedTypeSymbol nts => nts.GenericParameters,
+                    _ => []
+                };
+                for (int i = 0; i < gen.TypeArguments.Count; i++)
+                {
+                    var argVar = (uint)i < (uint)gpHandles.Count
+                        ? (context.GetGenericParameterSymbol(gpHandles[i])?.Variance ?? GenericParameterVariance.Invariant)
+                        : GenericParameterVariance.Invariant;
+                    var combined = argVar switch
+                    {
+                        GenericParameterVariance.Covariant => position,
+                        GenericParameterVariance.Contravariant => position switch
+                        {
+                            GenericParameterVariance.Covariant => GenericParameterVariance.Contravariant,
+                            GenericParameterVariance.Contravariant => GenericParameterVariance.Covariant,
+                            _ => GenericParameterVariance.Invariant
+                        },
+                        _ => GenericParameterVariance.Invariant
+                    };
+                    CheckTypeVariance(gen.TypeArguments[i], combined, memberName, span, source, allowMutRefOutput: false, variances);
+                }
+                break;
+        }
+    }
+
     private void ValidateGenericParameterDefaults()
     {
         foreach (var gp in context.GenericParameterSymbols)

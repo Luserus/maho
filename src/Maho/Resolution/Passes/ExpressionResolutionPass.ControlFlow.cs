@@ -35,6 +35,7 @@ internal sealed partial class ExpressionResolutionPass
                 source: conditional.GetSource());
         }
 
+        var thenScope = context.GetSyntaxScope(conditional.ThenExpression, ifScope);
         if (conditional.IsConst && !condType.IsError && !condType.IsUnresolved)
         {
             var condVal = Passes.ConstantFoldingPass.Evaluate(conditional.Condition, context);
@@ -44,7 +45,7 @@ internal sealed partial class ExpressionResolutionPass
                 context.ResolvedTree.SetConstIfBranchDecision(conditional, taken);
                 if (taken)
                 {
-                    var chosenThen = ResolveExpression(conditional.ThenExpression, ifScope, containingFunction);
+                    var chosenThen = ResolveExpression(conditional.ThenExpression, thenScope, containingFunction);
                     return conditional.ElseExpression is null ? voidType : chosenThen;
                 }
                 if (conditional.ElseExpression is { } chosenElse)
@@ -53,7 +54,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        var thenType = ResolveExpression(conditional.ThenExpression, ifScope, containingFunction);
+        var thenType = ResolveExpression(conditional.ThenExpression, thenScope, containingFunction);
         if (conditional.ElseExpression is null)
             return voidType;
 
@@ -1997,6 +1998,237 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="typeAs">The type-as expression syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <returns>The resolved target type.</returns>
+    private TypeRef ResolveIs(IsExpression isExpr, Scope scope, SymbolHandle containingFunction)
+    {
+        var rawExprType = ResolveExpression(isExpr.Expression, scope, containingFunction);
+        var rawTargetType = ResolveTypeSyntax(isExpr.Type, scope, isTraitBoundContext: IsNonIndirectionTypeSyntax(isExpr.Type));
+
+        if (rawExprType.IsError || rawExprType.IsUnresolved || rawTargetType.IsError || rawTargetType.IsUnresolved)
+            return boolType;
+
+        bool isDerefAlias = false;
+        var exprType = rawExprType;
+        while (exprType.SpecialType is AliasSemanticType al)
+        {
+            isDerefAlias = true;
+            exprType = al.TargetType;
+        }
+
+        bool isExplicitDynTarget = rawTargetType.SpecialType is DynSemanticType { IsExplicitDyn: true };
+        var unwrappedTarget = TypeRef.UnwrapDyn(rawTargetType);
+        bool targetIsTrait = rawTargetType.SpecialType is DynSemanticType ||
+            (unwrappedTarget.Handle is { } tth && IsTraitSymbol(context, context.UnwrapAlias(tth)));
+
+        bool hasGenericParam = ContainsGenericTypeParameter(exprType) || ContainsGenericTypeParameter(rawTargetType);
+        bool isRuntimeCheck = false;
+        bool? staticResult = null;
+        SymbolHandle metadataFieldHandle = default;
+
+        // 1. Unified Metadata<T>-field qualification rule (covers Reference, MutReference, Pointer, MutPointer, and user handles).
+        TypeRef pointeeType = TypeRef.Unresolved;
+        bool isMutCarrier = false;
+        if (exprType.SpecialType is ReferenceSemanticType rf)
+        {
+            pointeeType = rf.ElementType;
+            isMutCarrier = rf.IsMutable;
+        }
+        else if (exprType.SpecialType is PointerSemanticType pt)
+        {
+            pointeeType = pt.ElementType;
+            isMutCarrier = pt.IsMutable;
+        }
+        else if (exprType.Handle is { } eh)
+        {
+            var unwrappedEh = context.UnwrapAlias(eh);
+            var sym = context.GetSymbol(unwrappedEh);
+            if (sym is TypeSymbol { TypeKind: TypeKind.Class } or NestedTypeSymbol { TypeKind: TypeKind.Class })
+            {
+                isRuntimeCheck = true;
+                pointeeType = exprType;
+            }
+            else if (sym is not null && !(context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Metadata, out var metaH) && unwrappedEh == metaH))
+            {
+                var metaFields = FindMetadataFields(exprType, unwrappedEh);
+                if (metaFields.Count > 1)
+                {
+                    context.Diagnostics.ReportAmbiguousMetadataFieldsForIs(
+                        isExpr.IsKeyword.Span,
+                        exprType.ToDisplayString(context),
+                        isExpr.GetSource());
+                }
+                else if (metaFields.Count == 1)
+                {
+                    metadataFieldHandle = metaFields[0].Handle;
+                    pointeeType = metaFields[0].PointeeType;
+                }
+            }
+        }
+
+        if (!isRuntimeCheck && pointeeType.IsResolved)
+        {
+            var unwrappedPointee = TypeRef.UnwrapDyn(pointeeType);
+            bool pointeeIsDynOrTrait = pointeeType.SpecialType is DynSemanticType ||
+                (unwrappedPointee.Handle is { } ph && IsTraitSymbol(context, context.UnwrapAlias(ph)));
+            bool pointeeIsUnsealedClass = unwrappedPointee.Handle is { } pch &&
+                context.GetSymbol(context.UnwrapAlias(pch)) is TypeSymbol { TypeKind: TypeKind.Class } cls &&
+                !cls.Flags.HasFlag(TypeFlags.Sealed);
+            if (pointeeIsDynOrTrait || pointeeIsUnsealedClass)
+                isRuntimeCheck = true;
+        }
+        else if (!isRuntimeCheck && exprType.SpecialType is DynSemanticType)
+        {
+            isRuntimeCheck = true;
+            pointeeType = exprType;
+        }
+
+        if (!isRuntimeCheck && !hasGenericParam)
+        {
+            bool targetElemMatch = rawTargetType.Equals(rawExprType) ||
+                rawTargetType.Equals(exprType) ||
+                (exprType.SpecialType is ReferenceSemanticType rfCmp &&
+                 (rawTargetType.Equals(rfCmp.ElementType) || unwrappedTarget.Equals(TypeRef.UnwrapDyn(rfCmp.ElementType)))) ||
+                (isDerefAlias && unwrappedTarget.Equals(TypeRef.UnwrapDyn(exprType)));
+            bool assignableStatic = rawTargetType.IsAssignableFrom(rawExprType, context) ||
+                rawTargetType.IsAssignableFrom(exprType, context);
+            staticResult = targetElemMatch || assignableStatic;
+            context.Diagnostics.ReportConstantIsExpression(
+                isExpr.IsKeyword.Span,
+                rawExprType.ToDisplayString(context),
+                rawTargetType.ToDisplayString(context),
+                staticResult.Value,
+                isExpr.GetSource());
+        }
+
+        // 2. Compute pattern binding type for `expr is Target name` / `*expr is T name`.
+        TypeRef bindingType = rawTargetType;
+        if (isDerefAlias && !targetIsTrait && rawTargetType.SpecialType is not (ReferenceSemanticType or PointerSemanticType or DynSemanticType))
+        {
+            bindingType = rawTargetType;
+        }
+        else if (targetIsTrait)
+        {
+            // All trait instances outside generics are dynamic.
+            var dynTrait = rawTargetType.SpecialType is DynSemanticType ? rawTargetType : TypeRef.Dyn(unwrappedTarget, isExplicitDyn: isExplicitDynTarget);
+            bindingType = TypeRef.Reference(dynTrait, isMutable: isMutCarrier);
+        }
+        else if (isExplicitDynTarget && rawTargetType.SpecialType is DynSemanticType dynT)
+        {
+            bindingType = dynT.TargetType.SpecialType is ReferenceSemanticType
+                ? rawTargetType
+                : TypeRef.Reference(rawTargetType, isMutable: isMutCarrier);
+        }
+        else if (rawTargetType.SpecialType is ReferenceSemanticType)
+        {
+            bindingType = rawTargetType;
+        }
+        else if (!isDerefAlias && exprType.SpecialType is ReferenceSemanticType or PointerSemanticType)
+        {
+            // `expr is T` on a reference binds thin `T&` (strips fat metadata unless `dyn T&` was written).
+            bindingType = TypeRef.Reference(unwrappedTarget, isMutable: isMutCarrier);
+        }
+
+        SymbolHandle bindingHandle = default;
+        if (isExpr.PatternBinding is not null &&
+            context.ResolvedTree.TryGetReference(isExpr, out var existingBind))
+        {
+            LocalVariableSymbol? bindSym = context.GetSymbol(existingBind) as LocalVariableSymbol;
+            if (bindSym is null && (int)existingBind.ID >= 0)
+            {
+                int idx = (int)existingBind.ID;
+                var ownerLocals = containingFunction.Kind switch
+                {
+                    SymbolKind.Function => context.GetFunctionSymbol(containingFunction)?.LocalVariables,
+                    SymbolKind.Method => context.GetMethodSymbol(containingFunction)?.LocalVariables,
+                    _ => null
+                };
+                if (ownerLocals is not null && idx < ownerLocals.Count)
+                    bindSym = ownerLocals[idx];
+            }
+            if (bindSym is not null)
+            {
+                bindSym.Type = bindingType;
+                bindingHandle = existingBind;
+            }
+        }
+
+        context.ResolvedTree.SetIsCheckInfo(
+            isExpr,
+            new ResolvedTree.IsCheckInfo(
+                TargetType: unwrappedTarget,
+                StaticResult: staticResult,
+                BindingType: bindingType,
+                BindingHandle: bindingHandle,
+                MetadataFieldHandle: metadataFieldHandle,
+                IsDerefValueBinding: isDerefAlias && !targetIsTrait && rawTargetType.SpecialType is not (ReferenceSemanticType or PointerSemanticType or DynSemanticType),
+                KeepFatMetadata: isExplicitDynTarget || targetIsTrait));
+
+        return boolType;
+    }
+
+    private List<(SymbolHandle Handle, TypeRef PointeeType)> FindMetadataFields(TypeRef ownerType, SymbolHandle typeHandle)
+    {
+        var results = new List<(SymbolHandle Handle, TypeRef PointeeType)>();
+        if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Metadata, out var metaHandle))
+            return results;
+
+        var sym = context.GetSymbol(typeHandle);
+        if (sym is null)
+            return results;
+
+        Dictionary<SymbolHandle, TypeRef>? ownerSubst = null;
+        if (ownerType.SpecialType is GenericSemanticType ownerGst && ownerGst.TypeArguments.Count > 0)
+        {
+            IReadOnlyList<SymbolHandle> gpHandles = sym switch
+            {
+                TypeSymbol ts => ts.GenericParameters,
+                NestedTypeSymbol nts => nts.GenericParameters,
+                _ => []
+            };
+            if (gpHandles.Count > 0)
+            {
+                ownerSubst = new Dictionary<SymbolHandle, TypeRef>();
+                int n = System.Math.Min(gpHandles.Count, ownerGst.TypeArguments.Count);
+                for (int i = 0; i < n; i++)
+                    ownerSubst[gpHandles[i]] = ownerGst.TypeArguments[i];
+            }
+        }
+
+        var scope = GetOwnedScope(sym);
+        foreach (var member in scope.Symbols.Values)
+        {
+            if (member is FieldSymbol fs &&
+                fs.Type.Handle is { } fh &&
+                context.UnwrapAlias(fh) == metaHandle &&
+                fs.Type.SpecialType is GenericSemanticType gst &&
+                gst.TypeArguments.Count == 1)
+            {
+                var pointee = ownerSubst is { Count: > 0 }
+                    ? SubstituteTypeRef(gst.TypeArguments[0], ownerSubst, context)
+                    : gst.TypeArguments[0];
+                results.Add((ResolutionContext.GetHandle(fs), pointee));
+            }
+        }
+        return results;
+    }
+
+    private bool ContainsGenericTypeParameter(TypeRef type)
+    {
+        if (type.Handle is { } h && context.GetGenericParameterSymbol(context.UnwrapAlias(h)) is not null)
+            return true;
+        return type.SpecialType switch
+        {
+            ReferenceSemanticType r => ContainsGenericTypeParameter(r.ElementType),
+            PointerSemanticType p => ContainsGenericTypeParameter(p.ElementType),
+            AliasSemanticType a => ContainsGenericTypeParameter(a.TargetType),
+            DynSemanticType d => ContainsGenericTypeParameter(d.TargetType),
+            OptionalSemanticType o => ContainsGenericTypeParameter(o.ElementType),
+            SliceSemanticType s => ContainsGenericTypeParameter(s.ElementType),
+            ArraySemanticType ar => ContainsGenericTypeParameter(ar.ElementType),
+            GenericSemanticType g => g.TypeArguments.Any(ContainsGenericTypeParameter),
+            _ => false
+        };
+    }
+
     private TypeRef ResolveTypeAs(TypeAsExpression typeAs, Scope scope, SymbolHandle containingFunction)
     {
         context.TryPrebindConformanceTrait(typeAs.TraitType, scope);

@@ -3222,7 +3222,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
     }
 }
 
-public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout, Unmanaged where A : Allocator, Struct
+public struct Box<out T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout, Unmanaged where A : Allocator, Struct
 {
     internal pointer: T mut&;
     internal alloc: A;

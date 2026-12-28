@@ -87,6 +87,7 @@ internal static class KnownIntrinsics
     public const string ManagedReference = "ManagedReference";
     public const string MutableManagedReference = "MutableManagedReference";
     public const string Metadata = "Metadata";
+    public const string TypeInfo = "TypeInfo";
 
     // Layout and Runtime Boundary constraints
     public const string Layout = "Layout";
@@ -305,7 +306,7 @@ internal static class KnownIntrinsics
         Layout, Sized, Unsized, Managed, Unmanaged,
         Transfer, Move, Copy,
         Object, Class, Struct, Enum, Function, Method, Tuple,
-        Pointer, MutablePointer, Reference, MutableReference, ManagedReference, MutableManagedReference, Metadata,
+        Pointer, MutablePointer, Reference, MutableReference, ManagedReference, MutableManagedReference, Metadata, TypeInfo,
         Slice, Array, Optional, Throwable,
         Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, SteppingRange, SteppingRangeInclusive
     ];
@@ -690,6 +691,7 @@ internal static class KnownIntrinsics
             case ManagedReference: kind = IntrinsicTypeKind.ManagedReference; return true;
             case MutableManagedReference: kind = IntrinsicTypeKind.MutableManagedReference; return true;
             case Metadata: kind = IntrinsicTypeKind.Metadata; return true;
+            case TypeInfo: kind = IntrinsicTypeKind.TypeInfo; return true;
             case Layout: kind = IntrinsicTypeKind.Layout; return true;
             case Sized: kind = IntrinsicTypeKind.Sized; return true;
             case Unsized: kind = IntrinsicTypeKind.Unsized; return true;
@@ -751,6 +753,7 @@ internal static class KnownIntrinsics
         IntrinsicTypeKind.ManagedReference => ManagedReference,
         IntrinsicTypeKind.MutableManagedReference => MutableManagedReference,
         IntrinsicTypeKind.Metadata => Metadata,
+        IntrinsicTypeKind.TypeInfo => TypeInfo,
         IntrinsicTypeKind.Layout => Layout,
         IntrinsicTypeKind.Sized => Sized,
         IntrinsicTypeKind.Unsized => Unsized,
@@ -967,6 +970,7 @@ internal enum IntrinsicTypeKind : byte
     ManagedReference,
     MutableManagedReference,
     Metadata,
+    TypeInfo,
     Layout,
     Sized,
     Unsized,

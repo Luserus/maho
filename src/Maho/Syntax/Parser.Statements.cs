@@ -36,7 +36,7 @@ internal sealed partial class Parser
     /// <summary> Parses a top-level expression statement and its trailing semicolon (omitted if the expression ends with a block). </summary>
     private TopLevelExpressionStatement ParseTopLevelExpressionStatement()
     {
-        var expression = ParseExpectedExpression("for the top-level statement");
+        var expression = ParseExpectedExpression("for the top-level statement", stopAfterBlock: true);
         Token semicolon;
 
         if (CurrentToken.Kind is TokenKind.Semicolon)
@@ -117,7 +117,7 @@ internal sealed partial class Parser
     /// <returns> The local expression statement node. </returns>
     private LocalExpressionStatement ParseLocalExpressionStatement(StatementParseMode parseMode)
     {
-        var expression = ParseExpectedExpression("for the local statement");
+        var expression = ParseExpectedExpression("for the local statement", stopAfterBlock: true);
         Token semicolon;
         bool isFinal;
 

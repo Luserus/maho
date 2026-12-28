@@ -376,7 +376,9 @@ public enum GenericParamExtraFlags : ushort
     None = 0,
     HasExplicitStruct = 1 << 0,
     HasDefault = 1 << 1,
-    HasConstantType = 1 << 2
+    HasConstantType = 1 << 2,
+    Covariant = 1 << 3,
+    Contravariant = 1 << 4
 }
 
 public enum VariantKind : byte

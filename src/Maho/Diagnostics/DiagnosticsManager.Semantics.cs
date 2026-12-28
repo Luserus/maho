@@ -511,6 +511,47 @@ internal sealed partial class DiagnosticsManager
             .WithHelp($"pass '--reference {aliasName}=<path>' (or configure Alias: \"{aliasName}\" in project References) before using 'extern alias {aliasName};'")
             .Report();
 
+    /// <summary> Reports an ambiguous <c>is</c> expression on a type containing multiple <c>Metadata&lt;T&gt;</c> fields. </summary>
+    public void ReportAmbiguousMetadataFieldsForIs(
+        TextSpan span,
+        string typeName,
+        SourceText? source = null) =>
+        BuildError("MH0580", $"type '{typeName}' contains multiple 'Metadata<T>' fields and cannot be used directly with 'is'", span, source)
+            .WithPrimaryLabel(span, $"ambiguous 'Metadata<T>' carrier '{typeName}'", source)
+            .WithHelp("check a specific reference or metadata-carrying field explicitly")
+            .Report();
+
+    /// <summary> Reports a declaration-site generic variance position violation (<c>out</c> in input/invariant position or <c>in</c> in output/invariant position). </summary>
+    public void ReportInvalidVariancePosition(
+        TextSpan span,
+        string paramName,
+        string declaredVariance,
+        string actualPosition,
+        string memberName,
+        SourceText? source = null) =>
+        BuildError(
+            "MH0591",
+            $"invalid variance: {declaredVariance} type parameter '{paramName}' cannot appear in {actualPosition} position in '{memberName}'",
+            span,
+            source)
+            .WithPrimaryLabel(span, $"'{paramName}' is {declaredVariance} but used in {actualPosition} position", source)
+            .Report();
+
+    /// <summary> Reports a warning when a concrete <c>is</c> expression always evaluates to the same constant boolean. </summary>
+    public void ReportConstantIsExpression(
+        TextSpan span,
+        string exprTypeName,
+        string targetTypeName,
+        bool alwaysTrue,
+        SourceText? source = null) =>
+        BuildWarning(
+            "MH3008",
+            $"expression of type '{exprTypeName}' {(alwaysTrue ? "is always" : "is never")} of type '{targetTypeName}'",
+            span,
+            source)
+            .WithPrimaryLabel(span, $"always evaluates to '{(alwaysTrue ? "true" : "false")}'", source)
+            .Report();
+
     /// <summary> Reports conflicting trait conformances on the same type definition, base clause, or module. </summary>
     public void ReportConflictingTraitConformance(
         TextSpan span,
