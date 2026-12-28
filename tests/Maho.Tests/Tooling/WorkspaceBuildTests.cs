@@ -3,6 +3,7 @@ using Miryo.Build;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class WorkspaceBuildTests
 {
     [Fact]

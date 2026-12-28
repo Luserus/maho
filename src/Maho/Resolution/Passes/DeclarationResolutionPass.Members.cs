@@ -244,7 +244,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         symbol.Type = !symbol.Flags.HasFlag(FunctionFlags.Static)
-            ? TypeRef.Delegate(symbol.ReturnType, fnParamTypes)
+            ? TypeRef.Method(symbol.ReturnType, fnParamTypes)
             : TypeRef.Function(symbol.ReturnType, fnParamTypes);
         bool isParentTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait || (parentSym as NestedTypeSymbol)?.TypeKind == TypeKind.Trait;
         bool isParentIntrinsic = false;
@@ -623,12 +623,68 @@ internal sealed partial class DeclarationResolutionPass
 
         currentTypeSymbol = symbol.Parent is { } ph ? context.GetSymbol(ph) : null;
 
+        var propScope = context.GetSyntaxScope(symbol.Syntax, symbol.EnclosingScope);
+        foreach (var gpH in symbol.GenericParameters)
+        {
+            if (context.GetGenericParameterSymbol(gpH) is { } gp && gp.ParameterKind != GenericParameterKind.Lifetime)
+            {
+                context.Diagnostics.ReportError("MH0509", $"Property '{symbol.Name.Text}' may only declare lifetime generic parameters, not '{gp.Name.Text}'.", gp.Syntax?.GetSpan() ?? default, source: gp.Syntax?.GetSource());
+            }
+        }
+
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
-        symbol.Type = ResolveType(symbol.Syntax.Type, symbol.EnclosingScope);
+        symbol.Type = ResolveType(symbol.Syntax.Type, propScope);
         CheckNoAnyGenericParameterInType(symbol.Type, symbol.Syntax.Type, "as a property type");
+
+        if (symbol.SetterValueParameter is { } valParamH && context.GetParameterSymbol(valParamH) is { } valParam)
+            valParam.Type = symbol.Type;
+
+        bool hasEmptyAccessor = false;
+        bool usesContextualField = false;
+        foreach (var accessor in symbol.Syntax.Body.Accessors)
+        {
+            if (accessor.Body is FunctionEmptyBody)
+            {
+                hasEmptyAccessor = true;
+            }
+            else if (AccessorBodyUsesContextualField(accessor.Body))
+            {
+                usesContextualField = true;
+            }
+        }
+
+        bool isIntrinsicProp = symbol.IntrinsicSignature is not null || symbol.IntrinsicConstSignature is not null;
+        bool isTraitOwner = currentTypeSymbol is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+        bool isExtensionOwner = symbol.EnclosingScope.OwnerSymbol?.Kind == SymbolKind.Extension;
+
+        if (!isIntrinsicProp && !isTraitOwner && !isExtensionOwner && (hasEmptyAccessor || usesContextualField) && symbol.Parent is { } ownerH)
+        {
+            symbol.HasBacking = true;
+            if (symbol.BackingField is null)
+            {
+                var ownerScope = symbol.EnclosingScope;
+                var backingSym = context.CreateFieldSymbol(
+                    ownerScope,
+                    new SymbolPart($"<field:{symbol.Name.Text}>"),
+                    ownerH,
+                    syntax: null);
+                backingSym.DirectAccessibility = Accessibility.Private;
+                backingSym.ExtensionAccessibility = Accessibility.Private;
+                backingSym.Flags = VariableFlags.Private | (symbol.Flags.HasFlag(FunctionFlags.Static) ? VariableFlags.Static : VariableFlags.None);
+                backingSym.Type = symbol.Type;
+                symbol.BackingField = ResolutionContext.GetHandle(backingSym);
+            }
+        }
+        else
+        {
+            symbol.HasBacking = false;
+        }
 
         foreach (var accessor in symbol.Syntax.Body.Accessors)
         {
+            if (accessor.Body is not FunctionEmptyBody)
+                CheckNoUnescapedFieldShadowing(accessor.Body);
+
             var scope = context.GetSyntaxScope(accessor.Body, symbol.EnclosingScope);
             var attributes = ResolveAttributes(accessor.Attributes, symbol.EnclosingScope);
 
@@ -639,6 +695,60 @@ internal sealed partial class DeclarationResolutionPass
 
             ResolveBodyOnce(accessor.Body, scope, ResolutionContext.GetHandle(symbol));
         }
+    }
+
+    /// <summary>Reports an error if a property accessor declares a local variable using unescaped <c>field</c> (requiring <c>@field</c> instead).</summary>
+    private void CheckNoUnescapedFieldShadowing(SyntaxNode node)
+    {
+        if (node is VariableDeclarator vd)
+        {
+            if (vd.Identifier is SimpleName sn && sn.Name.MatchingKind == MatchingKeywordKind.Field && !sn.Name.IsEscapedIdentifier)
+                context.Diagnostics.ReportError("MH2021", "Cannot shadow contextual 'field' inside a property accessor; use '@field' to declare a local variable with that name.", sn.Name.Span, source: sn.Name.Source);
+            else if (vd.Identifier is TupleName tn)
+            {
+                foreach (var elem in tn.Elements)
+                {
+                    if (elem is SimpleName esn && esn.Name.MatchingKind == MatchingKeywordKind.Field && !esn.Name.IsEscapedIdentifier)
+                        context.Diagnostics.ReportError("MH2021", "Cannot shadow contextual 'field' inside a property accessor; use '@field' to declare a local variable with that name.", esn.Name.Span, source: esn.Name.Source);
+                }
+            }
+            if (vd.Initializer?.Initializer is { } initExpr)
+                CheckNoUnescapedFieldShadowing(initExpr);
+            return;
+        }
+
+        // Do not descend into nested function/method declarations (their own scope may use 'field' freely).
+        if (node is FunctionDeclaration)
+            return;
+
+        foreach (var (_, child) in SyntaxSpan.GetChildren(node))
+            CheckNoUnescapedFieldShadowing(child);
+    }
+
+    /// <summary>Checks whether a property accessor body references the unescaped contextual <c>field</c> identifier.</summary>
+    private static bool AccessorBodyUsesContextualField(SyntaxNode node)
+    {
+        if (node is IdentifierNameExpression id &&
+            id.Identifier.MatchingKind == MatchingKeywordKind.Field &&
+            !id.Identifier.IsEscapedIdentifier)
+            return true;
+
+        if (node is FunctionDeclaration)
+            return false;
+
+        if (node is VariableDeclarator vd)
+            return vd.Initializer?.Initializer is { } initExpr && AccessorBodyUsesContextualField(initExpr);
+
+        if (node is MemberAccessExpression ma)
+            return AccessorBodyUsesContextualField(ma.Expression);
+
+        foreach (var (_, child) in SyntaxSpan.GetChildren(node))
+        {
+            if (AccessorBodyUsesContextualField(child))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Resolves all statements or the expression body within <paramref name="body"/> at most once.</summary>

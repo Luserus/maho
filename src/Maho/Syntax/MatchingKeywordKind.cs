@@ -67,7 +67,6 @@ internal enum MatchingKeywordKind : byte
     Char,
     True,
     False,
-    Null,
     Default,
     This,
     Self,
@@ -86,5 +85,7 @@ internal enum MatchingKeywordKind : byte
     Override,
     NonInherit,
     Any,
-    Some
+    Some,
+    Field,
+    Value
 }

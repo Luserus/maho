@@ -12,7 +12,7 @@ public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mu
         unsafe
         {
             DropInPlace::<T>(this->pointer as T mut*);
-            this->alloc.Deallocate(this->pointer as Struct*, this->pointer.metadata.Size(), this->pointer.metadata.Align());
+            this->alloc.Deallocate(this->pointer as Struct*, this->pointer.Metadata.Size(), this->pointer.Metadata.Align());
         }
     }
 

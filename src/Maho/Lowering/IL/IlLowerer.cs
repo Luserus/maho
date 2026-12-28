@@ -85,7 +85,7 @@ internal sealed partial class IlLowerer
         // 2. Lower property getter/setter accessors linked from PropertyDef rows.
         foreach (var (funcTok, prop, accessor, isSetter) in ctx.PropertyAccessorBodies)
         {
-            if (accessor.Body is FunctionEmptyBody)
+            if (accessor.Body is FunctionEmptyBody && prop.BackingField is null)
                 continue;
 
             bool isOpenGeneric = prop.GenericParameters.Count > 0 || IsOwnerGeneric(res, prop.Parent);
@@ -297,7 +297,7 @@ internal sealed partial class IlLowerer
         {
             varSlots["this"] = pIdx;
             if (prop.Parent is { } ph)
-                varTypes[pIdx] = TypeRef.Reference(TypeRef.Resolved(ph), isSetter);
+                varTypes[pIdx] = TypeRef.Reference(MetadataLowerer.ResolvePropertyReceiverTarget(ctx.Resolution, ph), isSetter);
             pIdx++;
         }
         if (isSetter)
@@ -337,6 +337,26 @@ internal sealed partial class IlLowerer
         };
         if (accessor.Body is FunctionBlockBody blk)
             PredeclareLabels(state, blk.Locals);
+
+        if (accessor.Body is FunctionEmptyBody && prop.BackingField is { } bfH)
+        {
+            var fTok = ResolveFieldToken(ctx, bfH);
+            EilPlace backingPlace = isStatic
+                ? EilPlace.Global(fTok)
+                : EilPlace.Var(0, EilPlaceProj.DerefRef(), EilPlaceProj.Field(fTok));
+            if (isSetter)
+            {
+                uint valSlot = isStatic ? 0u : 1u;
+                EmitAssignWithLifecycle(state, curBb, backingPlace, state.ReadPlace(EilPlace.Var(valSlot), prop.Type), prop.Type);
+                EmitUnitReturn(state, curBb);
+            }
+            else
+            {
+                state.Body.EmitRet(curBb, state.ReadPlace(backingPlace, prop.Type));
+            }
+            FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets, propLocalNames);
+            return;
+        }
 
         state.PushScope();
         bool terminated = LowerFunctionBody(state, ref curBb, accessor.Body);
@@ -644,6 +664,7 @@ internal sealed partial class IlLowerer
         public Stack<(uint ContinueBb, uint BreakBb, int ScopeDepth)> Loops { get; } = new();
         public List<PendingExceptionClause> PendingClauses { get; } = [];
         public DropUnwindBuilder DropUnwind { get; } = new();
+        public Dictionary<uint, uint> DropFlagByVar { get; } = [];
         public List<ScopeFrame> Scopes { get; } = [];
         public int LambdaCounter { get; set; }
         public Dictionary<string, bool>? LocalDefines { get; init; }
@@ -698,6 +719,18 @@ internal sealed partial class IlLowerer
             if (effective.IsResolved && Classifier.Classify(effective) == OwnershipKind.Move)
                 return EilOperand.Move(place);
             return EilOperand.Copy(place);
+        }
+
+        /// <summary>Clears the drop flag of a local variable when its value is moved out.</summary>
+        public void MarkMoved(uint bb, EilOperand op)
+        {
+            if (op.Kind is EilOperandKind.Move or EilOperandKind.CopyOrMove &&
+                op.Place.RootKind == EilPlaceRootKind.Var &&
+                (op.Place.Projections is null || op.Place.Projections.Length == 0) &&
+                DropFlagByVar.TryGetValue(op.Place.VarIndex, out uint df))
+            {
+                Body.EmitDropFlagSet(bb, df, isLive: false);
+            }
         }
 
         /// <summary>Pushes a new lexical scope frame for tracking borrows and drops.</summary>

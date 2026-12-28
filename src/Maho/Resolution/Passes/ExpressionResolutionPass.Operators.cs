@@ -129,6 +129,10 @@ internal sealed partial class ExpressionResolutionPass
         if (!TryGetOperatorsForType(kind, concreteType, out var candidates))
             return false;
 
+        MethodSymbol? fallbackMethod = null;
+        TypeRef fallbackLitParam = TypeRef.Unresolved;
+        TypeRef fallbackResult = TypeRef.Unresolved;
+
         foreach (var candidateScope in GetOperatorCandidateScopes(concreteType))
         {
             foreach (var candidate in candidates)
@@ -161,13 +165,31 @@ internal sealed partial class ExpressionResolutionPass
 
                     if (concMatches && IsLiteralCompatibleWith(literalType, litParam))
                     {
-                        CollapseExpression(literalExpr, litParam, scope, containingFunction);
-                        context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
-                        result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
-                        return true;
+                        if (litParam.Equals(concreteType))
+                        {
+                            CollapseExpression(literalExpr, litParam, scope, containingFunction);
+                            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
+                            result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
+                            return true;
+                        }
+
+                        if (fallbackMethod is null)
+                        {
+                            fallbackMethod = method;
+                            fallbackLitParam = litParam;
+                            fallbackResult = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
+                        }
                     }
                 }
             }
+        }
+
+        if (fallbackMethod is not null)
+        {
+            CollapseExpression(literalExpr, fallbackLitParam, scope, containingFunction);
+            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(fallbackMethod));
+            result = fallbackResult;
+            return true;
         }
 
         return false;
@@ -283,10 +305,9 @@ internal sealed partial class ExpressionResolutionPass
     private TypeRef ResolveUnary(UnaryExpression unary, Scope scope, SymbolHandle containingFunction)
     {
         bool expectMutBorrowForGenericIndex =
-            unary.OperatorToken.Kind is TokenKind.PlusPlus or TokenKind.MinusMinus ||
-            (unary.OperatorToken.Kind == TokenKind.Ampersand &&
-             expectedExpressionTypes.TryGetValue(unary, out var expMutCheck) &&
-             TypeRef.UnwrapDyn(expMutCheck).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true });
+            unary.OperatorToken.Kind == TokenKind.Ampersand &&
+            expectedExpressionTypes.TryGetValue(unary, out var expMutCheck) &&
+            TypeRef.UnwrapDyn(expMutCheck).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true };
 
         if (unary.OperatorToken.Kind == TokenKind.Ampersand &&
             expectedExpressionTypes.TryGetValue(unary, out var expectedUnaryType))
@@ -473,18 +494,7 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        // 2. Increment and decrement operators require an assignable L-value operand
-        if (opKind is OperatorKind.PrefixIncrement or OperatorKind.PostfixIncrement or OperatorKind.PrefixDecrement or OperatorKind.PostfixDecrement)
-        {
-            var writability = EvaluatePlaceWritabilityResult(unary.Operand, operand, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: true);
-            if (!writability.IsWritable)
-            {
-                ReportInvalidAssignmentTarget(writability, unary.Operand.GetSpan() ?? default, unary.Operand.GetSource());
-                return TypeRef.Error;
-            }
-        }
-
-        // 3. Canonical bool negation
+        // 2. Canonical bool negation
         if (opKind == OperatorKind.LogicalNot && IsBool(operand))
             return boolType;
 
@@ -562,8 +572,6 @@ internal sealed partial class ExpressionResolutionPass
         TokenKind.ExclamationMark => position == UnaryPosition.Prefix ? OperatorKind.LogicalNot : OperatorKind.Unwrap,
         TokenKind.QuestionMark => position == UnaryPosition.Postfix ? OperatorKind.Try : OperatorKind.None,
         TokenKind.Tilde => OperatorKind.BitwiseNot,
-        TokenKind.PlusPlus => position == UnaryPosition.Prefix ? OperatorKind.PrefixIncrement : OperatorKind.PostfixIncrement,
-        TokenKind.MinusMinus => position == UnaryPosition.Prefix ? OperatorKind.PrefixDecrement : OperatorKind.PostfixDecrement,
         TokenKind.Ampersand => OperatorKind.AddressOf,
         TokenKind.Asterisk => OperatorKind.Dereference,
         _ => OperatorKind.None
@@ -775,13 +783,6 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         var opToken = assignment.EqualsOperator.Kind;
-        if (opToken == TokenKind.Equals &&
-            !lhs.IsError && !lhs.IsUnresolved && !lhs.IsInferred &&
-            !rhs.IsError && !rhs.IsUnresolved && !rhs.IsInferred &&
-            TryResolveOperatorOverload(OperatorKind.Assignment, lhs, rhs, assignment, out var assignResult))
-        {
-            return assignResult;
-        }
         if (opToken == TokenKind.Equals)
         {
             TypeRef unionConstructType = default;
@@ -1314,7 +1315,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (expr is NamedExpression named)
         {
-            if (named.Identifier.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null)
+            if (named.Identifier.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
                 return PlaceWritabilityResult.NotAnLValue();
 
             if (named.Identifier.MatchingKind is MatchingKeywordKind.This)
@@ -1685,8 +1686,8 @@ internal sealed partial class ExpressionResolutionPass
                 opHandle = context.UnwrapAlias(hTup);
             else if (concreteOperand.Kind == TypeRefKind.Function)
             {
-                string reqFn = concreteOperand.SpecialType is FunctionSemanticType { IsDelegate: true }
-                    ? KnownIntrinsics.Delegate
+                string reqFn = concreteOperand.SpecialType is FunctionSemanticType { IsMethod: true }
+                    ? KnownIntrinsics.Method
                     : KnownIntrinsics.Function;
                 if (context.DiscoveredIntrinsics.TryGet(reqFn, out var hFn))
                     opHandle = context.UnwrapAlias(hFn);

@@ -3,8 +3,21 @@ namespace Std;
 [IntrinsicType("Reference")]
 public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<T*> where T : Layout, Unmanaged
 {
-    public address: NUInt;
-    public metadata: Metadata<T>;
+    address: NUInt;
+    metadata: Metadata<T>;
+
+    public Address: NUInt => address;
+    public Metadata: Metadata<T> => metadata;
+
+    public unsafeonly func SetAddress(this mut&, address: NUInt) -> ()
+    {
+        this->address = address;
+    }
+
+    public unsafeonly func SetMetadata(this mut&, metadata: Metadata<T>) -> ()
+    {
+        this->metadata = metadata;
+    }
 
     [IntrinsicFunction("Reference.Deref()")]
     func Deref.Deref(this&) -> T&;

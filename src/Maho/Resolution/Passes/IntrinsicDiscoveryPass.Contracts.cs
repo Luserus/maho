@@ -528,13 +528,13 @@ internal sealed partial class IntrinsicDiscoveryPass
         ValidateCallableIntrinsic(KnownIntrinsics.Function, minFields: 1, maxFields: 1, typesByIntrinsic);
 
     /// <summary>
-    /// Validates and registers the <c>Delegate</c> callable intrinsic type.
+    /// Validates and registers the <c>Method</c> callable intrinsic type.
     /// </summary>
-    private void ValidateDelegate(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
-        ValidateCallableIntrinsic(KnownIntrinsics.Delegate, minFields: 1, maxFields: 2, typesByIntrinsic);
+    private void ValidateMethod(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
+        ValidateCallableIntrinsic(KnownIntrinsics.Method, minFields: 1, maxFields: 2, typesByIntrinsic);
 
     /// <summary>
-    /// Validates the ABI contract for a callable intrinsic (<c>Function</c> or <c>Delegate</c>) and registers it when valid.
+    /// Validates the ABI contract for a callable intrinsic (<c>Function</c> or <c>Method</c>) and registers it when valid.
     /// </summary>
     private void ValidateCallableIntrinsic(
         string intrinsicName,

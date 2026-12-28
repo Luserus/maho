@@ -628,7 +628,10 @@ internal sealed class SemanticTokenClassifier
 
             case AsExpression asExpr:
                 CollectAstDeclarationsAndKeywords(asExpr.Expression);
-                AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                if (asExpr.AsKeyword.Kind == TokenKind.Dot)
+                    AddToken(asExpr.AsKeyword, "operator", priority: 100);
+                else
+                    AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(asExpr.Type);
                 return;
 
@@ -854,11 +857,11 @@ internal sealed class SemanticTokenClassifier
                 CollectAstDeclarationsAndKeywords(namedArg.Value);
                 return;
 
-            case IdentifierNameExpression idExpr when idExpr.Identifier.MatchingKind is MatchingKeywordKind.This or MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null:
+            case IdentifierNameExpression idExpr when idExpr.Identifier.MatchingKind is MatchingKeywordKind.This or MatchingKeywordKind.True or MatchingKeywordKind.False:
                 AddToken(idExpr.Identifier, "keyword", priority: 110);
                 return;
 
-            case LiteralExpression litExpr when litExpr.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null:
+            case LiteralExpression litExpr when litExpr.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False:
                 AddToken(litExpr.Literal, "keyword", priority: 115);
                 return;
 
@@ -1532,11 +1535,11 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or
         MatchingKeywordKind.Trait or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
         MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Literal or
-        MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or MatchingKeywordKind.Default or
+        MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Default or
         MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Let or MatchingKeywordKind.Ref or MatchingKeywordKind.Get or
         MatchingKeywordKind.Set or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
         MatchingKeywordKind.Derive or MatchingKeywordKind.Int or MatchingKeywordKind.Float or
-        MatchingKeywordKind.Str => ("keyword", null),
+        MatchingKeywordKind.Str or MatchingKeywordKind.Field or MatchingKeywordKind.Value => ("keyword", null),
 
         _ => (null, null)
     };
@@ -1551,7 +1554,6 @@ internal sealed class SemanticTokenClassifier
         TokenKind.LessThanLessThanSigns or TokenKind.GreaterThanGreaterThanSigns or TokenKind.LessThanLessThanLessThanSigns or
         TokenKind.LessThanEquals or TokenKind.GreaterThanEquals or
         TokenKind.AmpersandAmpersand or TokenKind.VerticalBarVerticalBar or
-        TokenKind.PlusPlus or TokenKind.MinusMinus or
         TokenKind.PlusEquals or TokenKind.MinusEquals or TokenKind.AsteriskEquals or
         TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals
         or TokenKind.AmpersandEquals or TokenKind.VerticalBarEquals or TokenKind.CaretEquals

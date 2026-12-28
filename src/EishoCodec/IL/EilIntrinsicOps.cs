@@ -39,6 +39,7 @@ public static class EilIntrinsicOps
     public const uint TypeOptional = 0x001A;
     public const uint TypeSlice = 0x001B;
     public const uint TypeArray = 0x001C;
+    public const uint TypeF128 = 0x001D;
 
     // 0x0100..0x01FF — Integer ALU
     public const uint AddWrap = 0x0100;
@@ -286,11 +287,12 @@ public static class EilIntrinsicOps
             "UInt32" => TypeU32,
             "UInt64" => TypeU64,
             "UInt128" => TypeU128,
-            "IntPtr" or "ISize" => TypeISize,
-            "UIntPtr" or "USize" => TypeUSize,
+            "NInt" or "IntPtr" or "ISize" => TypeISize,
+            "NUInt" or "UIntPtr" or "USize" => TypeUSize,
             "Float16" => TypeF16,
             "Float32" => TypeF32,
             "Float64" => TypeF64,
+            "Float128" => TypeF128,
             "Char" => TypeChar,
             "Str" or "String" => TypeStr,
             "Object" => TypeObject,
@@ -382,6 +384,7 @@ public static class EilIntrinsicOps
         TypeF16 => "F16",
         TypeF32 => "F32",
         TypeF64 => "F64",
+        TypeF128 => "F128",
         TypeChar => "Char",
         TypeStr => "Str",
         TypeObject => "Object",

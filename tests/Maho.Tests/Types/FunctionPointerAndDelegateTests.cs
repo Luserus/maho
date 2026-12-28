@@ -94,15 +94,15 @@ public sealed class FunctionPointerAndDelegateTests
             func CallableOnce.Invoke(this, args: TParams) -> TReturn;
         }
 
-        [IntrinsicType("Delegate")]
-        public struct Delegate<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        [IntrinsicType("Method")]
+        public struct Method<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
             public codeAddress: nuint;
-            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            [IntrinsicFunction("Method.Invoke(TParams...)")]
             func Callable.Invoke(this&, args: TParams) -> TReturn;
-            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            [IntrinsicFunction("Method.Invoke(TParams...)")]
             func CallableMut.Invoke(this mut&, args: TParams) -> TReturn;
-            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            [IntrinsicFunction("Method.Invoke(TParams...)")]
             func CallableOnce.Invoke(this, args: TParams) -> TReturn;
         }
         """;
@@ -173,8 +173,8 @@ public sealed class FunctionPointerAndDelegateTests
         var counterMethods = context.MethodSymbols.Where(m => m.Parent == ResolutionContext.GetHandle(counterSym)).ToList();
         var readMethod = counterMethods.First(m => m.Name.ToString() == "Read");
         var createMethod = counterMethods.First(m => m.Name.ToString() == "Create");
-        Assert.True(Assert.IsType<FunctionSemanticType>(readMethod.Type.SpecialType).IsDelegate);
-        Assert.False(Assert.IsType<FunctionSemanticType>(createMethod.Type.SpecialType).IsDelegate);
+        Assert.True(Assert.IsType<FunctionSemanticType>(readMethod.Type.SpecialType).IsMethod);
+        Assert.False(Assert.IsType<FunctionSemanticType>(createMethod.Type.SpecialType).IsMethod);
     }
 
     [Fact]
@@ -508,7 +508,7 @@ public sealed class FunctionPointerAndDelegateTests
                 public func Add(this&, delta: int32) -> int32 { return delta; }
             }
 
-            public func AcceptDelegate(d: Delegate<int32, Counter&, int32>, x: int32) -> int32
+            public func AcceptDelegate(d: Method<int32, Counter&, int32>, x: int32) -> int32
             {
                 return d(x);
             }
@@ -524,10 +524,10 @@ public sealed class FunctionPointerAndDelegateTests
                 let bound = c.Add;
                 let direct: int32 = bound(5);
 
-                let d1: Delegate<int32, Counter&, int32> = c.Add;
+                let d1: Method<int32, Counter&, int32> = c.Add;
                 let f1: Function<int32, Counter&, int32> = d1;
                 let f2: func(Counter&, int32) -> int32 = d1;
-                let d2: Delegate<int32, Counter&, int32> = Counter.Add;
+                let d2: Method<int32, Counter&, int32> = Counter.Add;
 
                 let r1: int32 = AcceptDelegate(d1, 1);
                 let r2: int32 = AcceptDelegate(Counter.Add, 2);
@@ -541,11 +541,11 @@ public sealed class FunctionPointerAndDelegateTests
 
         var localBoundSym = valid.Context!.LocalVariableSymbols.First(l => l.Name.Text == "bound");
         var fnSem = Assert.IsType<FunctionSemanticType>(localBoundSym.Type.SpecialType);
-        Assert.True(fnSem.IsDelegate);
-        Assert.Equal("Delegate<int32, Counter&, int32>", localBoundSym.Type.ToDisplayString(valid.Context));
+        Assert.True(fnSem.IsMethod);
+        Assert.Equal("Method<int32, Counter&, int32>", localBoundSym.Type.ToDisplayString(valid.Context));
         Assert.DoesNotContain("__Closure", localBoundSym.Type.ToQualifiedString(valid.Context));
 
-        // Widening / dropping receiver from Delegate<int32, Counter&, int32> -> Function<int32, int32> must fail
+        // Widening / dropping receiver from Method<int32, Counter&, int32> -> Function<int32, int32> must fail
         var dropReceiver = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
@@ -561,7 +561,7 @@ public sealed class FunctionPointerAndDelegateTests
             """);
         Assert.True(dropReceiver.HasErrors);
 
-        // Explicitly passing receiver when calling a Delegate must fail
+        // Explicitly passing receiver when calling a Method must fail
         var extraReceiverOnDelegateCall = CompilerTestBed.CompileWithPrelude("""
             public struct Counter
             {
@@ -572,7 +572,7 @@ public sealed class FunctionPointerAndDelegateTests
             public func Bad() -> int32
             {
                 let c: Counter = new Counter { val = 1 };
-                let d: Delegate<int32, Counter&, int32> = c.Add;
+                let d: Method<int32, Counter&, int32> = c.Add;
                 return d(&c, 5);
             }
             """);

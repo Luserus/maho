@@ -498,5 +498,5 @@ internal static class MacroPatternMatcher
     private static bool IsLiteralToken(Token token) =>
         token.Kind is TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char
             or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedString or TokenKind.SuffixedChar ||
-        token.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null;
+        token.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False;
 }

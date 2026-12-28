@@ -88,4 +88,6 @@ Multi-payload enums/unions (e.g. `Result<T, E>`) and non-scalar struct/tuple pay
 - **Slice/Array indexing consistency:**
   - Built-in `Slice`/`Array` range slicing still checks `TryGetRangeIntrinsicKind` for direct intrinsic lowering rather than going through `RangeBounds<NUInt>`; evaluate whether to unify or validate bounds types once the IR pass runs.
 
+### Multi-term collection expression
 
+Probably make an intrinsic attribute for multi-term default collection expression collapse type, for example, for `Dict<K, V>`. If not intrinsic type then some other way to resolve `[expr : expr]` to a concrete type.

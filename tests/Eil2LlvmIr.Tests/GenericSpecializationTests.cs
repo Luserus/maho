@@ -403,6 +403,7 @@ public sealed class GenericSpecializationTests
         b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Index"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
         b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("ResolveIndex"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Trait) });
         b.TypeDefs.SetSentinel(default);
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = nuintTok, SignatureStr = b.Strings.Add("NUInt"), OpOrSysId = EilIntrinsicOps.TypeUSize });
 
         uint extNuintBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(nuintTok).ToBytes());
         uint extIdxFalseBlob = b.Blobs.Add(new TypeSignatureEncoder()

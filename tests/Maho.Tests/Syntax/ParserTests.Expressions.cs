@@ -977,10 +977,6 @@ public sealed partial class ParserTests
     }
 
     [Theory]
-    [InlineData("++x", typeof(UnaryExpression))]
-    [InlineData("x++", typeof(UnaryExpression))]
-    [InlineData("--x", typeof(UnaryExpression))]
-    [InlineData("x--", typeof(UnaryExpression))]
     [InlineData("!x", typeof(UnaryExpression))]
     [InlineData("x!", typeof(UnaryExpression))]
     [InlineData("x?", typeof(UnaryExpression))]
@@ -1078,7 +1074,7 @@ public sealed partial class ParserTests
                 let v6 = A<B> as IBar;
                 let v7 = A<B> << 1;
                 let v8 = A<B>?;
-                let v9 = A<B>++;
+                let v9 = A<B> += 1;
                 Call(A<B>, C);
                 Call(A<B>);
             }
@@ -1133,11 +1129,11 @@ public sealed partial class ParserTests
         Assert.Equal(TokenKind.QuestionMark, u8.OperatorToken.Kind);
         Assert.IsType<GenericNameExpression>(u8.Operand);
 
-        // v9 = A<B>++;
+        // v9 = A<B> += 1;
         var s9 = Assert.IsType<LocalVariableDeclarationStatement>(body.Locals[8]);
-        var u9 = Assert.IsType<UnaryExpression>(s9.Declaration.Declarator.Initializer!.Initializer);
-        Assert.Equal(TokenKind.PlusPlus, u9.OperatorToken.Kind);
-        Assert.IsType<GenericNameExpression>(u9.Operand);
+        var a9 = Assert.IsType<AssignmentExpression>(s9.Declaration.Declarator.Initializer!.Initializer);
+        Assert.Equal(TokenKind.PlusEquals, a9.EqualsOperator.Kind);
+        Assert.IsType<GenericNameExpression>(a9.LhsExpression);
 
         // Call(A<B>, C);
         var s10 = Assert.IsType<LocalExpressionStatement>(body.Locals[9]);

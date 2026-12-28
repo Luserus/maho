@@ -80,8 +80,6 @@ internal sealed partial class Parser
         (">=", TokenKind.GreaterThanEquals),
         ("&&", TokenKind.AmpersandAmpersand),
         ("||", TokenKind.VerticalBarVerticalBar),
-        ("++", TokenKind.PlusPlus),
-        ("--", TokenKind.MinusMinus),
         ("+=", TokenKind.PlusEquals),
         ("-=", TokenKind.MinusEquals),
         ("*=", TokenKind.AsteriskEquals),
@@ -123,10 +121,6 @@ internal sealed partial class Parser
         { TokenKind.AmpersandAmpersand, new OperatorEntry(TokenKind.AmpersandAmpersand, OperatorRole.Infix, 25, 26) },
         { TokenKind.VerticalBarVerticalBar, new OperatorEntry(TokenKind.VerticalBarVerticalBar, OperatorRole.Infix, 20, 21) },
         { TokenKind.Equals, new OperatorEntry(TokenKind.Equals, OperatorRole.Infix, 10, 9) }, // Right associative
-
-        // NEW: Increment/decrement (prefix + postfix)
-        { TokenKind.PlusPlus, new OperatorEntry(TokenKind.PlusPlus, OperatorRole.Prefix | OperatorRole.Postfix, 85, 86) },
-        { TokenKind.MinusMinus, new OperatorEntry(TokenKind.MinusMinus, OperatorRole.Prefix | OperatorRole.Postfix, 85, 86) },
 
         // NEW: Prefix-only unary operators
         { TokenKind.ExclamationMark, new OperatorEntry(TokenKind.ExclamationMark, OperatorRole.Prefix | OperatorRole.Postfix, 85, 86) },
@@ -217,7 +211,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Throw
         and not MatchingKeywordKind.Try and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
         and not MatchingKeywordKind.True and not MatchingKeywordKind.False
-        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.This and not MatchingKeywordKind.Self
+        and not MatchingKeywordKind.Default and not MatchingKeywordKind.This and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Trait
@@ -239,7 +233,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Throw
         and not MatchingKeywordKind.Try and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
         and not MatchingKeywordKind.True and not MatchingKeywordKind.False
-        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.Self
+        and not MatchingKeywordKind.Default and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Trait

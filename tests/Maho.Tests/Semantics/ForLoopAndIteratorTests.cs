@@ -57,7 +57,7 @@ public sealed class ForLoopAndIteratorTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             public raw: nuint;
             public metadata: Metadata<T>;

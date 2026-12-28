@@ -71,7 +71,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -97,7 +97,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             addr: nuint;
             metadata: Metadata<T>;

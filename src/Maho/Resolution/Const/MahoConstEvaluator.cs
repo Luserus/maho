@@ -1077,20 +1077,6 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return EvalExpr(unary.Operand, env, out flow).Deref();
         }
 
-        if (op is TokenKind.PlusPlus or TokenKind.MinusMinus)
-        {
-            var cell = EvalLValueCell(unary.Operand, env);
-            if (cell is null) return ConstVal.NoneVal;
-            var cur = cell.Value.Deref();
-            if (cur.Kind != ConstValKind.Int) return ConstVal.NoneVal;
-            BigInteger delta = op == TokenKind.PlusPlus ? 1 : -1;
-            var next = cur.IntVal + delta;
-            if (!CheckFixedWidthIntRange(next, context.GetExpressionType(unary), unary.OperatorToken.Span, unary.GetSource()))
-                return ConstVal.NoneVal;
-            cell.Value = ConstVal.Int(next);
-            return unary.Position == UnaryPosition.Prefix ? cell.Value : cur;
-        }
-
         var operand = EvalExpr(unary.Operand, env, out flow).Deref();
         if (operand.Kind == ConstValKind.None) return ConstVal.NoneVal;
 

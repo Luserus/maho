@@ -120,7 +120,7 @@ internal static partial class CompilerTestBed
             func Copy(this mut&, src: self&) -> ();
         }
 
-        public unsealed noninherit trait Destructor : Move
+        public unsealed noninherit trait Destructor
         {
             [OperatorFunction("Destructor")]
             func Drop(this mut&) -> ();
@@ -259,7 +259,7 @@ internal static partial class CompilerTestBed
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*> where T : Layout, Unmanaged
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*> where T : Layout, Unmanaged
         {
             public raw: nuint;
             public metadata: Metadata<T>;
@@ -281,7 +281,7 @@ internal static partial class CompilerTestBed
         }
 
         [IntrinsicType("MutableManagedReference")]
-        public managed struct MutableManagedReference<T> where T : Object
+        public managed struct MutManagedReference<T> where T : Object
         {
             internal address: nuint;
         }
@@ -349,7 +349,7 @@ internal static partial class CompilerTestBed
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*> where T : Layout
+        public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*> where T : Layout
         {
             public addr: nuint;
             public metadata: Metadata<T>;
@@ -467,15 +467,15 @@ internal static partial class CompilerTestBed
             func CallableOnce.Invoke(this, args: TParams) -> TReturn;
         }
 
-        [IntrinsicType("Delegate")]
-        public struct Delegate<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
+        [IntrinsicType("Method")]
+        public struct Method<TReturn, TParams...> : Callable<TReturn, TParams...>, CallableMut<TReturn, TParams...>, CallableOnce<TReturn, TParams...>
         {
             public codeAddress: nuint;
-            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            [IntrinsicFunction("Method.Invoke(TParams...)")]
             func Callable.Invoke(this&, args: TParams) -> TReturn;
-            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            [IntrinsicFunction("Method.Invoke(TParams...)")]
             func CallableMut.Invoke(this mut&, args: TParams) -> TReturn;
-            [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+            [IntrinsicFunction("Method.Invoke(TParams...)")]
             func CallableOnce.Invoke(this, args: TParams) -> TReturn;
         }
 
@@ -535,9 +535,9 @@ internal static partial class CompilerTestBed
         {
             func Constructor.Init(this mut&, value: T) -> ()
             {
-                let raw: T mut* = MutablePointer::<T>.AllocUninit::<T>();
-                MutablePointer::<T>.WriteUninit::<T>(raw, value);
-                this->pointer = MutablePointer::<T>.AsMutRef::<T>(raw);
+                let raw: T mut* = MutPointer::<T>.AllocUninit::<T>();
+                MutPointer::<T>.WriteUninit::<T>(raw, value);
+                this->pointer = MutPointer::<T>.AsMutRef::<T>(raw);
             }
 
             public func Emplace<F>(init: F) -> Box<T> where F : CallableOnce<T>
@@ -550,7 +550,7 @@ internal static partial class CompilerTestBed
         {
             public func Alloc(len: nuint) -> Box<T[]>
             {
-                return new Box<T[]> { pointer = MutablePointer::<T>.AllocSlice::<T>(len) };
+                return new Box<T[]> { pointer = MutPointer::<T>.AllocSlice::<T>(len) };
             }
         }
 

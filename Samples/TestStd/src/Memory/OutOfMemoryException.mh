@@ -1,6 +1,6 @@
-namespace Std;
+namespace Std.Memory;
 
-public struct OutOfMemoryException : Throwable
+public struct OutOfMemoryException : Exception
 {
     public requestedBytes: NUInt;
 }

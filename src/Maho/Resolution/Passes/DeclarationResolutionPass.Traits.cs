@@ -10,22 +10,81 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>
     /// Validates trait conformance obligations across all top-level types, nested types, and extensions.
     /// </summary>
+    private Dictionary<SymbolHandle, List<TraitConformance>>? directConformancesByOwner;
+    private Dictionary<Scope, Dictionary<SymbolPart, List<MethodSymbol>>>? scopeMethodIndexCache;
+
     private void ValidateTraitImplementations()
     {
         var validatedTypes = new HashSet<SymbolHandle>();
-
-        foreach (var type in context.TypeSymbols)
+        var byOwner = new Dictionary<SymbolHandle, List<TraitConformance>>();
+        foreach (var conf in context.Conformances)
         {
-            ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
+            if (conf.IsExtension)
+                continue;
+            var ownerH = context.UnwrapAlias(conf.OwnerHandle);
+            if (!byOwner.TryGetValue(ownerH, out var list))
+            {
+                list = [];
+                byOwner[ownerH] = list;
+            }
+            list.Add(conf);
         }
 
-        foreach (var type in context.NestedTypeSymbols)
+        directConformancesByOwner = byOwner;
+        scopeMethodIndexCache = [];
+        try
         {
-            ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
+            foreach (var type in context.TypeSymbols)
+            {
+                ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
+            }
+
+            foreach (var type in context.NestedTypeSymbols)
+            {
+                ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
+            }
+
+            ValidateExtensionConformances();
+            ValidateExplicitTraitDeclarations();
+        }
+        finally
+        {
+            directConformancesByOwner = null;
+            scopeMethodIndexCache = null;
+        }
+    }
+
+    private IReadOnlyList<MethodSymbol> GetIndexedMethodsByName(Scope scope, SymbolPart methodName)
+    {
+        if (scopeMethodIndexCache is null)
+        {
+            var fallback = new List<MethodSymbol>();
+            foreach (var s in scope.Symbols.Values)
+            {
+                if (s is MethodSymbol m && m.Name.MatchesName(methodName))
+                    fallback.Add(m);
+            }
+            return fallback;
         }
 
-        ValidateExtensionConformances();
-        ValidateExplicitTraitDeclarations();
+        if (!scopeMethodIndexCache.TryGetValue(scope, out var index))
+        {
+            index = [with(SymbolPart.NameOnlyComparer.Instance)];
+            foreach (var s in scope.Symbols.Values)
+            {
+                if (s is not MethodSymbol m)
+                    continue;
+                if (!index.TryGetValue(m.Name, out var list))
+                {
+                    list = [];
+                    index[m.Name] = list;
+                }
+                list.Add(m);
+            }
+            scopeMethodIndexCache[scope] = index;
+        }
+
+        return index.TryGetValue(methodName, out var matches) ? matches : [];
     }
 
     /// <summary>
@@ -102,21 +161,30 @@ internal sealed partial class DeclarationResolutionPass
             _ => TypeRef.Resolved(typeHandle)
         };
 
-        var directConformances = context.Conformances
-            .Where(c => !c.IsExtension && context.UnwrapAlias(c.OwnerHandle) == typeHandle)
-            .ToList();
+        IReadOnlyList<TraitConformance> directConformances = directConformancesByOwner is not null &&
+            directConformancesByOwner.TryGetValue(typeHandle, out var indexedConfs)
+            ? indexedConfs
+            : context.Conformances.Where(c => !c.IsExtension && context.UnwrapAlias(c.OwnerHandle) == typeHandle).ToList();
 
         var obligations = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs, TraitConformance? DirectConformance)>();
-        var seenObligations = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)>();
+        var seenObligations = new Dictionary<SymbolHandle, List<Dictionary<SymbolHandle, TypeRef>>>();
 
         void AddObligation(SymbolHandle ih, Dictionary<SymbolHandle, TypeRef> args, TraitConformance? directConf)
         {
-            for (int i = 0; i < seenObligations.Count; i++)
+            if (!seenObligations.TryGetValue(ih, out var argList))
             {
-                if (seenObligations[i].IfaceHandle == ih && TypeArgMapsEqual(seenObligations[i].TypeArgs, args))
-                    return;
+                argList = [];
+                seenObligations[ih] = argList;
             }
-            seenObligations.Add((ih, args));
+            else
+            {
+                for (int i = 0; i < argList.Count; i++)
+                {
+                    if (TypeArgMapsEqual(argList[i], args))
+                        return;
+                }
+            }
+            argList.Add(args);
             obligations.Add((ih, args, directConf));
         }
 
@@ -490,36 +558,18 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var scope in candidateScopes)
         {
-            foreach (var s in scope.Symbols.Values)
+            foreach (var method in GetIndexedMethodsByName(scope, ifaceMethod.Name))
             {
-                if (s is not MethodSymbol method)
-                    continue;
-
                 // Match static-ness
                 if (method.Flags.HasFlag(FunctionFlags.Static) != isStatic)
                     continue;
 
-                // Match name
-                bool nameMatches = false;
+                // Match explicit trait qualifier when trait-scoped
                 if (method.Flags.HasFlag(FunctionFlags.TraitScoped))
                 {
-                    if (method.ExplicitTraitName is { } ein &&
-                        ein.Last.MatchesName(ifaceSym.Name) &&
-                        method.Name.MatchesName(ifaceMethod.Name))
-                    {
-                        nameMatches = true;
-                    }
+                    if (method.ExplicitTraitName is not { } ein || !ein.Last.MatchesName(ifaceSym.Name))
+                        continue;
                 }
-                else
-                {
-                    if (method.Name.MatchesName(ifaceMethod.Name))
-                    {
-                        nameMatches = true;
-                    }
-                }
-
-                if (!nameMatches)
-                    continue;
 
                 // Check receiver parameter compatibility
                 bool ifaceHasReceiver = ifaceMethod.Parameters.Count > 0 &&

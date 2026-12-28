@@ -296,28 +296,6 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
                 break;
 
-            // Increment & Decrement
-            case OperatorKind.PrefixIncrement:
-            case OperatorKind.PostfixIncrement:
-            case OperatorKind.PrefixDecrement:
-            case OperatorKind.PostfixDecrement:
-                if (isStatic)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
-                    return;
-                }
-                if (paramCount != 0)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "cannot accept parameters", source);
-                    return;
-                }
-                if (isVoidReturn)
-                {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "return type cannot be void", source);
-                    return;
-                }
-                break;
-
             // IndexerGetter
             case OperatorKind.IndexerGetter:
             case OperatorKind.ManagedIndexerGetter:
@@ -397,8 +375,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
                 break;
 
-            // Assignment & Compound Assignments
-            case OperatorKind.Assignment:
+            // Compound Assignments
             case OperatorKind.AdditionAssignment:
             case OperatorKind.SubtractionAssignment:
             case OperatorKind.MultiplicationAssignment:

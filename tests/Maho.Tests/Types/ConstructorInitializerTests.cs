@@ -46,7 +46,7 @@ public sealed class ConstructorInitializerTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;

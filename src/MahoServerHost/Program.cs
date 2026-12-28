@@ -59,13 +59,29 @@ public static class MahoServerDaemon
         if (!TryParseArguments(args, out string pipeName, out string version, out TimeSpan? idleTimeout, out bool oneShot, out bool useColors))
             return 1;
 
+        // Enforce a single live daemon per pipe name at the OS level so concurrent clients
+        // can never overwrite each other's Unix socket or leak orphaned daemons.
+        FileStream? instanceLock = null;
+        if (!oneShot)
+        {
+            string lockPath = CompilerServerRegistry.GetLockFilePath(pipeName);
+            try
+            {
+                instanceLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                return 0;
+            }
+        }
+
         var identity = CompilerIdentity.ForVersion(version);
         string normVersion = identity.Version;
 
+        using var _lock = instanceLock;
         using var shutdown = new CancellationTokenSource();
         var connections = new List<Task>();
         DateTimeOffset lastActivityUtc = DateTimeOffset.UtcNow;
-        bool servedRequest = false;
         bool hadConnections = false;
 
         string? binaryPath = null;
@@ -77,8 +93,8 @@ public static class MahoServerDaemon
             if (!string.IsNullOrEmpty(processPath) &&
                 Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             {
-                string asmPath = typeof(MahoServerDaemon).Assembly.Location;
-                if (!string.IsNullOrEmpty(asmPath) && File.Exists(asmPath))
+                string asmPath = Path.Combine(AppContext.BaseDirectory, "maho-server.dll");
+                if (File.Exists(asmPath))
                     resolved = Path.GetFullPath(asmPath);
             }
             else if (!string.IsNullOrEmpty(processPath) && File.Exists(processPath))
@@ -105,7 +121,7 @@ public static class MahoServerDaemon
                 hadConnections = connections.Count > 0;
 
                 // Check idle timeout (suppressed while any watch subscriber or request connection is active)
-                if (idleTimeout is { } timeout && servedRequest && connections.Count == 0 && WatchManager.ActiveSubscriberCount == 0)
+                if (idleTimeout is { } timeout && connections.Count == 0 && WatchManager.ActiveSubscriberCount == 0)
                 {
                     if (DateTimeOffset.UtcNow - lastActivityUtc >= timeout)
                         return 0;
@@ -114,9 +130,7 @@ public static class MahoServerDaemon
                 CancellationTokenSource acceptCts;
                 if (idleTimeout is { } t && connections.Count == 0 && WatchManager.ActiveSubscriberCount == 0)
                 {
-                    TimeSpan remaining = servedRequest
-                        ? (lastActivityUtc + t) - DateTimeOffset.UtcNow
-                        : t;
+                    TimeSpan remaining = (lastActivityUtc + t) - DateTimeOffset.UtcNow;
                     acceptCts = new CancellationTokenSource(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
                 }
                 else
@@ -143,7 +157,7 @@ public static class MahoServerDaemon
                 {
                     pipe.Dispose();
 
-                    if (servedRequest && connections.Count == 0)
+                    if (connections.Count == 0 && WatchManager.ActiveSubscriberCount == 0)
                         return 0;
 
                     continue;
@@ -160,7 +174,6 @@ public static class MahoServerDaemon
 
                 connections.Add(connection);
                 lastActivityUtc = DateTimeOffset.UtcNow;
-                servedRequest = true;
 
                 if (oneShot)
                 {

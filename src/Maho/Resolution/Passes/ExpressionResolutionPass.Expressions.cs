@@ -806,13 +806,23 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Unresolved;
         }
 
-        // Implicit 'value' parameter inside property setters
-        if (named.Identifier.Value == "value" && currentAccessorKind is PropertyAccessorKind.Set && context.GetSymbol(containingFunction) is PropertySymbol prop)
+        // Unescaped contextual 'field' inside property accessors ALWAYS refers unambiguously to the backing FieldSymbol.
+        if (named is not GenericNameExpression &&
+            named.Identifier.MatchingKind == MatchingKeywordKind.Field &&
+            !named.Identifier.IsEscapedIdentifier &&
+            currentAccessorKind is PropertyAccessorKind.Get or PropertyAccessorKind.Set &&
+            context.GetSymbol(containingFunction) is PropertySymbol fieldProp)
         {
-            return prop.Type;
+            if (fieldProp.BackingField is { } bfH && context.GetFieldSymbol(bfH) is { } bfSym)
+            {
+                context.ResolvedTree.AddReference(named, bfH);
+                return bfSym.Type;
+            }
+            context.Diagnostics.ReportError("MH2020", $"Property '{fieldProp.Name.Text}' cannot use contextual 'field' because it has no backing storage.", named.Identifier.Span, source: named.GetSource());
+            return TypeRef.Error;
         }
 
-        // 3. Lexical scope lookup with hygiene tracking
+        // 3. Lexical scope lookup with hygiene tracking (includes synthesized setter 'value' parameter)
         var syntaxContext = context.GetSyntaxContext(named);
         var part = named is GenericNameExpression generic
             ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
@@ -844,6 +854,16 @@ internal sealed partial class ExpressionResolutionPass
                         syms = merged;
                 }
             }
+        }
+
+        // Inside an extension method/property, unqualified names also resolve against the target type's members (and base types).
+        bool resolvedFromExtensionTarget = false;
+        ExtensionSymbol? enclosingExtForTarget = null;
+        if (syms.Count == 0 &&
+            TryLookupExtensionTargetMembers(containingFunction, part, named is not GenericNameExpression, out var extTargetSyms, out enclosingExtForTarget))
+        {
+            syms = extTargetSyms;
+            resolvedFromExtensionTarget = true;
         }
 
         // Generic indexer fallback on values (e.g. `tup<0>`, `ob<10, "hello">`):
@@ -961,6 +981,10 @@ internal sealed partial class ExpressionResolutionPass
             context.ResolvedTree.AddReference(named, symHandle);
 
             var resType = GetExpressionTypeFromSymbol(sym);
+            if (resolvedFromExtensionTarget && enclosingExtForTarget is not null)
+            {
+                resType = ApplyExtensionTargetMemberSubstitutions(sym, resType, containingFunction, enclosingExtForTarget);
+            }
             if (named is GenericNameExpression genericExpr)
             {
                 var resolvedArgs = new List<TypeRef>(genericExpr.GenericArguments.Count);
@@ -1059,6 +1083,150 @@ internal sealed partial class ExpressionResolutionPass
             unwrappedThis = context.UnwrapAlias(thisExtTarget);
 
         return unwrappedReq == unwrappedThis || TypeRef.IsSubtypeOf(unwrappedThis, unwrappedReq, context);
+    }
+
+    /// <summary>
+    /// Looks up unqualified member symbols on the target type (and its base types) of the enclosing <see cref="ExtensionSymbol"/>.
+    /// </summary>
+    private bool TryLookupExtensionTargetMembers(
+        SymbolHandle containingFunction,
+        SymbolPart part,
+        bool includeAnyArityCallables,
+        out List<Symbol> results,
+        out ExtensionSymbol? enclosingExt)
+    {
+        results = [];
+        enclosingExt = null;
+
+        var containingSym = context.GetSymbol(containingFunction);
+        SymbolHandle? parentHandle = containingSym switch
+        {
+            MethodSymbol m => m.Parent,
+            PropertySymbol p => p.Parent,
+            _ => null
+        };
+        if (parentHandle is not { Kind: SymbolKind.Extension } extH ||
+            context.GetSymbol(extH) is not ExtensionSymbol ext)
+        {
+            return false;
+        }
+
+        enclosingExt = ext;
+        var rawTargetH = ext.TargetTypeHandle ?? ext.TargetTypeRef.Handle;
+        if (rawTargetH is null)
+            return false;
+
+        var targetH = context.UnwrapAlias(rawTargetH.Value);
+        var visited = new HashSet<SymbolHandle>();
+        var queue = new Queue<SymbolHandle>();
+        queue.Enqueue(targetH);
+
+        while (queue.Count > 0)
+        {
+            var curH = context.UnwrapAlias(queue.Dequeue());
+            if (!visited.Add(curH))
+                continue;
+
+            var curSym = context.GetSymbol(curH);
+            if (curSym is null)
+                continue;
+
+            var typeScope = curSym.EnclosingScope.GetChildScope(curH);
+            if (typeScope is not null)
+            {
+                var matched = typeScope[new SymbolName(part)];
+                foreach (var s in matched)
+                {
+                    if (s is not MacroSymbol &&
+                        (s is MethodSymbol m ? !m.Flags.HasFlag(FunctionFlags.TraitScoped) :
+                         s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.TraitScoped) : true))
+                    {
+                        results.Add(s);
+                    }
+                }
+
+                if (includeAnyArityCallables && results.Count == 0)
+                {
+                    var callables = typeScope.GetCallableSymbolsAnyArity(part.Text, part.SyntaxContext);
+                    foreach (var s in callables)
+                    {
+                        if (s is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.TraitScoped))
+                            results.Add(s);
+                    }
+                }
+
+                if (results.Count > 0)
+                    return true;
+            }
+
+            IReadOnlyList<TypeRef>? bases = curSym switch
+            {
+                TypeSymbol ts => ts.BaseTypes,
+                NestedTypeSymbol nts => nts.BaseTypes,
+                _ => null
+            };
+            if (bases is not null)
+            {
+                foreach (var b in bases)
+                {
+                    if (b.Handle is { } bh)
+                        queue.Enqueue(bh);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Applies target-type generic arguments and property lifetime substitutions for an unqualified member
+    /// resolved from an enclosing extension's target type.
+    /// </summary>
+    private TypeRef ApplyExtensionTargetMemberSubstitutions(
+        Symbol member,
+        TypeRef memberType,
+        SymbolHandle containingFunction,
+        ExtensionSymbol ext)
+    {
+        var targetType = ext.TargetTypeRef;
+        var rawTargetH = ext.TargetTypeHandle ?? targetType.Handle;
+        if (rawTargetH is { } th &&
+            context.GetTypeSymbol(context.UnwrapAlias(th)) is { } targetTs &&
+            BuildReceiverTypeSubstitutions(targetType, targetTs) is { Count: > 0 } recvSubst)
+        {
+            memberType = memberType.Substitute(recvSubst, targetType, context);
+        }
+        else if (memberType.ContainsSelfOrProjection() && !targetType.IsUnresolved && !targetType.IsError)
+        {
+            memberType = memberType.SubstituteSelf(targetType, context);
+        }
+
+        if (member is PropertySymbol propWithLts && propWithLts.GenericParameters.Count > 0)
+        {
+            LifetimeRef ltRef = LifetimeRef.Inferred;
+            var containingSym = context.GetSymbol(containingFunction);
+            ParameterSymbol? recvParam = containingSym switch
+            {
+                MethodSymbol m when m.Parameters.Count > 0 => context.GetParameterSymbol(m.Parameters[0]),
+                PropertySymbol p => (currentAccessorKind == PropertyAccessorKind.Set ? p.SetterReceiver : p.GetterReceiver) is { } rh
+                    ? context.GetParameterSymbol(rh)
+                    : null,
+                _ => null
+            };
+            if (recvParam?.Type.SpecialType is ReferenceSemanticType rRef && rRef.Lifetime.Kind != LifetimeKind.None)
+                ltRef = rRef.Lifetime;
+
+            var propLtSubst = new Dictionary<SymbolHandle, TypeRef>(propWithLts.GenericParameters.Count);
+            foreach (var gpH in propWithLts.GenericParameters)
+            {
+                if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Lifetime })
+                    propLtSubst[gpH] = TypeRef.Lifetime(ltRef);
+            }
+            if (propLtSubst.Count > 0)
+                memberType = memberType.Substitute(propLtSubst, targetType, context);
+        }
+
+        return memberType;
     }
 
     /// <summary>
@@ -1607,7 +1775,7 @@ internal sealed partial class ExpressionResolutionPass
         MethodSymbol method => method.Type != default && method.Type.Kind != TypeRefKind.Unresolved
             ? method.Type
             : (!method.Flags.HasFlag(FunctionFlags.Static)
-                ? TypeRef.Delegate(method.ReturnType, Array.Empty<TypeRef>())
+                ? TypeRef.Method(method.ReturnType, Array.Empty<TypeRef>())
                 : TypeRef.Function(method.ReturnType, Array.Empty<TypeRef>())),
         FunctionSymbol fn => fn.Type != default && fn.Type.Kind != TypeRefKind.Unresolved ? fn.Type : TypeRef.Function(fn.ReturnType, Array.Empty<TypeRef>()),
         ProcMacroSymbol pm => pm.Type != default && pm.Type.Kind != TypeRefKind.Unresolved ? pm.Type : TypeRef.Function(pm.ReturnType, Array.Empty<TypeRef>()),

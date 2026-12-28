@@ -5,6 +5,7 @@ using CompilerManifest = Miryo.Toolchain.CompilerManifest;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class ToolchainLayoutTests
 {
     [Fact]

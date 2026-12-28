@@ -120,7 +120,7 @@ public sealed partial class ExpressionResolutionTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -467,7 +467,7 @@ public sealed partial class ExpressionResolutionTests
                 }
             }
 
-            public extension MutableReference<nuint> : ExplicitCast<nuint mut*>
+            public extension MutReference<nuint> : ExplicitCast<nuint mut*>
             {
                 func ExplicitCast.Cast(this&) -> nuint mut*
                 {
@@ -845,7 +845,7 @@ public sealed partial class ExpressionResolutionTests
                 metadata: Metadata<T>;
             }
             [IntrinsicType("MutableReference")]
-            public struct MutableReference<T> where T : Layout
+            public struct MutReference<T> where T : Layout
             {
                 raw: nuint;
                 metadata: Metadata<T>;
@@ -1493,5 +1493,119 @@ public sealed partial class ExpressionResolutionTests
         var tupRet = Assert.IsType<TupleExpression>(ret.Statement.Expression);
         Assert.Equal("nuint", ctx.GetRequiredExpressionType(tupRet.Arguments[0]).ToQualifiedString(ctx));
         Assert.Equal("int64", ctx.GetRequiredExpressionType(tupRet.Arguments[1]).ToQualifiedString(ctx));
+    }
+
+    [Fact]
+    public void ConstructorCall_UnmatchedArgumentsOrArity_ReportsMH2049()
+    {
+        var comp = CompilerTestBed.CompileWithPrelude("""
+            public struct Boxed : Constructor<>, Constructor<int32>
+            {
+                public v: int32;
+                func Constructor.Init(this mut&) -> () { this.v = 0; }
+                func Constructor.Init(this mut&, v: int32) -> () { this.v = v; }
+            }
+
+            public struct NoCtor
+            {
+                public v: int32;
+            }
+
+            public func Test() -> ()
+            {
+                let ok0 = new Boxed();
+                let ok1 = new Boxed(42);
+                let bad3 = new Boxed(10, 10, 10);
+                let badType = new Boxed(true);
+                let badNoCtor = new NoCtor(10);
+                let _ = ok0;
+                let _ = ok1;
+                let _ = bad3;
+                let _ = badType;
+                let _ = badNoCtor;
+            }
+            """);
+
+        var mh2049 = comp.Diagnostics.Where(d => d.Code == "MH2049").ToList();
+        Assert.Equal(3, mh2049.Count);
+        Assert.All(mh2049, d => Assert.DoesNotContain("literal", d.Message, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(mh2049, d => d.Message.Contains("int32, int32, int32", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FunctionCall_MismatchedLiteralArgument_CollapsesToDefaultInDiagnostic()
+    {
+        var comp = CompilerTestBed.CompileWithPrelude("""
+            public func TakeBool(flag: bool) -> () { let _ = flag; }
+
+            public func Test() -> ()
+            {
+                TakeBool(10);
+            }
+            """);
+
+        var mh2004 = Assert.Single(comp.Diagnostics, d => d.Code == "MH2004");
+        Assert.DoesNotContain("literal", mh2004.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("int32", mh2004.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void IfElse_EmbeddedStatements_ParsesAndTypeChecks()
+    {
+        var comp = CompilerTestBed.CompileWithPrelude("""
+            public func Ping() -> () { }
+            public func Pong() -> () { }
+
+            public func Test(flag: bool, other: bool) -> int32
+            {
+                if (flag)
+                    Ping();
+                else
+                    Pong();
+
+                if (flag)
+                    Ping();
+                else if (other)
+                    Pong();
+                else
+                    Ping();
+
+                if (flag)
+                    Ping();
+                else
+                    return 1;
+
+                return 0;
+            }
+            """);
+
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void MatchArm_ThrowAndNullIdentifier_WorkWithoutNullKeyword()
+    {
+        var comp = CompilerTestBed.CompileWithPrelude("""
+            public struct Boom : Throwable { }
+
+            public enum MaybeInt
+            {
+                Some(v: int32),
+                None;
+            }
+
+            public func Unwrap(m: MaybeInt) -> int32
+            {
+                let null: int32 = 42;
+                let _ = null;
+                return match (m)
+                {
+                    Some(v) => v,
+                    None => throw new Boom()
+                };
+            }
+            """);
+
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 }

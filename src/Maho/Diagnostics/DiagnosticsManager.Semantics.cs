@@ -347,6 +347,13 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "not a compile-time constant", source)
             .Report();
 
+    /// <summary> Reports that no constructor overload matches the provided arguments for a <c>new</c> expression. </summary>
+    public void ReportNoMatchingConstructor(TextSpan span, string typeName, string argTypes, string? argTypesLabel = null, SourceText? source = null) =>
+        BuildError("MH2049", $"no matching constructor for '{typeName}' accepting ({argTypes})", span, source)
+            .WithPrimaryLabel(span, $"no constructor matches ({argTypesLabel ?? argTypes})", source)
+            .WithHelp($"implement a matching 'Constructor<...>' trait on '{typeName}' or pass arguments matching an existing constructor")
+            .Report();
+
     /// <summary> Reports an attempt to invoke a method or operator expecting &amp;this on an r-value. </summary>
     public void ReportInvalidReceiverForByRefThis(TextSpan span, string calleeDesc, string receiverKind, SourceText? source = null) =>
         BuildError("MH2027", $"receiver expression for '{calleeDesc}' must be an addressable l-value when receiver is passed by reference ('{receiverKind}')", span, source)

@@ -74,7 +74,7 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -570,9 +570,8 @@ public sealed class ExplicitThisAndArrowTests
             }
             """);
 
-        Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2019") == 3,
+        Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2019") == 4,
             string.Join("; ", invalid.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
-        Assert.Contains(invalid.Diagnostics, d => d.Code == "MH2017");
     }
 
     [Fact]

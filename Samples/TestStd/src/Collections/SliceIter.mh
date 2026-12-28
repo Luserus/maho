@@ -1,4 +1,6 @@
-namespace Std.Memory;
+using Std.Memory;
+
+namespace Std.Collections;
 
 // Immutable element reference iterator over a contiguous slice.
 public struct SliceIter<T> : Iterator<T&>, Constructor<T[]&> where T : Sized
@@ -43,3 +45,4 @@ public struct SliceIterMut<T> : Iterator<T mut&>, Constructor<T[] mut&> where T 
         return <T mut&?>.Some(elem);
     }
 }
+

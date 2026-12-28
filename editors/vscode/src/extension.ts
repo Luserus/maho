@@ -10,6 +10,7 @@ import {
 } from "vscode-languageclient/node";
 
 let client: LanguageClient | undefined;
+let restartPromise: Promise<void> | undefined;
 
 function getHoverSettings() {
   const hoverConfig = vscode.workspace.getConfiguration("maho.hover");
@@ -104,8 +105,27 @@ async function startClient(): Promise<void> {
 
 function restartCompilerDaemon(miryoExe: string): Promise<void> {
   return new Promise((resolve) => {
-    execFile(miryoExe, ["compiler-server", "restart"], () => resolve());
+    execFile(miryoExe, ["compiler-server", "restart"], { timeout: 10000 }, () =>
+      resolve()
+    );
   });
+}
+
+async function performRestart(): Promise<void> {
+  const miryoExe = resolveMiryoExecutable();
+  const oldClient = client;
+  client = undefined;
+  if (oldClient) {
+    try {
+      await oldClient.stop(5000);
+    } catch {
+      // LanguageClient.stop() already cleans up state and terminates the child
+      // process in its finally block on timeout; proceed to restart cleanly.
+    }
+  }
+  await restartCompilerDaemon(miryoExe);
+  await startClient();
+  vscode.window.showInformationMessage("Maho language server restarted.");
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -119,14 +139,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
     vscode.commands.registerCommand("maho.restartServer", async () => {
-      const miryoExe = resolveMiryoExecutable();
-      if (client) {
-        await client.stop();
-        client = undefined;
+      if (restartPromise) {
+        await restartPromise;
+        return;
       }
-      await restartCompilerDaemon(miryoExe);
-      await startClient();
-      vscode.window.showInformationMessage("Maho language server restarted.");
+      restartPromise = performRestart().finally(() => {
+        restartPromise = undefined;
+      });
+      await restartPromise;
     }),
     vscode.commands.registerCommand(
       "maho.showReferences",

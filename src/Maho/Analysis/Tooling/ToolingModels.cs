@@ -50,7 +50,8 @@ public sealed record CompletionItemInfo(
     string Kind,
     string? Detail = null,
     string? Documentation = null,
-    string? InsertText = null);
+    string? InsertText = null,
+    string? SortText = null);
 
 /// <summary>
 /// Serializable DTO for Signature Help / Parameter Info.

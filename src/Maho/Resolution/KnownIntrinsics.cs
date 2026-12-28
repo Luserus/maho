@@ -76,7 +76,7 @@ internal static class KnownIntrinsics
     public const string Struct = "Struct";
     public const string Enum = "Enum";
     public const string Function = "Function";
-    public const string Delegate = "Delegate";
+    public const string Method = "Method";
     public const string Tuple = "Tuple";
 
     // Pointer and Reference
@@ -139,10 +139,6 @@ internal static class KnownIntrinsics
     public const string OpUnaryPositive = "UnaryPositive";
     public const string OpLogicalNot = "LogicalNot";
     public const string OpBitwiseNot = "BitwiseNot";
-    public const string OpPrefixIncrement = "PrefixIncrement";
-    public const string OpPostfixIncrement = "PostfixIncrement";
-    public const string OpPrefixDecrement = "PrefixDecrement";
-    public const string OpPostfixDecrement = "PostfixDecrement";
 
     public const string OpAddressOf = "AddressOf";
     public const string OpAddressOfMut = "AddressOfMut";
@@ -155,7 +151,6 @@ internal static class KnownIntrinsics
     public const string OpGenericGetMut = "GenericGetMut";
     public const string OpGenericSet = "GenericSet";
 
-    public const string OpAssignment = "Assignment";
     public const string OpAdditionAssignment = "AdditionAssignment";
     public const string OpSubtractionAssignment = "SubtractionAssignment";
     public const string OpMultiplicationAssignment = "MultiplicationAssignment";
@@ -309,7 +304,7 @@ internal static class KnownIntrinsics
         Bool, Char, Str, Never,
         Layout, Sized, Unsized, Managed, Unmanaged,
         Transfer, Move, Copy,
-        Object, Class, Struct, Enum, Function, Delegate, Tuple,
+        Object, Class, Struct, Enum, Function, Method, Tuple,
         Pointer, MutablePointer, Reference, MutableReference, ManagedReference, MutableManagedReference, Metadata,
         Slice, Array, Optional, Throwable,
         Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, SteppingRange, SteppingRangeInclusive
@@ -355,11 +350,9 @@ internal static class KnownIntrinsics
         OpLessThan, OpLessThanOrEqual, OpGreaterThan, OpGreaterThanOrEqual,
         OpLogicalAnd, OpLogicalOr,
         OpUnaryNegation, OpUnaryPositive, OpLogicalNot, OpBitwiseNot,
-        OpPrefixIncrement, OpPostfixIncrement, OpPrefixDecrement, OpPostfixDecrement,
         OpAddressOf, OpAddressOfMut, OpDereference, OpIndirectMemberAccess, OpIndirectMemberAccessMut,
         OpIndexerGetter, OpIndexerSetter,
         OpGenericGet, OpGenericGetMut, OpGenericSet,
-        OpAssignment,
         OpAdditionAssignment, OpSubtractionAssignment, OpMultiplicationAssignment,
         OpDivisionAssignment, OpRemainderAssignment,
         OpBitwiseAndAssignment, OpBitwiseOrAssignment, OpBitwiseXorAssignment,
@@ -416,10 +409,6 @@ internal static class KnownIntrinsics
             case OpUnaryPositive: kind = OperatorKind.UnaryPositive; return true;
             case OpLogicalNot: kind = OperatorKind.LogicalNot; return true;
             case OpBitwiseNot: kind = OperatorKind.BitwiseNot; return true;
-            case OpPrefixIncrement: kind = OperatorKind.PrefixIncrement; return true;
-            case OpPostfixIncrement: kind = OperatorKind.PostfixIncrement; return true;
-            case OpPrefixDecrement: kind = OperatorKind.PrefixDecrement; return true;
-            case OpPostfixDecrement: kind = OperatorKind.PostfixDecrement; return true;
             case OpAddressOf: kind = OperatorKind.AddressOf; return true;
             case OpAddressOfMut: kind = OperatorKind.AddressOfMut; return true;
             case OpDereference: kind = OperatorKind.Dereference; return true;
@@ -430,7 +419,6 @@ internal static class KnownIntrinsics
             case OpGenericGet: kind = OperatorKind.GenericGet; return true;
             case OpGenericGetMut: kind = OperatorKind.GenericGetMut; return true;
             case OpGenericSet: kind = OperatorKind.GenericSet; return true;
-            case OpAssignment: kind = OperatorKind.Assignment; return true;
             case OpAdditionAssignment: kind = OperatorKind.AdditionAssignment; return true;
             case OpSubtractionAssignment: kind = OperatorKind.SubtractionAssignment; return true;
             case OpMultiplicationAssignment: kind = OperatorKind.MultiplicationAssignment; return true;
@@ -534,10 +522,6 @@ internal static class KnownIntrinsics
         OperatorKind.UnaryPositive => OpUnaryPositive,
         OperatorKind.LogicalNot => OpLogicalNot,
         OperatorKind.BitwiseNot => OpBitwiseNot,
-        OperatorKind.PrefixIncrement => OpPrefixIncrement,
-        OperatorKind.PostfixIncrement => OpPostfixIncrement,
-        OperatorKind.PrefixDecrement => OpPrefixDecrement,
-        OperatorKind.PostfixDecrement => OpPostfixDecrement,
         OperatorKind.AddressOf => OpAddressOf,
         OperatorKind.AddressOfMut => OpAddressOfMut,
         OperatorKind.Dereference => OpDereference,
@@ -548,7 +532,6 @@ internal static class KnownIntrinsics
         OperatorKind.GenericGet => OpGenericGet,
         OperatorKind.GenericGetMut => OpGenericGetMut,
         OperatorKind.GenericSet => OpGenericSet,
-        OperatorKind.Assignment => OpAssignment,
         OperatorKind.AdditionAssignment => OpAdditionAssignment,
         OperatorKind.SubtractionAssignment => OpSubtractionAssignment,
         OperatorKind.MultiplicationAssignment => OpMultiplicationAssignment,
@@ -698,7 +681,7 @@ internal static class KnownIntrinsics
             case Struct: kind = IntrinsicTypeKind.Struct; return true;
             case Enum: kind = IntrinsicTypeKind.Enum; return true;
             case Function: kind = IntrinsicTypeKind.Function; return true;
-            case Delegate: kind = IntrinsicTypeKind.Delegate; return true;
+            case Method: kind = IntrinsicTypeKind.Method; return true;
             case Tuple: kind = IntrinsicTypeKind.Tuple; return true;
             case Pointer: kind = IntrinsicTypeKind.Pointer; return true;
             case MutablePointer: kind = IntrinsicTypeKind.MutablePointer; return true;
@@ -759,7 +742,7 @@ internal static class KnownIntrinsics
         IntrinsicTypeKind.Struct => Struct,
         IntrinsicTypeKind.Enum => Enum,
         IntrinsicTypeKind.Function => Function,
-        IntrinsicTypeKind.Delegate => Delegate,
+        IntrinsicTypeKind.Method => Method,
         IntrinsicTypeKind.Tuple => Tuple,
         IntrinsicTypeKind.Pointer => Pointer,
         IntrinsicTypeKind.MutablePointer => MutablePointer,
@@ -975,7 +958,7 @@ internal enum IntrinsicTypeKind : byte
     Struct,
     Enum,
     Function,
-    Delegate,
+    Method,
     Tuple,
     Pointer,
     MutablePointer,

@@ -16,6 +16,7 @@ internal sealed class PropertySymbol : Symbol
 
     public SymbolHandle? GetterReceiver { get; internal set; }
     public SymbolHandle? SetterReceiver { get; internal set; }
+    public SymbolHandle? SetterValueParameter { get; internal set; }
 
     public FunctionFlags GetterFlags { get; internal set; }
     public FunctionFlags SetterFlags { get; internal set; }

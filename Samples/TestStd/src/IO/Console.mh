@@ -439,6 +439,12 @@ public struct Console
         };
     }
 
+    public func ReadLine(message: Str&) -> String?
+    {
+        Console.Write(message);
+        return Console.ReadLine();
+    }
+
     public func ReadLineOrEmpty() -> String
     {
         return match (Console.ReadLine())

@@ -1,10 +1,23 @@
 namespace Std;
 
 [IntrinsicType("MutableReference")]
-public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
+public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
 {
-    public address: NUInt;
-    public metadata: Metadata<T>;
+    address: NUInt;
+    metadata: Metadata<T>;
+
+    public Address: NUInt => address;
+    public Metadata: Metadata<T> => metadata;
+
+    public unsafeonly func SetAddress(this mut&, address: NUInt) -> ()
+    {
+        this->address = address;
+    }
+
+    public unsafeonly func SetMetadata(this mut&, metadata: Metadata<T>) -> ()
+    {
+        this->metadata = metadata;
+    }
 
     [IntrinsicFunction("MutableReference.Deref()")]
     func Deref.Deref(this&) -> T mut&;

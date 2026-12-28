@@ -50,6 +50,28 @@ internal sealed partial class IlLowerer
                                 placeType = res.GetExpressionType(id) ?? TypeRef.Unresolved;
                             return true;
                         }
+                        if (handle.Kind == SymbolKind.Field && res.GetFieldSymbol(handle) is { } fs)
+                        {
+                            var fTok = ResolveFieldToken(s.Ctx, handle);
+                            if (!fTok.IsNull)
+                            {
+                                placeType = fs.Type;
+                                if (fs.Flags.HasFlag(VariableFlags.Static))
+                                {
+                                    place = EilPlace.Global(fTok);
+                                    return true;
+                                }
+                                if (s.VarSlots.TryGetValue("this", out uint thisSlot))
+                                {
+                                    var thisType = s.VarTypes.TryGetValue(thisSlot, out var tt) ? tt : TypeRef.Unresolved;
+                                    bool isRefThis = thisType.SpecialType is ReferenceSemanticType or ManagedReferenceSemanticType or PointerSemanticType;
+                                    place = isRefThis
+                                        ? EilPlace.Var(thisSlot, EilPlaceProj.DerefRef(), EilPlaceProj.Field(fTok))
+                                        : EilPlace.Var(thisSlot, EilPlaceProj.Field(fTok));
+                                    return true;
+                                }
+                            }
+                        }
                         if (handle.Kind == SymbolKind.GlobalVariable && s.Ctx.SymbolTokens.TryGetValue(handle, out var gTok))
                         {
                             place = EilPlace.Global(gTok);

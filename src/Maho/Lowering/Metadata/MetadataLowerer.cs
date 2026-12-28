@@ -963,14 +963,14 @@ internal sealed class MetadataLowerer
                     var rawFlags = isSetter ? prop.SetterFlags : prop.GetterFlags;
                     var eAcc = AccessibilityExtensions.FromFunctionFlags(rawFlags, isTopLevel: false);
                     var eFlags = MapFuncFlags(rawFlags, eAcc);
-                    if (acc.Body is not FunctionEmptyBody)
+                    if (acc.Body is not FunctionEmptyBody || prop.BackingField is not null)
                         eFlags |= EishoCodec.FuncFlags.HasBody;
 
                     uint firstParam = (uint)b.ParamDefs.Count;
                     bool isStaticAccessor = rawFlags.HasFlag(FunctionFlags.Static) || prop.Flags.HasFlag(FunctionFlags.Static);
                     if (!isStaticAccessor && prop.Parent is { } recvOwner)
                     {
-                        var recvType = TypeRef.Reference(TypeRef.Resolved(recvOwner), isSetter);
+                        var recvType = TypeRef.Reference(ResolvePropertyReceiverTarget(res, recvOwner), isSetter);
                         b.ParamDefs.Add(new ParamDefRow
                         {
                             NameStr = opts.IncludeParamNames ? b.Strings.Add("this") : 0,
@@ -992,7 +992,7 @@ internal sealed class MetadataLowerer
                     var accParamWriters = new List<Action<TypeSignatureEncoder>>();
                     if (!isStaticAccessor && prop.Parent is { } recvOwnerSig)
                     {
-                        var recvTypeSig = TypeRef.Reference(TypeRef.Resolved(recvOwnerSig), isSetter);
+                        var recvTypeSig = TypeRef.Reference(ResolvePropertyReceiverTarget(res, recvOwnerSig), isSetter);
                         accParamWriters.Add(e => WriteType(ctx, e, recvTypeSig, isMethod: true));
                     }
                     if (isSetter)
@@ -2056,6 +2056,11 @@ internal sealed class MetadataLowerer
         return refTok;
     }
 
+    internal static TypeRef ResolvePropertyReceiverTarget(ResolutionContext res, SymbolHandle owner)
+        => res.GetExtensionSymbol(owner)?.TargetTypeRef is { IsResolved: true } extTarget
+            ? extTarget
+            : TypeRef.Resolved(owner);
+
     internal static MetaToken ResolvePropertyAccessorToken(LoweringContext ctx, SymbolHandle propHandle, bool isSetter)
     {
         if (ctx.PropertyAccessors.TryGetValue(propHandle, out var accs))
@@ -2066,7 +2071,31 @@ internal sealed class MetadataLowerer
             return MetaToken.Null;
 
         var ownerTok = prop.Parent is { } ph ? ResolveOwnerToken(ctx, ph) : MetaToken.Null;
-        string[] ownerPath = BuildOwnerPath(ctx.Resolution, prop.Parent);
+        bool isStaticAccessor = (isSetter ? prop.SetterFlags : prop.GetterFlags).HasFlag(FunctionFlags.Static) || prop.Flags.HasFlag(FunctionFlags.Static);
+        var accSigEnc = new TypeSignatureEncoder();
+        var accParamWriters = new List<Action<TypeSignatureEncoder>>();
+        if (!isStaticAccessor && prop.Parent is { } recvOwnerSig)
+        {
+            var recvTypeSig = TypeRef.Reference(ResolvePropertyReceiverTarget(ctx.Resolution, recvOwnerSig), isSetter);
+            accParamWriters.Add(e => WriteType(ctx, e, recvTypeSig, isMethod: true));
+        }
+        if (isSetter && prop.Type.IsResolved)
+            accParamWriters.Add(e => WriteType(ctx, e, prop.Type, isMethod: true));
+        uint sigBlob = 0;
+        if (prop.Type.IsResolved || isSetter)
+        {
+            accSigEnc.Function(
+                EishoCallingConv.Default,
+                accParamWriters,
+                ret =>
+                {
+                    if (isSetter)
+                        ret.Tuple([]);
+                    else
+                        WriteType(ctx, ret, prop.Type, isMethod: true);
+                });
+            sigBlob = ctx.Builder.Blobs.Add(accSigEnc.ToBytes());
+        }
         string mangled = isSetter
             ? $"<set:{prop.Name.Text}>"
             : $"<get:{prop.Name.Text}>";
@@ -2074,7 +2103,7 @@ internal sealed class MetadataLowerer
         {
             Parent = ownerTok,
             NameStr = ctx.Builder.Strings.Add(mangled),
-            SignatureBlob = prop.Type.IsResolved ? EncodeType(ctx, prop.Type, isMethod: true) : 0,
+            SignatureBlob = sigBlob,
             TargetKind = (ushort)TableId.FuncDef
         });
         var prev = ctx.PropertyAccessors.TryGetValue(propHandle, out var existing) ? existing : (Getter: MetaToken.Null, Setter: MetaToken.Null);

@@ -5,9 +5,17 @@ using Std.IO;
 using Std.Runtime;
 using Std.Text;
 
-let mut sum: Int64;
+func TestLspSpeed(num: Int32) -> String
+{
+    let mut s = new String(10);
+    let p = Int32.Parse("10101")!;
 
-for (let i in new Range<Int32>(1, 20000))
-    sum += i;
+    if (p == num)
+        s.PushStr("Same");
+    else
+        s.PushStr("Not Same");
 
-Console.WriteLine(sum);
+    return s;
+}
+
+Console.WriteLine(TestLspSpeed(Int32.Parse(Console.ReadLine("Enter a number: ")![..])!));

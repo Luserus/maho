@@ -220,7 +220,7 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses a local <c>yield</c> or <c>yield break</c> statement. </summary>
-    private LocalYieldStatement ParseLocalYieldStatement()
+    private LocalYieldStatement ParseLocalYieldStatement(bool allowOmittedSemicolon = false)
     {
         var keyword = Consume();
         bool isBreak = false;
@@ -231,20 +231,20 @@ internal sealed partial class Parser
             isBreak = true;
             Consume();
         }
-        else if (CurrentToken.Kind is not TokenKind.Semicolon)
+        else if (!IsControlFlowTerminator(allowOmittedSemicolon))
         {
             expr = ParseExpression();
         }
 
-        var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after 'yield' statement", MissingTokenAnchor.AfterPrevious);
+        var semicolon = ConsumeControlFlowSemicolon(allowOmittedSemicolon, "after 'yield' statement");
         return new LocalYieldStatement(keyword, isBreak, expr, semicolon);
     }
 
 
     /// <summary> Parses a local <c>return</c> statement. </summary>
-    private LocalReturnStatement ParseLocalReturnStatement()
+    private LocalReturnStatement ParseLocalReturnStatement(bool allowOmittedSemicolon = false)
     {
-        var statement = ParseReturnStatement();
+        var statement = ParseReturnStatement(allowOmittedSemicolon);
 
         return new LocalReturnStatement(statement);
     }
@@ -253,25 +253,25 @@ internal sealed partial class Parser
     private LocalLabelStatement ParseLocalLabelStatement() => new(Consume(), Consume());
 
     /// <summary> Parses a local <c>goto</c> statement. </summary>
-    private LocalGotoStatement ParseLocalGotoStatement()
+    private LocalGotoStatement ParseLocalGotoStatement(bool allowOmittedSemicolon = false)
     {
         var keyword = Consume();
         var identifier = ExpectIdentifierToken("after 'goto'");
-        var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the goto target", MissingTokenAnchor.AfterPrevious);
+        var semicolon = ConsumeControlFlowSemicolon(allowOmittedSemicolon, "after the goto target");
 
         return new LocalGotoStatement(keyword, identifier, semicolon);
     }
 
     /// <summary> Parses a shared <c>return</c> statement with an optional return expression. </summary>
-    private ReturnStatement ParseReturnStatement()
+    private ReturnStatement ParseReturnStatement(bool allowOmittedSemicolon = false)
     {
         var returnKeyword = Consume();
         Expression? expression = null;
 
-        if (CurrentToken.Kind is not TokenKind.Semicolon)
+        if (!IsControlFlowTerminator(allowOmittedSemicolon))
             expression = ParseExpectedExpression("after 'return'", MissingTokenAnchor.AfterPrevious);
 
-        var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the return statement", MissingTokenAnchor.AfterPrevious);
+        var semicolon = ConsumeControlFlowSemicolon(allowOmittedSemicolon, "after the return statement");
 
         return new ReturnStatement(returnKeyword, expression, semicolon);
     }
@@ -284,23 +284,36 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses a local <c>throw</c> statement. </summary>
-    private LocalThrowStatement ParseLocalThrowStatement()
+    private LocalThrowStatement ParseLocalThrowStatement(bool allowOmittedSemicolon = false)
     {
-        var statement = ParseThrowStatement();
+        var statement = ParseThrowStatement(allowOmittedSemicolon);
         return new LocalThrowStatement(statement);
     }
 
     /// <summary> Parses a shared <c>throw</c> statement with an optional thrown expression. </summary>
-    private ThrowStatement ParseThrowStatement()
+    private ThrowStatement ParseThrowStatement(bool allowOmittedSemicolon = false)
     {
         var throwKeyword = Consume();
         Expression? expression = null;
 
-        if (CurrentToken.Kind is not TokenKind.Semicolon)
+        if (!IsControlFlowTerminator(allowOmittedSemicolon))
             expression = ParseExpectedExpression("after 'throw'", MissingTokenAnchor.AfterPrevious);
 
-        var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the throw statement", MissingTokenAnchor.AfterPrevious);
+        var semicolon = ConsumeControlFlowSemicolon(allowOmittedSemicolon, "after the throw statement");
 
         return new ThrowStatement(throwKeyword, expression, semicolon);
+    }
+
+    private bool IsControlFlowTerminator(bool allowOmittedSemicolon) =>
+        CurrentToken.Kind is TokenKind.Semicolon ||
+        (allowOmittedSemicolon && CurrentToken.Kind is TokenKind.Comma or TokenKind.RightBrace);
+
+    private Token ConsumeControlFlowSemicolon(bool allowOmittedSemicolon, string afterContext)
+    {
+        if (CurrentToken.Kind is TokenKind.Semicolon)
+            return Consume();
+        if (allowOmittedSemicolon && CurrentToken.Kind is TokenKind.Comma or TokenKind.RightBrace)
+            return CreateMissingTokenAt(PreviousToken.Span.End, text);
+        return ExpectToken(TokenKind.Semicolon, "';'", afterContext, MissingTokenAnchor.AfterPrevious);
     }
 }

@@ -57,18 +57,17 @@ internal readonly struct SymbolPart : IEquatable<SymbolPart>
     public override bool Equals(object? obj) => obj is SymbolPart other && Equals(other);
 
     /// <summary>Computes a hash code combining arity, syntax context, and identifier characters.</summary>
-    public override int GetHashCode()
+    public override int GetHashCode() =>
+        HashCode.Combine(Arity, SyntaxContext, string.GetHashCode(AsSpan(), StringComparison.Ordinal));
+
+    /// <summary>Zero-allocation equality comparer matching <see cref="SymbolPart"/> identifier text regardless of arity or hygiene context.</summary>
+    public sealed class NameOnlyComparer : System.Collections.Generic.IEqualityComparer<SymbolPart>
     {
-        var hash = new HashCode();
-        var value = AsSpan();
+        public static readonly NameOnlyComparer Instance = new();
+        private NameOnlyComparer() { }
 
-        hash.Add(Arity);
-        hash.Add(SyntaxContext);
-
-        foreach (char ch in value)
-            hash.Add(ch);
-
-        return hash.ToHashCode();
+        public bool Equals(SymbolPart x, SymbolPart y) => x.MatchesName(y);
+        public int GetHashCode(SymbolPart obj) => string.GetHashCode(obj.AsSpan(), StringComparison.Ordinal);
     }
 
     public string Text => literal ?? source!.ToString(span);

@@ -83,8 +83,6 @@ public enum TokenKind
     MultiLineComment, // /* */
 
     // Combined operators for special functions and expression support
-    PlusPlus,           // '++'
-    MinusMinus,         // '--'
     PlusEquals,                    // '+='
     MinusEquals,                   // '-='
     AsteriskEquals,                // '*='

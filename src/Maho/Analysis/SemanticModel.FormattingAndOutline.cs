@@ -12,37 +12,517 @@ namespace Maho;
 public sealed partial class SemanticModel
 {
     /// <summary> Formats a resolved <see cref="Symbol"/> into a human-readable hover signature string. </summary>
-    private string FormatSymbolHover(Symbol symbol)
+    private string FormatSymbolHover(Symbol symbol, Dictionary<SymbolHandle, TypeRef>? typeArgs = null)
     {
         var ctx = Compilation.Context;
         return symbol switch
         {
-            FunctionSymbol f => FormatCallableHover(f, f.GenericParameters, f.Parameters, f.ReturnType, f.Flags.HasFlag(FunctionFlags.Literal)),
-            MethodSymbol m => FormatCallableHover(m, m.GenericParameters, m.Parameters, m.ReturnType, m.Flags.HasFlag(FunctionFlags.Literal)),
+            FunctionSymbol f => FormatCallableHover(f, f.GenericParameters, f.Parameters, f.ReturnType, f.Flags.HasFlag(FunctionFlags.Literal), typeArgs),
+            MethodSymbol m => FormatCallableHover(m, m.GenericParameters, m.Parameters, m.ReturnType, m.Flags.HasFlag(FunctionFlags.Literal), typeArgs),
             TypeSymbol t => t.SynthesizedClosureSignature is { } sig
-                ? $"(closure) closure({string.Join(", ", sig.ParameterTypes.Select(FormatHoverType))}) -> {FormatHoverType(sig.ReturnType)}"
-                : $"{(t.TypeKind != Resolution.TypeKind.Class && t.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{t.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(t, ctx, includeModule: true)}{FormatGenericParameterList(t.GenericParameters)}{FormatWhereClauses(t.GenericParameters)}",
-            NestedTypeSymbol nt => $"{(nt.TypeKind != Resolution.TypeKind.Class && nt.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters)}{FormatWhereClauses(nt.GenericParameters)}",
-            GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, g.Type, ResolutionContext.GetQualifiedSymbolName(g, ctx, includeModule: true))}",
-            LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, lv.Type, lv.Name.Text)}",
-            ConstantSymbol c => $"(constant) {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}: {FormatHoverType(c.Type)}",
-            FieldSymbol fld => $"(field) {FormatVariableDeclaration(fld.Flags, fld.Type, ResolutionContext.GetQualifiedSymbolName(fld, ctx, includeModule: true))}",
-            ParameterSymbol p => $"(parameter) {FormatParameterDeclaration(p, includeReceiverType: true)}",
-            PropertySymbol prop => $"(property) {ResolutionContext.GetQualifiedSymbolName(prop, ctx, includeModule: true)}: {FormatHoverType(prop.Type)}",
+                ? $"(closure) closure({string.Join(", ", sig.ParameterTypes.Select(pt => FormatHoverTypeSub(pt, typeArgs)))}) -> {FormatHoverTypeSub(sig.ReturnType, typeArgs)}"
+                : $"{(t.TypeKind != Resolution.TypeKind.Class && t.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{t.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(t, ctx, includeModule: true)}{FormatGenericParameterList(t.GenericParameters, typeArgs)}{FormatWhereClauses(t.GenericParameters, typeArgs)}",
+            NestedTypeSymbol nt => $"{(nt.TypeKind != Resolution.TypeKind.Class && nt.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters, typeArgs)}{FormatWhereClauses(nt.GenericParameters, typeArgs)}",
+            GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, ApplyHoverSub(g.Type, typeArgs), ResolutionContext.GetQualifiedSymbolName(g, ctx, includeModule: true))}",
+            LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, ApplyHoverSub(lv.Type, typeArgs), lv.Name.Text)}",
+            ConstantSymbol c => $"(constant) {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}: {FormatHoverTypeSub(c.Type, typeArgs)}",
+            FieldSymbol fld => $"(field) {FormatVariableDeclaration(fld.Flags, ApplyHoverSub(fld.Type, typeArgs), FormatHoverSymbolName(fld, typeArgs))}",
+            ParameterSymbol p => $"(parameter) {FormatParameterDeclaration(p, includeReceiverType: true, typeArgs: typeArgs)}",
+            PropertySymbol prop => $"(property) {FormatHoverSymbolName(prop, typeArgs)}: {FormatHoverTypeSub(prop.Type, typeArgs)}",
             EnumVariantSymbol ev => $"(variant) {ResolutionContext.GetQualifiedSymbolName(ev, ctx, includeModule: true)}",
-            UnionVariantSymbol uv => $"(variant) {(uv.ContainingType != default ? $"{ResolutionContext.GetQualifiedSymbolName(uv.ContainingType, ctx, includeModule: true)}.{uv.Name.Text}" : uv.Name.Text)}: {FormatHoverType(uv.Type)}",
+            UnionVariantSymbol uv => $"(variant) {(uv.ContainingType != default ? $"{ResolutionContext.GetQualifiedSymbolName(uv.ContainingType, ctx, includeModule: true)}.{uv.Name.Text}" : uv.Name.Text)}: {FormatHoverTypeSub(uv.Type, typeArgs)}",
             MacroSymbol macro => $"(macro) ${macro.Name.Text}",
             ProcMacroSymbol pm => FormatProcMacroSignature(pm),
             GenericParameterSymbol gp => FormatGenericParameterHover(gp),
             AttributeSymbol attr => $"attribute {ResolutionContext.GetQualifiedSymbolName(attr, ctx, includeModule: true)}",
             NestedAttributeSymbol nattr => $"attribute {ResolutionContext.GetQualifiedSymbolName(nattr, ctx, includeModule: true)}",
-            ExtensionSymbol ext => $"extension{FormatGenericParameterList(ext.GenericParameters)} {FormatHoverType(ext.TargetTypeRef)}{FormatWhereClauses(ext.GenericParameters)}",
+            ExtensionSymbol ext => $"extension{FormatGenericParameterList(ext.GenericParameters, typeArgs)} {FormatHoverTypeSub(ext.TargetTypeRef, typeArgs)}{FormatWhereClauses(ext.GenericParameters, typeArgs)}",
             AliasSymbol a => a.IsAbstractAssociatedType
-                ? $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters)}{(a.AssociatedBounds.Count > 0 ? $" : {string.Join(", ", a.AssociatedBounds.Select(b => FormatHoverType(b)))}" : "")}{FormatWhereClauses(a.GenericParameters)}"
-                : $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters)}{FormatWhereClauses(a.GenericParameters)} = {FormatHoverType(a.Target)}",
+                ? $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters, typeArgs)}{(a.AssociatedBounds.Count > 0 ? $" : {string.Join(", ", a.AssociatedBounds.Select(b => FormatHoverTypeSub(b, typeArgs)))}" : "")}{FormatWhereClauses(a.GenericParameters, typeArgs)}"
+                : $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters, typeArgs)}{FormatWhereClauses(a.GenericParameters, typeArgs)} = {FormatHoverTypeSub(a.Target, typeArgs)}",
             LabelSymbol lbl => $"(label) {lbl.Name.Text}",
             _ => symbol.Name.Text
         };
+    }
+
+    private static TypeRef ApplyHoverSub(TypeRef type, Dictionary<SymbolHandle, TypeRef>? typeArgs) =>
+        typeArgs is { Count: > 0 } ? type.Substitute(typeArgs) : type;
+
+    private string FormatHoverTypeSub(TypeRef type, Dictionary<SymbolHandle, TypeRef>? typeArgs, HoverTypeVerbosity verbosity = HoverTypeVerbosity.Full) =>
+        FormatHoverType(ApplyHoverSub(type, typeArgs), verbosity);
+
+    /// <summary> Builds concrete generic type substitutions for a hover site from receiver type, extension target, constructor target, index/operator sites, explicit generic arguments, and call-site argument inference. </summary>
+    private Dictionary<SymbolHandle, TypeRef>? BuildHoverTypeSubstitutions(SyntaxNode node, List<SyntaxNode> ancestors, Symbol symbol)
+    {
+        var ctx = Compilation.Context;
+        var subs = new Dictionary<SymbolHandle, TypeRef>();
+
+        MemberAccessExpression? maSite = node as MemberAccessExpression;
+        CallExpression? callSite = node as CallExpression;
+        ConstructorCallExpression? ctorSite = node as ConstructorCallExpression;
+        IndexExpression? idxSite = node as IndexExpression;
+        BinaryExpression? binSite = node as BinaryExpression;
+        UnaryExpression? unarySite = node as UnaryExpression;
+        CollectionConstructorModifier? withSite = node as CollectionConstructorModifier;
+        CollectionExpression? colSite = node as CollectionExpression;
+
+        for (int i = ancestors.Count - 1; i >= 0; i--)
+        {
+            var anc = ancestors[i];
+            if (maSite is null && anc is MemberAccessExpression ma && !IsNodeWithin(node, ancestors, ma.Expression))
+                maSite = ma;
+            if (callSite is null && anc is CallExpression ce && IsNodeWithin(node, ancestors, ce.Callee))
+                callSite = ce;
+            if (ctorSite is null && anc is ConstructorCallExpression cce && !cce.Arguments.Any(a => IsNodeWithin(node, ancestors, a)))
+                ctorSite = cce;
+            if (idxSite is null && anc is IndexExpression ie && !IsNodeWithin(node, ancestors, ie.Expression) && !ie.Arguments.Any(a => IsNodeWithin(node, ancestors, a)))
+                idxSite = ie;
+            if (binSite is null && anc is BinaryExpression be && !IsNodeWithin(node, ancestors, be.LeftExpression) && !IsNodeWithin(node, ancestors, be.RightExpression))
+                binSite = be;
+            if (unarySite is null && anc is UnaryExpression ue && !IsNodeWithin(node, ancestors, ue.Operand))
+                unarySite = ue;
+            if (withSite is null && anc is CollectionConstructorModifier wm && !wm.Arguments.Any(a => IsNodeWithin(node, ancestors, a)))
+                withSite = wm;
+            if (colSite is null && anc is CollectionExpression col)
+                colSite = col;
+        }
+
+        // Check owning ExtensionSymbol (e.g. `extension<R> String : IndexerGetter<R, Str&>` or `extension<T> Range<T, T> : Iterable<T, ...>`)
+        ExtensionSymbol? ownerExt = null;
+        if (symbol.EnclosingScope?.OwnerSymbol is { Kind: SymbolKind.Extension } extH && ctx.GetSymbol(extH) is ExtensionSymbol es)
+            ownerExt = es;
+        else if (symbol is MethodSymbol msExt && msExt.Parent is { Kind: SymbolKind.Extension } pExtH && ctx.GetSymbol(pExtH) is ExtensionSymbol es2)
+            ownerExt = es2;
+
+        // 1. Owner generic type substitutions (from receiver / collection / constructor / unary / index / binary / call target)
+        SymbolHandle ownerHandle = symbol switch
+        {
+            MethodSymbol m when m.Parent is { } mp && mp != default => mp,
+            PropertySymbol p when p.Parent is { } pp && pp != default => pp,
+            FieldSymbol f when f.Parent is { } fp && fp != default => fp,
+            EnumVariantSymbol ev when ev.ContainingType != default => ev.ContainingType,
+            UnionVariantSymbol uv when uv.ContainingType != default => uv.ContainingType,
+            NestedTypeSymbol nt when nt.Parent is { } ntp && ntp != default => ntp,
+            _ => default
+        };
+
+        TypeRef? receiverType = null;
+        if (symbol is MethodSymbol or PropertySymbol or FieldSymbol or EnumVariantSymbol or UnionVariantSymbol or NestedTypeSymbol)
+        {
+            if (withSite is not null && colSite is not null && ExpressionTypes.TryGetValue(colSite, out var wColTy))
+                receiverType = wColTy;
+            else if (colSite is not null && ExpressionTypes.TryGetValue(colSite, out var colTy))
+                receiverType = colTy;
+            else if (ctorSite is not null && ExpressionTypes.TryGetValue(ctorSite, out var ctorTy))
+                receiverType = ctorTy;
+            else if (maSite?.Expression is not null && ExpressionTypes.TryGetValue(maSite.Expression, out var maRecvTy))
+                receiverType = maRecvTy;
+            else if (idxSite?.Expression is not null && ExpressionTypes.TryGetValue(idxSite.Expression, out var idxRecvTy))
+                receiverType = idxRecvTy;
+            else if (binSite?.LeftExpression is not null && ExpressionTypes.TryGetValue(binSite.LeftExpression, out var binRecvTy))
+                receiverType = binRecvTy;
+            else if (unarySite?.Operand is not null && ExpressionTypes.TryGetValue(unarySite.Operand, out var unRecvTy))
+                receiverType = unRecvTy;
+            else if (callSite?.Callee is not null && ExpressionTypes.TryGetValue(callSite.Callee, out var callRecvTy))
+                receiverType = callRecvTy;
+        }
+
+        if (ownerHandle != default && receiverType is { IsError: false, IsUnresolved: false } rt && ctx.GetSymbol(ctx.UnwrapAlias(ownerHandle)) is { } ownerSym)
+        {
+            var targetOwner = ctx.UnwrapAlias(ownerHandle);
+            var candidate = rt;
+            var matched = default(TypeRef);
+            for (int depth = 0; depth < 8; depth++)
+            {
+                var unwrapped = UnwrapHoverReceiverType(candidate);
+                if (ctx.GetType(unwrapped) is { } candH && ctx.UnwrapAlias(candH) == targetOwner)
+                {
+                    matched = unwrapped;
+                    break;
+                }
+                if (unwrapped.SpecialType is FunctionSemanticType fnCand &&
+                    ownerSym is TypeSymbol ots &&
+                    ctx.DiscoveredIntrinsics.TryGet(fnCand.IsMethod ? IntrinsicTypeKind.Method : IntrinsicTypeKind.Function, out var intrFnH) &&
+                    ctx.UnwrapAlias(intrFnH) == targetOwner)
+                {
+                    matched = unwrapped;
+                    break;
+                }
+                if (!TryResolveArrowDerefTarget(ctx, candidate, out var next))
+                    break;
+                candidate = next;
+            }
+
+            if (!matched.IsError && !matched.IsUnresolved && matched.SpecialType is not null)
+            {
+                foreach (var (k, v) in BuildGenericSubstitutionsForType(ownerSym, matched, ctx))
+                {
+                    if (!v.IsError && !v.IsUnresolved && !v.IsInferred)
+                        subs[k] = v;
+                }
+            }
+        }
+
+        // 1b. Extension generic parameter substitutions from receiver vs extension target type
+        if (ownerExt is { GenericParameters.Count: > 0 } extOwner &&
+            receiverType is { IsError: false, IsUnresolved: false } extRt &&
+            !extOwner.TargetTypeRef.IsError && !extOwner.TargetTypeRef.IsUnresolved)
+        {
+            var extGpSet = new HashSet<SymbolHandle>(extOwner.GenericParameters);
+            var targetH = ctx.GetType(UnwrapHoverReceiverType(extOwner.TargetTypeRef));
+            var candidate = extRt;
+            for (int depth = 0; depth < 8; depth++)
+            {
+                var unwrapped = UnwrapHoverReceiverType(candidate);
+                if (targetH is not null && ctx.GetType(unwrapped) is { } candH && ctx.UnwrapAlias(candH) == ctx.UnwrapAlias(targetH.Value))
+                {
+                    UnifyHoverType(extOwner.TargetTypeRef, unwrapped, extGpSet, subs);
+                    break;
+                }
+                if (targetH is null)
+                {
+                    UnifyHoverType(extOwner.TargetTypeRef, unwrapped, extGpSet, subs);
+                    break;
+                }
+                if (!TryResolveArrowDerefTarget(ctx, candidate, out var next))
+                    break;
+                candidate = next;
+            }
+        }
+
+        // 2. Direct hover on a TypeSymbol / NestedTypeSymbol at a ConstructorCallExpression or static member access site
+        if (symbol is TypeSymbol or NestedTypeSymbol)
+        {
+            IReadOnlyList<SymbolHandle> typeGps = symbol switch
+            {
+                TypeSymbol ts => ts.GenericParameters,
+                NestedTypeSymbol nts => nts.GenericParameters,
+                _ => []
+            };
+            if (typeGps.Count > 0)
+            {
+                TypeRef? concreteSelf = null;
+                if (ctorSite is not null && ExpressionTypes.TryGetValue(ctorSite, out var cTy))
+                    concreteSelf = UnwrapHoverReceiverType(cTy);
+                else if (maSite is not null && maSite.Expression is not null && ExpressionTypes.TryGetValue(maSite.Expression, out var mTy))
+                    concreteSelf = UnwrapHoverReceiverType(mTy);
+
+                if (concreteSelf is { IsError: false, IsUnresolved: false } cs &&
+                    ctx.GetType(cs) is { } csH &&
+                    ctx.UnwrapAlias(csH) == ctx.UnwrapAlias(ResolutionContext.GetHandle(symbol)))
+                {
+                    foreach (var (k, v) in BuildGenericSubstitutionsForType(symbol, cs, ctx))
+                    {
+                        if (!v.IsError && !v.IsUnresolved && !v.IsInferred)
+                            subs[k] = v;
+                    }
+                }
+            }
+        }
+
+        // 3. Method / function / extension generic parameter substitutions
+        if (symbol is FunctionSymbol or MethodSymbol)
+        {
+            IReadOnlyList<SymbolHandle> fnGps = symbol switch
+            {
+                FunctionSymbol fs => fs.GenericParameters,
+                MethodSymbol ms => ms.GenericParameters,
+                _ => []
+            };
+            IReadOnlyList<SymbolHandle> fnParams = symbol switch
+            {
+                FunctionSymbol fs => fs.Parameters,
+                MethodSymbol ms => ms.Parameters,
+                _ => []
+            };
+            TypeRef fnRet = symbol switch
+            {
+                FunctionSymbol fs => fs.ReturnType,
+                MethodSymbol ms => ms.ReturnType,
+                _ => TypeRef.Unresolved
+            };
+
+            var gpSet = new HashSet<SymbolHandle>(fnGps);
+            if (ownerExt is { GenericParameters.Count: > 0 })
+            {
+                foreach (var egp in ownerExt.GenericParameters)
+                    gpSet.Add(egp);
+            }
+            if (ownerHandle != default && ctx.GetSymbol(ctx.UnwrapAlias(ownerHandle)) is TypeSymbol ownerTs && ownerTs.GenericParameters.Count > 0)
+            {
+                foreach (var tgp in ownerTs.GenericParameters)
+                    gpSet.Add(tgp);
+            }
+
+            if (gpSet.Count > 0)
+            {
+                bool isInstanceMethod = symbol is MethodSymbol msInst && !msInst.Flags.HasFlag(FunctionFlags.Static) &&
+                    fnParams.Count > 0 && ctx.GetParameterSymbol(fnParams[0])?.IsReceiver == true;
+
+                // 3a. Indexer generic arguments from ResolvedTree (e.g. s[..] -> Get<RangeFull>)
+                if (idxSite is not null)
+                {
+                    if (ctx.ResolvedTree.TryGetIndexCallTypeArguments(idxSite, out var idxTypeArgs))
+                    {
+                        if (ownerExt is { GenericParameters.Count: > 0 } extIdx)
+                        {
+                            for (int i = 0; i < extIdx.GenericParameters.Count && i < idxTypeArgs.Count; i++)
+                            {
+                                var ta = idxTypeArgs[i];
+                                if (!ta.IsError && !ta.IsUnresolved && !ta.IsInferred && !subs.ContainsKey(extIdx.GenericParameters[i]))
+                                    subs[extIdx.GenericParameters[i]] = ta;
+                            }
+                        }
+                        else if (fnGps.Count > 0)
+                        {
+                            int startIdx = idxTypeArgs.Count > fnGps.Count ? idxTypeArgs.Count - fnGps.Count : 0;
+                            for (int i = 0; i < fnGps.Count && startIdx + i < idxTypeArgs.Count; i++)
+                            {
+                                var ta = idxTypeArgs[startIdx + i];
+                                if (!ta.IsError && !ta.IsUnresolved && !ta.IsInferred && !subs.ContainsKey(fnGps[i]))
+                                    subs[fnGps[i]] = ta;
+                            }
+                        }
+                    }
+
+                    // Always also unify index arguments and return type against the method signature
+                    UnifyCallArguments([.. idxSite.Arguments], isInstanceMethod ? 1 : 0, fnParams, gpSet, subs, ctx);
+                    if (!fnRet.IsError && !fnRet.IsUnresolved &&
+                        ExpressionTypes.TryGetValue(idxSite, out var idxRetType) &&
+                        !idxRetType.IsError && !idxRetType.IsUnresolved && !idxRetType.IsInferred)
+                    {
+                        UnifyHoverType(fnRet, idxRetType, gpSet, subs);
+                    }
+                }
+
+                // 3b. Call-site parameter & return unification (handles inferred generic functions/methods and Function.Invoke)
+                if (callSite is not null)
+                {
+                    int paramStart = 0;
+                    if (isInstanceMethod &&
+                        (maSite is null || maSite.Expression is null ||
+                         !(NodeSymbols.TryGetValue(maSite.Expression, out var recvSymH) &&
+                           ctx.GetSymbol(recvSymH) is TypeSymbol or NestedTypeSymbol or AliasSymbol)))
+                    {
+                        paramStart = 1;
+                    }
+
+                    UnifyCallArguments([.. callSite.Arguments], paramStart, fnParams, gpSet, subs, ctx);
+                    if (!fnRet.IsError && !fnRet.IsUnresolved &&
+                        ExpressionTypes.TryGetValue(callSite, out var callRetType) &&
+                        !callRetType.IsError && !callRetType.IsUnresolved && !callRetType.IsInferred)
+                    {
+                        UnifyHoverType(fnRet, callRetType, gpSet, subs);
+                    }
+                }
+
+                // 3c. Constructor call site
+                if (ctorSite is not null)
+                {
+                    UnifyCallArguments([.. ctorSite.Arguments], isInstanceMethod ? 1 : 0, fnParams, gpSet, subs, ctx);
+                    if (!fnRet.IsError && !fnRet.IsUnresolved &&
+                        ExpressionTypes.TryGetValue(ctorSite, out var ctorRetType) &&
+                        !ctorRetType.IsError && !ctorRetType.IsUnresolved && !ctorRetType.IsInferred)
+                    {
+                        UnifyHoverType(fnRet, ctorRetType, gpSet, subs);
+                    }
+                }
+
+                // 3d. Collection `with(...)` modifier
+                if (withSite is not null)
+                {
+                    UnifyCallArguments([.. withSite.Arguments], isInstanceMethod ? 1 : 0, fnParams, gpSet, subs, ctx);
+                    if (colSite is not null && !fnRet.IsError && !fnRet.IsUnresolved &&
+                        ExpressionTypes.TryGetValue(colSite, out var colRetType) &&
+                        !colRetType.IsError && !colRetType.IsUnresolved && !colRetType.IsInferred)
+                    {
+                        UnifyHoverType(fnRet, colRetType, gpSet, subs);
+                    }
+                }
+
+                // 3e. Binary operator site
+                if (binSite is not null)
+                {
+                    var binArgs = new List<Expression>(2);
+                    if (!isInstanceMethod && binSite.LeftExpression is not null)
+                        binArgs.Add(binSite.LeftExpression);
+                    if (binSite.RightExpression is not null)
+                        binArgs.Add(binSite.RightExpression);
+                    UnifyCallArguments(binArgs, isInstanceMethod ? 1 : 0, fnParams, gpSet, subs, ctx);
+                    if (!fnRet.IsError && !fnRet.IsUnresolved &&
+                        ExpressionTypes.TryGetValue(binSite, out var binRetType) &&
+                        !binRetType.IsError && !binRetType.IsUnresolved && !binRetType.IsInferred)
+                    {
+                        UnifyHoverType(fnRet, binRetType, gpSet, subs);
+                    }
+                }
+
+                // 3f. Unary operator site
+                if (unarySite is not null)
+                {
+                    var unArgs = new List<Expression>(1);
+                    if (!isInstanceMethod && unarySite.Operand is not null)
+                        unArgs.Add(unarySite.Operand);
+                    UnifyCallArguments(unArgs, isInstanceMethod ? 1 : 0, fnParams, gpSet, subs, ctx);
+                    if (!fnRet.IsError && !fnRet.IsUnresolved &&
+                        ExpressionTypes.TryGetValue(unarySite, out var unRetType) &&
+                        !unRetType.IsError && !unRetType.IsUnresolved && !unRetType.IsInferred)
+                    {
+                        UnifyHoverType(fnRet, unRetType, gpSet, subs);
+                    }
+                }
+            }
+        }
+
+        return subs.Count > 0 ? subs : null;
+    }
+
+    private void UnifyCallArguments(
+        IReadOnlyList<Expression> arguments,
+        int paramStart,
+        IReadOnlyList<SymbolHandle> fnParams,
+        HashSet<SymbolHandle> gpSet,
+        Dictionary<SymbolHandle, TypeRef> subs,
+        ResolutionContext ctx)
+    {
+        for (int pi = paramStart, ai = 0; pi < fnParams.Count; pi++)
+        {
+            if (ctx.GetParameterSymbol(fnParams[pi]) is not { } p)
+                continue;
+
+            if (p.Type.Handle is { Kind: SymbolKind.GenericParameter } varGpH &&
+                gpSet.Contains(varGpH) &&
+                ctx.GetGenericParameterSymbol(varGpH)?.IsVariadic == true)
+            {
+                if (!subs.ContainsKey(varGpH))
+                {
+                    var packElems = new List<TupleElement>();
+                    for (int k = ai; k < arguments.Count; k++)
+                    {
+                        if (!ExpressionTypes.TryGetValue(arguments[k], out var kType) ||
+                            kType.IsError || kType.IsUnresolved || kType.IsInferred)
+                        {
+                            packElems = null!;
+                            break;
+                        }
+                        var concrete = kType.SpecialType is ReferenceSemanticType kr ? kr.ElementType : kType;
+                        packElems.Add(new TupleElement(concrete, null));
+                    }
+                    if (packElems is not null)
+                        subs[varGpH] = TypeRef.Tuple(packElems);
+                }
+                break;
+            }
+
+            if (ai >= arguments.Count)
+                break;
+
+            if (ExpressionTypes.TryGetValue(arguments[ai], out var argType) &&
+                !argType.IsError && !argType.IsUnresolved && !argType.IsInferred)
+            {
+                UnifyHoverType(p.Type, argType, gpSet, subs);
+            }
+            ai++;
+        }
+    }
+
+    private static bool IsNodeWithin(SyntaxNode target, List<SyntaxNode> targetAncestors, SyntaxNode? container)
+    {
+        if (container is null)
+            return false;
+        if (ReferenceEquals(target, container))
+            return true;
+        foreach (var anc in targetAncestors)
+        {
+            if (ReferenceEquals(anc, container))
+                return true;
+        }
+        return false;
+    }
+
+    private static TypeRef UnwrapHoverReceiverType(TypeRef type)
+    {
+        while (true)
+        {
+            if (type.SpecialType is ReferenceSemanticType r)
+                type = r.ElementType;
+            else if (type.SpecialType is ManagedReferenceSemanticType mr)
+                type = mr.ElementType;
+            else if (type.SpecialType is PointerSemanticType p)
+                type = p.ElementType;
+            else if (type.SpecialType is AliasSemanticType a)
+                type = a.TargetType;
+            else
+                return type;
+        }
+    }
+
+    private static void UnifyHoverType(TypeRef pattern, TypeRef actual, HashSet<SymbolHandle> targetGps, Dictionary<SymbolHandle, TypeRef> subs)
+    {
+        if (pattern.IsError || pattern.IsUnresolved || actual.IsError || actual.IsUnresolved || actual.IsInferred)
+            return;
+
+        if (pattern.Handle is { Kind: SymbolKind.GenericParameter } gpH && targetGps.Contains(gpH))
+        {
+            if (!subs.ContainsKey(gpH))
+            {
+                var concrete = actual.SpecialType is ReferenceSemanticType ar ? ar.ElementType : actual;
+                if (!concrete.IsError && !concrete.IsUnresolved && !concrete.IsInferred)
+                    subs[gpH] = concrete;
+            }
+            return;
+        }
+
+        if (pattern.SpecialType is ReferenceSemanticType pr && actual.SpecialType is ReferenceSemanticType actRef)
+        {
+            UnifyHoverType(pr.ElementType, actRef.ElementType, targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is ReferenceSemanticType prOnly)
+        {
+            UnifyHoverType(prOnly.ElementType, actual, targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is PointerSemanticType pp && actual.SpecialType is PointerSemanticType ap)
+        {
+            UnifyHoverType(pp.ElementType, ap.ElementType, targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is OptionalSemanticType po && actual.SpecialType is OptionalSemanticType ao)
+        {
+            UnifyHoverType(po.ElementType, ao.ElementType, targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is SliceSemanticType ps && actual.SpecialType is SliceSemanticType asl)
+        {
+            UnifyHoverType(ps.ElementType, asl.ElementType, targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is ArraySemanticType pa && actual.SpecialType is ArraySemanticType aa)
+        {
+            UnifyHoverType(pa.ElementType, aa.ElementType, targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is TupleSemanticType pt && actual.SpecialType is TupleSemanticType at)
+        {
+            int count = Math.Min(pt.Elements.Count, at.Elements.Count);
+            for (int i = 0; i < count; i++)
+                UnifyHoverType(pt.Elements[i].Type, at.Elements[i].Type, targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is GenericSemanticType pg && actual.SpecialType is GenericSemanticType ag && pg.TypeArguments.Count == ag.TypeArguments.Count)
+        {
+            for (int i = 0; i < pg.TypeArguments.Count; i++)
+                UnifyHoverType(pg.TypeArguments[i], ag.TypeArguments[i], targetGps, subs);
+            return;
+        }
+        if (pattern.SpecialType is FunctionSemanticType pf && actual.SpecialType is FunctionSemanticType af)
+        {
+            UnifyHoverType(pf.ReturnType, af.ReturnType, targetGps, subs);
+            int count = Math.Min(pf.ParameterTypes.Count, af.ParameterTypes.Count);
+            for (int i = 0; i < count; i++)
+                UnifyHoverType(pf.ParameterTypes[i], af.ParameterTypes[i], targetGps, subs);
+        }
     }
 
     /// <summary> Formats a resolved <see cref="ProcMacroSymbol"/> signature for hover, completion, and signature help display. </summary>
@@ -79,16 +559,33 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Formats a function or method signature for hover display, including generic parameters and where clauses. </summary>
+    /// <summary> Formats a symbol's qualified name, substituting extension target generic parameters when present. </summary>
+    private string FormatHoverSymbolName(Symbol symbol, Dictionary<SymbolHandle, TypeRef>? typeArgs)
+    {
+        var ctx = Compilation.Context;
+        if (typeArgs is { Count: > 0 })
+        {
+            if (symbol is MethodSymbol m && m.Parent is { Kind: SymbolKind.Extension } mExtH && ctx.GetSymbol(mExtH) is ExtensionSymbol mExt)
+                return $"{FormatHoverTypeSub(mExt.TargetTypeRef, typeArgs)}.{m.Name.Text}";
+            if (symbol is PropertySymbol prop && prop.Parent is { Kind: SymbolKind.Extension } pExtH && ctx.GetSymbol(pExtH) is ExtensionSymbol pExt)
+                return $"{FormatHoverTypeSub(pExt.TargetTypeRef, typeArgs)}.{prop.Name.Text}";
+            if (symbol is FieldSymbol fld && fld.Parent is { Kind: SymbolKind.Extension } fExtH && ctx.GetSymbol(fExtH) is ExtensionSymbol fExt)
+                return $"{FormatHoverTypeSub(fExt.TargetTypeRef, typeArgs)}.{fld.Name.Text}";
+        }
+        return ResolutionContext.GetQualifiedSymbolName(symbol, ctx, includeModule: true);
+    }
+
     private string FormatCallableHover(
         Symbol callable,
         IReadOnlyList<SymbolHandle> gpHandles,
         IReadOnlyList<SymbolHandle> paramHandles,
         TypeRef returnType,
-        bool isLiteral)
+        bool isLiteral,
+        Dictionary<SymbolHandle, TypeRef>? typeArgs = null)
     {
         string kw = isLiteral ? "literal" : "func";
-        string qualName = ResolutionContext.GetQualifiedSymbolName(callable, Compilation.Context, includeModule: true);
-        return $"{kw} {qualName}{FormatGenericParameterList(gpHandles)}({FormatParameterList(paramHandles)}) -> {FormatHoverType(returnType, activeReturnVerbosity)}{FormatWhereClauses(gpHandles)}";
+        string qualName = FormatHoverSymbolName(callable, typeArgs);
+        return $"{kw} {qualName}{FormatGenericParameterList(gpHandles, typeArgs)}({FormatParameterList(paramHandles, typeArgs)}) -> {FormatHoverTypeSub(returnType, typeArgs, activeReturnVerbosity)}{FormatWhereClauses(gpHandles, typeArgs)}";
     }
 
     /// <summary> Resolves hover info for a literal expression, distinguishing the literal suffix macro from the literal value. </summary>
@@ -115,10 +612,11 @@ public sealed partial class SemanticModel
                 if (NodeSymbols.TryGetValue(litExpr, out var litSymH) &&
                     ResolveBoundSymbol(litExpr, ancestors, litSymH) is { } suffixSym)
                 {
+                    var suffixSubs = BuildHoverTypeSubstitutions(litExpr, ancestors, suffixSym);
                     hover = new HoverInfo(
                         TextSpanInfo.FromSpan(suffixSpan, SyntaxTree.SourceText),
-                        FormatSymbolHover(suffixSym),
-                        GetQualifiedSymbolType(suffixSym),
+                        FormatSymbolHover(suffixSym, suffixSubs),
+                        GetQualifiedSymbolType(suffixSym, suffixSubs),
                         GetSymbolDocumentation(suffixSym));
                     return true;
                 }
@@ -156,7 +654,7 @@ public sealed partial class SemanticModel
     /// <summary> Formats a <see cref="TypeRef"/> for hover tooltips using <paramref name="verbosity"/>. </summary>
     private string FormatHoverType(TypeRef type, HoverTypeVerbosity verbosity)
     {
-        if (type.SpecialType is FunctionSemanticType { IsDelegate: false } fn)
+        if (type.SpecialType is FunctionSemanticType { IsMethod: false } fn)
             return $"func({string.Join(", ", fn.ParameterTypes.Select(t => FormatHoverType(t, verbosity)))}) -> {FormatHoverType(fn.ReturnType, verbosity)}";
 
         return verbosity switch
@@ -168,7 +666,7 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Formats a bracketed <c>&lt;...&gt;</c> generic parameter list from the given parameter handles. </summary>
-    private string FormatGenericParameterList(IReadOnlyList<SymbolHandle> genericParameterHandles)
+    private string FormatGenericParameterList(IReadOnlyList<SymbolHandle> genericParameterHandles, Dictionary<SymbolHandle, TypeRef>? typeArgs = null)
     {
         if (genericParameterHandles.Count == 0)
             return string.Empty;
@@ -176,8 +674,23 @@ public sealed partial class SemanticModel
         var parts = new List<string>(genericParameterHandles.Count);
         foreach (var gpH in genericParameterHandles)
         {
-            if (Compilation.Context.GetGenericParameterSymbol(gpH) is { } gp)
+            if (typeArgs is not null && typeArgs.TryGetValue(gpH, out var concrete) && !concrete.IsError && !concrete.IsUnresolved)
+            {
+                if (Compilation.Context.GetGenericParameterSymbol(gpH)?.IsVariadic == true &&
+                    concrete.SpecialType is TupleSemanticType tup)
+                {
+                    foreach (var elem in tup.Elements)
+                        parts.Add(FormatHoverType(elem.Type));
+                }
+                else
+                {
+                    parts.Add(FormatHoverType(concrete));
+                }
+            }
+            else if (Compilation.Context.GetGenericParameterSymbol(gpH) is { } gp)
+            {
                 parts.Add(FormatGenericParameterSignature(gp));
+            }
         }
         return parts.Count > 0 ? $"<{string.Join(", ", parts)}>" : string.Empty;
     }
@@ -249,7 +762,7 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Formats space-separated <c>where</c> constraint clauses for all constrained generic parameters. </summary>
-    private string FormatWhereClauses(IReadOnlyList<SymbolHandle> genericParameterHandles)
+    private string FormatWhereClauses(IReadOnlyList<SymbolHandle> genericParameterHandles, Dictionary<SymbolHandle, TypeRef>? typeArgs = null)
     {
         if (genericParameterHandles.Count == 0)
             return string.Empty;
@@ -257,6 +770,8 @@ public sealed partial class SemanticModel
         var clauses = new List<string>();
         foreach (var gpH in genericParameterHandles)
         {
+            if (typeArgs is not null && typeArgs.ContainsKey(gpH))
+                continue;
             if (Compilation.Context.GetGenericParameterSymbol(gpH) is not { } gp)
                 continue;
             string single = FormatWhereClauseForParameter(gp);
@@ -291,19 +806,45 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Formats a comma-separated parameter list from the given parameter symbol handles. </summary>
-    private string FormatParameterList(IReadOnlyList<SymbolHandle> parameterHandles) =>
-        string.Join(", ", parameterHandles
-            .Select(Compilation.Context.GetParameterSymbol)
-            .Where(p => p != null)
-            .Select(p => FormatParameterDeclaration(p!, includeReceiverType: false)));
+    private string FormatParameterList(IReadOnlyList<SymbolHandle> parameterHandles, Dictionary<SymbolHandle, TypeRef>? typeArgs = null)
+    {
+        var parts = new List<string>(parameterHandles.Count);
+        foreach (var pH in parameterHandles)
+        {
+            if (Compilation.Context.GetParameterSymbol(pH) is not { } p)
+                continue;
+
+            if (!p.IsReceiver &&
+                typeArgs is not null &&
+                p.Type.Handle is { Kind: SymbolKind.GenericParameter } varGpH &&
+                Compilation.Context.GetGenericParameterSymbol(varGpH)?.IsVariadic == true &&
+                typeArgs.TryGetValue(varGpH, out var packType) &&
+                packType.SpecialType is TupleSemanticType tup)
+            {
+                if (tup.Elements.Count == 1)
+                {
+                    parts.Add($"{p.Name.Text}: {FormatHoverType(tup.Elements[0].Type, activeParamVerbosity)}");
+                }
+                else
+                {
+                    for (int i = 0; i < tup.Elements.Count; i++)
+                        parts.Add($"{p.Name.Text}{i}: {FormatHoverType(tup.Elements[i].Type, activeParamVerbosity)}");
+                }
+                continue;
+            }
+
+            parts.Add(FormatParameterDeclaration(p, includeReceiverType: false, typeArgs: typeArgs));
+        }
+        return string.Join(", ", parts);
+    }
 
     /// <summary> Formats a single parameter declaration, rendering receiver <c>this</c> variants when applicable. </summary>
-    private string FormatParameterDeclaration(ParameterSymbol p, bool includeReceiverType)
+    private string FormatParameterDeclaration(ParameterSymbol p, bool includeReceiverType, Dictionary<SymbolHandle, TypeRef>? typeArgs = null)
     {
         if (p.IsReceiver)
         {
             if (includeReceiverType)
-                return $"this: {FormatHoverType(p.Type, activeParamVerbosity)}";
+                return $"this: {FormatHoverTypeSub(p.Type, typeArgs, activeParamVerbosity)}";
 
             return p.ReceiverKind switch
             {
@@ -322,57 +863,71 @@ public sealed partial class SemanticModel
             };
         }
 
-        return $"{p.Name.Text}: {FormatHoverType(p.Type, activeParamVerbosity)}";
+        return $"{p.Name.Text}: {FormatHoverTypeSub(p.Type, typeArgs, activeParamVerbosity)}";
     }
 
     /// <summary> Returns the fully module-qualified type string for a symbol, or <see langword="null"/> if not typed. </summary>
-    private string? GetQualifiedSymbolType(Symbol symbol) => symbol switch
+    private string? GetQualifiedSymbolType(Symbol symbol, Dictionary<SymbolHandle, TypeRef>? typeArgs = null) => symbol switch
     {
-        FunctionSymbol f => FormatFunctionFirstClassType(f.ReturnType, f.Parameters, f.EnclosingScope, isDelegate: false),
-        MethodSymbol m => FormatFunctionFirstClassType(m.ReturnType, m.Parameters, m.EnclosingScope, isDelegate: !m.Flags.HasFlag(FunctionFlags.Static)),
+        FunctionSymbol f => FormatFunctionFirstClassType(ApplyHoverSub(f.ReturnType, typeArgs), f.Parameters, f.EnclosingScope, isMethod: false, typeArgs),
+        MethodSymbol m => FormatFunctionFirstClassType(ApplyHoverSub(m.ReturnType, typeArgs), m.Parameters, m.EnclosingScope, isMethod: !m.Flags.HasFlag(FunctionFlags.Static), typeArgs),
         TypeSymbol t => t.SynthesizedClosureSignature is { } sig
-            ? $"closure({string.Join(", ", sig.ParameterTypes.Select(pt => pt.ToQualifiedString(Compilation.Context, includeModule: true)))}) -> {sig.ReturnType.ToQualifiedString(Compilation.Context, includeModule: true)}"
+            ? $"closure({string.Join(", ", sig.ParameterTypes.Select(pt => ApplyHoverSub(pt, typeArgs).ToQualifiedString(Compilation.Context, includeModule: true)))}) -> {ApplyHoverSub(sig.ReturnType, typeArgs).ToQualifiedString(Compilation.Context, includeModule: true)}"
             : ResolutionContext.GetQualifiedSymbolName(t, Compilation.Context, includeModule: true),
         NestedTypeSymbol nt => ResolutionContext.GetQualifiedSymbolName(nt, Compilation.Context, includeModule: true),
-        GlobalVariableSymbol g => FormatValueSymbolQualifiedType(g.Type, g.EnclosingScope),
-        LocalVariableSymbol lv => FormatValueSymbolQualifiedType(lv.Type, lv.EnclosingScope),
-        ConstantSymbol c => c.Type.ToQualifiedString(Compilation.Context, includeModule: true),
-        FieldSymbol fld => FormatValueSymbolQualifiedType(fld.Type, fld.EnclosingScope),
-        ParameterSymbol p => FormatValueSymbolQualifiedType(p.Type, p.EnclosingScope),
-        PropertySymbol prop => FormatValueSymbolQualifiedType(prop.Type, prop.EnclosingScope),
+        GlobalVariableSymbol g => FormatValueSymbolQualifiedType(ApplyHoverSub(g.Type, typeArgs), g.EnclosingScope),
+        LocalVariableSymbol lv => FormatValueSymbolQualifiedType(ApplyHoverSub(lv.Type, typeArgs), lv.EnclosingScope),
+        ConstantSymbol c => ApplyHoverSub(c.Type, typeArgs).ToQualifiedString(Compilation.Context, includeModule: true),
+        FieldSymbol fld => FormatValueSymbolQualifiedType(ApplyHoverSub(fld.Type, typeArgs), fld.EnclosingScope),
+        ParameterSymbol p => FormatValueSymbolQualifiedType(ApplyHoverSub(p.Type, typeArgs), p.EnclosingScope),
+        PropertySymbol prop => FormatValueSymbolQualifiedType(ApplyHoverSub(prop.Type, typeArgs), prop.EnclosingScope),
         EnumVariantSymbol ev => ev.ContainingType != default
             ? ResolutionContext.GetQualifiedSymbolName(ev.ContainingType, Compilation.Context, includeModule: true)
             : null,
         _ => null
     };
 
-    /// <summary> Formats a value symbol's type, expanding first-class function or delegate types when applicable. </summary>
+    /// <summary> Formats a value symbol's type, expanding first-class function or method types when applicable. </summary>
     private string FormatValueSymbolQualifiedType(TypeRef type, Scope scope)
     {
         if (type.SpecialType is FunctionSemanticType fn)
-            return FormatFunctionFirstClassType(fn.ReturnType, fn.ParameterTypes, scope, fn.IsDelegate);
+            return FormatFunctionFirstClassType(fn.ReturnType, fn.ParameterTypes, scope, fn.IsMethod);
 
         return type.ToQualifiedString(Compilation.Context, includeModule: true);
     }
 
-    /// <summary> Formats a callable symbol's signature as a qualified <c>Function&lt;...&gt;</c> or <c>Delegate&lt;...&gt;</c> type. </summary>
-    private string FormatFunctionFirstClassType(TypeRef returnType, IReadOnlyList<SymbolHandle> parameterHandles, Scope scope, bool isDelegate)
+    /// <summary> Formats a callable symbol's signature as a qualified <c>Function&lt;...&gt;</c> or <c>Method&lt;...&gt;</c> type. </summary>
+    private string FormatFunctionFirstClassType(TypeRef returnType, IReadOnlyList<SymbolHandle> parameterHandles, Scope scope, bool isMethod, Dictionary<SymbolHandle, TypeRef>? typeArgs = null)
     {
         var paramTypes = new List<TypeRef>(parameterHandles.Count);
         foreach (var pH in parameterHandles)
         {
-            if (Compilation.Context.GetParameterSymbol(pH) is { } p)
-                paramTypes.Add(p.Type);
+            if (Compilation.Context.GetParameterSymbol(pH) is not { } p)
+                continue;
+
+            if (!p.IsReceiver &&
+                typeArgs is not null &&
+                p.Type.Handle is { Kind: SymbolKind.GenericParameter } varGpH &&
+                Compilation.Context.GetGenericParameterSymbol(varGpH)?.IsVariadic == true &&
+                typeArgs.TryGetValue(varGpH, out var packType) &&
+                packType.SpecialType is TupleSemanticType tup)
+            {
+                foreach (var elem in tup.Elements)
+                    paramTypes.Add(elem.Type);
+                continue;
+            }
+
+            paramTypes.Add(ApplyHoverSub(p.Type, typeArgs));
         }
 
-        return FormatFunctionFirstClassType(returnType, paramTypes, scope, isDelegate);
+        return FormatFunctionFirstClassType(returnType, paramTypes, scope, isMethod);
     }
 
-    /// <summary> Formats return and parameter types as a qualified <c>Function&lt;...&gt;</c> or <c>Delegate&lt;...&gt;</c> type. </summary>
-    private string FormatFunctionFirstClassType(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes, Scope scope, bool isDelegate)
+    /// <summary> Formats return and parameter types as a qualified <c>Function&lt;...&gt;</c> or <c>Method&lt;...&gt;</c> type. </summary>
+    private string FormatFunctionFirstClassType(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes, Scope scope, bool isMethod)
     {
         var ctx = Compilation.Context;
-        string intrinsicName = isDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+        string intrinsicName = isMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function;
         string fnTypeName = (ctx.DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH))
             ? ResolutionContext.GetQualifiedSymbolName(fnH, ctx, includeModule: true)
             : intrinsicName;

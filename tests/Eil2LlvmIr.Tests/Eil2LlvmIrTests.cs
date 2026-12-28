@@ -1012,6 +1012,7 @@ public sealed class Eil2LlvmIrTests
         b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, OpOrSysId = EilIntrinsicOps.TypeU64 });
         b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = f64Tok, OpOrSysId = EilIntrinsicOps.TypeF64 });
         b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u128Tok, OpOrSysId = EilIntrinsicOps.TypeU128 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = f128Tok, OpOrSysId = EilIntrinsicOps.TypeF128 });
 
         uint sigU64ToF64 = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [e => e.Nominal(u64Tok)], e => e.Nominal(f64Tok)).ToBytes());
         uint sigU128ToF128 = b.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [e => e.Nominal(u128Tok)], e => e.Nominal(f128Tok)).ToBytes());
@@ -1520,8 +1521,12 @@ public sealed class Eil2LlvmIrTests
         b.FieldDefs.SetSentinel(default);
 
         var okVariantTok = MetaToken.Make(TableId.VariantDef, 0);
-        b.VariantDefs.Add(new VariantDefRow { NameStr = b.Strings.Add("Ok"), DiscriminantOrIndex = 0, PayloadRef = u64Blob });
-        b.VariantDefs.Add(new VariantDefRow { NameStr = b.Strings.Add("Err"), DiscriminantOrIndex = 1, PayloadRef = bigBlob });
+        uint okParamIdx = (uint)b.ParamDefs.Count;
+        b.ParamDefs.Add(new ParamDefRow { NameStr = b.Strings.Add("value"), TypeBlob = u64Blob });
+        uint errParamIdx = (uint)b.ParamDefs.Count;
+        b.ParamDefs.Add(new ParamDefRow { NameStr = b.Strings.Add("error"), TypeBlob = bigBlob });
+        b.VariantDefs.Add(new VariantDefRow { NameStr = b.Strings.Add("Ok"), VariantKind = VariantKind.EnumTuple, MemberCount = 1, DiscriminantOrIndex = 0, PayloadRef = okParamIdx });
+        b.VariantDefs.Add(new VariantDefRow { NameStr = b.Strings.Add("Err"), VariantKind = VariantKind.EnumTuple, MemberCount = 1, DiscriminantOrIndex = 1, PayloadRef = errParamIdx });
 
         uint fnSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
             CallingConventionKind.Default,

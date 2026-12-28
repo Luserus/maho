@@ -77,37 +77,26 @@ internal sealed partial class ResolutionContext
         SymbolHandle targetTypeHandle,
         List<TraitConformance> destination)
     {
-        var visitedProjects = new HashSet<int>();
-        CollectFromProject(this);
+        if (conformancesByTarget.TryGetValue(targetTypeHandle, out var ownList))
+            destination.AddRange(ownList);
 
-        void CollectFromProject(ResolutionContext proj)
+        for (int i = 0; i < allReferencedProjects.Count; i++)
         {
-            if (!visitedProjects.Add(proj.ProjectId))
-                return;
-
-            if (proj.conformancesByTarget.TryGetValue(targetTypeHandle, out var localList))
+            if (allReferencedProjects[i].conformancesByTarget.TryGetValue(targetTypeHandle, out var localList))
                 destination.AddRange(localList);
-
-            foreach (var dep in proj.ReferencedProjects)
-                CollectFromProject(dep);
         }
     }
 
     private void CollectGenericExtensionConformances(List<TraitConformance> destination)
     {
-        var visitedProjects = new HashSet<int>();
-        CollectFromProject(this);
+        if (genericExtensionConformances.Count > 0)
+            destination.AddRange(genericExtensionConformances);
 
-        void CollectFromProject(ResolutionContext proj)
+        for (int i = 0; i < allReferencedProjects.Count; i++)
         {
-            if (!visitedProjects.Add(proj.ProjectId))
-                return;
-
-            if (proj.genericExtensionConformances.Count > 0)
-                destination.AddRange(proj.genericExtensionConformances);
-
-            foreach (var dep in proj.ReferencedProjects)
-                CollectFromProject(dep);
+            var list = allReferencedProjects[i].genericExtensionConformances;
+            if (list.Count > 0)
+                destination.AddRange(list);
         }
     }
 
@@ -902,7 +891,7 @@ internal sealed partial class ResolutionContext
         {
             ReferenceSemanticType r when DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH) => UnwrapAlias(refH),
             PointerSemanticType p when DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out var ptrH) => UnwrapAlias(ptrH),
-            FunctionSemanticType f when DiscoveredIntrinsics.TryGet(f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnH) => UnwrapAlias(fnH),
+            FunctionSemanticType f when DiscoveredIntrinsics.TryGet(f.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function, out var fnH) => UnwrapAlias(fnH),
             OptionalSemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH) => UnwrapAlias(optH),
             ArraySemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH) => UnwrapAlias(arrH),
             SliceSemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) => UnwrapAlias(sliceH),
@@ -934,9 +923,9 @@ internal sealed partial class ResolutionContext
         }
 
         if (t.SpecialType is FunctionSemanticType f &&
-            DiscoveredIntrinsics.TryGet(f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnH))
+            DiscoveredIntrinsics.TryGet(f.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function, out var fnH))
         {
-            string name = f.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+            string name = f.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function;
             var args = new List<TypeRef>(1 + f.ParameterTypes.Count)
             {
                 NormalizeTargetTypeForConformance(f.ReturnType)

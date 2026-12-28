@@ -127,7 +127,7 @@
         "maho.hover.showFunctionRuntimeType": {
           "type": "boolean",
           "default": true,
-          "description": "Show the '(type) ...' runtime function or delegate type line when hovering over functions and methods."
+          "description": "Show the '(type) ...' runtime function or method type line when hovering over functions and methods."
         },
         "maho.hover.parameterTypeVerbosity": {
           "type": "string",

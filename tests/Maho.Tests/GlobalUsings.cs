@@ -4,4 +4,5 @@ global using System.IO;
 global using System.Linq;
 global using Xunit;
 
-[assembly: CollectionBehavior(DisableTestParallelization = true)]
+[CollectionDefinition("ProcessState", DisableParallelization = true)]
+public sealed class ProcessStateCollection { }

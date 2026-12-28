@@ -221,18 +221,26 @@ public static class CompilerServerClient
                 {
                     int oldPid = CompilerServerRegistry.TryGetRegistration(pipeName)?.ProcessId ?? 0;
                     TryShutdown(pipeName);
-                    WaitForShutdown(pipeName, oldPid, 2000);
+                    WaitForShutdown(pipeName, oldPid, 2000, forceKillOnTimeout: true);
                     CompilerServerRegistry.Unregister(pipeName);
                 }
                 pipe = CompilerServerRegistry.IsRegistered(pipeName)
-                    ? TryConnectPipe(pipeName, 50)
+                    ? TryConnectPipe(pipeName, 500)
                     : null;
                 if (pipe is null)
                 {
-                    CompilerServerRegistry.Unregister(pipeName);
-                    StartServer(pipeName, normVersion, mahoHome);
-                    pipe = TryConnectPipe(pipeName, 5000)
-                        ?? throw new IOException($"Could not connect to the compiler server for version {normVersion} after starting it.");
+                    if (CompilerServerRegistry.TryGetRegistration(pipeName) is { ProcessId: > 0 } liveReg &&
+                        IsRegisteredMahoServerAlive(liveReg.ProcessId))
+                    {
+                        pipe = TryConnectPipe(pipeName, 2000);
+                    }
+                    if (pipe is null)
+                    {
+                        CompilerServerRegistry.Unregister(pipeName);
+                        StartServer(pipeName, normVersion, mahoHome);
+                        pipe = TryConnectPipe(pipeName, 5000)
+                            ?? throw new IOException($"Could not connect to the compiler server for version {normVersion} after starting it.");
+                    }
                 }
             }
             finally
@@ -321,7 +329,7 @@ public static class CompilerServerClient
         }
     }
 
-    private static void WaitForShutdown(string pipeName, int processId, int maxWaitMs)
+    private static void WaitForShutdown(string pipeName, int processId, int maxWaitMs, bool forceKillOnTimeout = false)
     {
         long start = Stopwatch.GetTimestamp();
         if (processId > 0)
@@ -330,8 +338,15 @@ public static class CompilerServerClient
             {
                 using var proc = Process.GetProcessById(processId);
                 int remaining = Math.Max(0, maxWaitMs - (int)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-                if (remaining > 0)
-                    proc.WaitForExit(remaining);
+                if (remaining > 0 && !proc.WaitForExit(remaining) && forceKillOnTimeout && IsMahoServerProcess(proc))
+                {
+                    try
+                    {
+                        proc.Kill(entireProcessTree: false);
+                        proc.WaitForExit(1000);
+                    }
+                    catch { }
+                }
             }
             catch { }
         }
@@ -342,6 +357,35 @@ public static class CompilerServerClient
             if (probe is null)
                 return;
             Thread.Sleep(50);
+        }
+    }
+
+    private static bool IsRegisteredMahoServerAlive(int processId)
+    {
+        if (processId <= 0)
+            return false;
+        try
+        {
+            using var proc = Process.GetProcessById(processId);
+            return !proc.HasExited && IsMahoServerProcess(proc);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsMahoServerProcess(Process proc)
+    {
+        try
+        {
+            string name = proc.ProcessName;
+            return name.Contains("maho-server", StringComparison.OrdinalIgnoreCase) ||
+                   name.Contains("mahoc-server", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -376,7 +420,7 @@ public static class CompilerServerClient
         {
             int oldPid = CompilerServerRegistry.TryGetRegistration(pipeName)?.ProcessId ?? 0;
             TryShutdown(pipeName);
-            WaitForShutdown(pipeName, oldPid, 2000);
+            WaitForShutdown(pipeName, oldPid, 2000, forceKillOnTimeout: true);
             CompilerServerRegistry.Unregister(pipeName);
             StartServer(pipeName, normVersion, mahoHome);
             using var probe = TryConnectPipe(pipeName, 5000);
@@ -422,7 +466,14 @@ public static class CompilerServerClient
         foreach (CompilerServerRegistration registration in CompilerServerRegistry.GetRegistrations())
         {
             if (TryShutdown(registration.PipeName))
+            {
+                WaitForShutdown(registration.PipeName, registration.ProcessId, 2000, forceKillOnTimeout: true);
                 stopped++;
+            }
+            else if (registration.ProcessId > 0)
+            {
+                WaitForShutdown(registration.PipeName, registration.ProcessId, 250, forceKillOnTimeout: true);
+            }
 
             CompilerServerRegistry.Unregister(registration.PipeName);
         }
@@ -436,7 +487,12 @@ public static class CompilerServerClient
     public static bool ShutdownServer(string version)
     {
         string pipeName = CompilerServerEndpoint.CreatePipeName(version);
+        int oldPid = CompilerServerRegistry.TryGetRegistration(pipeName)?.ProcessId ?? 0;
         bool success = TryShutdown(pipeName);
+        if (success)
+            WaitForShutdown(pipeName, oldPid, 2000, forceKillOnTimeout: true);
+        else if (oldPid > 0)
+            WaitForShutdown(pipeName, oldPid, 250, forceKillOnTimeout: true);
         CompilerServerRegistry.Unregister(pipeName);
 
         return success;
@@ -462,14 +518,28 @@ public static class CompilerServerClient
             {
                 int oldPid = CompilerServerRegistry.TryGetRegistration(pipeName)?.ProcessId ?? 0;
                 TryShutdown(pipeName);
-                WaitForShutdown(pipeName, oldPid, 2000);
+                WaitForShutdown(pipeName, oldPid, 2000, forceKillOnTimeout: true);
                 CompilerServerRegistry.Unregister(pipeName);
             }
-            else if (CompilerServerRegistry.IsRegistered(pipeName) && TrySend(pipeName, request, 50, out TResponse? existing, out ipcTimings))
+            else if (CompilerServerRegistry.IsRegistered(pipeName) && TrySend(pipeName, request, 500, out TResponse? existing, out ipcTimings))
             {
                 return existing!;
             }
+            else if (CompilerServerRegistry.TryGetRegistration(pipeName) is { ProcessId: > 0 } liveReg &&
+                     IsRegisteredMahoServerAlive(liveReg.ProcessId))
+            {
+                // A healthy daemon is still alive (e.g. busy compiling or still binding its pipe);
+                // retry once with a longer connect timeout instead of spawning a duplicate.
+                if (TrySend(pipeName, request, 2000, out TResponse? retryExisting, out ipcTimings))
+                    return retryExisting!;
+            }
 
+            if (CompilerServerRegistry.TryGetRegistration(pipeName) is { ProcessId: > 0 } oldReg &&
+                IsRegisteredMahoServerAlive(oldReg.ProcessId))
+            {
+                TryShutdown(pipeName);
+                WaitForShutdown(pipeName, oldReg.ProcessId, 2000, forceKillOnTimeout: true);
+            }
             CompilerServerRegistry.Unregister(pipeName);
             StartServer(pipeName, version, mahoHome);
 

@@ -675,9 +675,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         // Group 4: Str (requires UInt8 and Slice)
         ValidateStr(typesByIntrinsic);
 
-        // Group 5: Function and Delegate (requires NUInt)
+        // Group 5: Function and Method (requires NUInt)
         ValidateFunction(typesByIntrinsic);
-        ValidateDelegate(typesByIntrinsic);
+        ValidateMethod(typesByIntrinsic);
 
         // Group 6: Optional and Ranges
         ValidateOptional(typesByIntrinsic);

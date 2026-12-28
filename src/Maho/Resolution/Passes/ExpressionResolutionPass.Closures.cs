@@ -33,7 +33,7 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Extracts expected parameter and return types from a function/delegate type or from a
+    /// Extracts expected parameter and return types from a function/method type or from a
     /// <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> trait instantiation.
     /// </summary>
     private bool TryExtractCallableExpectation(
@@ -92,7 +92,7 @@ internal sealed partial class ExpressionResolutionPass
 
     /// <summary>
     /// Finalizes a method member access by checking literal generic arguments, handling static or type-qualified
-    /// access, validating receiver mutability, and marking direct calls or creating a bound-method delegate.
+    /// access, validating receiver mutability, and marking direct calls or creating a method callable.
     /// </summary>
     private TypeRef FinalizeMethodMemberAccess(
         MemberAccessExpression access,
@@ -140,7 +140,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (isTypeAccess)
         {
-            return resolvedType.SpecialType is FunctionSemanticType fn && fn.IsDelegate
+            return resolvedType.SpecialType is FunctionSemanticType fn && fn.IsMethod
                 ? TypeRef.Function(fn.ReturnType, fn.ParameterTypes)
                 : resolvedType;
         }
@@ -164,7 +164,7 @@ internal sealed partial class ExpressionResolutionPass
             return resolvedType;
         }
 
-        return CreateBoundMethodDelegate(access, method, receiverType, resolvedType);
+        return CreateMethodCallable(access, method, receiverType, resolvedType);
     }
 
     /// <summary>Formats a mutable <see cref="ReceiverKind"/> into its source syntax representation for diagnostics.</summary>
@@ -208,8 +208,8 @@ internal sealed partial class ExpressionResolutionPass
             isAssignmentTarget: false);
     }
 
-    /// <summary>Records bound-method closure metadata on <paramref name="access"/> and returns its delegate <see cref="TypeRef"/>.</summary>
-    private TypeRef CreateBoundMethodDelegate(
+    /// <summary>Records method-reference closure metadata on <paramref name="access"/> and returns its <c>Method&lt;...&gt;</c> <see cref="TypeRef"/>.</summary>
+    private TypeRef CreateMethodCallable(
         MemberAccessExpression access,
         MethodSymbol method,
         TypeRef receiverType,
@@ -226,7 +226,7 @@ internal sealed partial class ExpressionResolutionPass
         var fnType = resolvedMethodType.SpecialType as FunctionSemanticType;
         var returnType = fnType?.ReturnType ?? method.ReturnType;
         var paramTypes = fnType?.ParameterTypes ?? [];
-        return TypeRef.Delegate(returnType, paramTypes);
+        return TypeRef.Method(returnType, paramTypes);
     }
 
     /// <summary>

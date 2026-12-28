@@ -216,11 +216,11 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var fValSym = Assert.Single(ctx.LocalVariableSymbols, l => l.Name.Text == "fVal");
 
         var dBoundFn = Assert.IsType<FunctionSemanticType>(dBoundSym.Type.SpecialType);
-        Assert.True(dBoundFn.IsDelegate);
+        Assert.True(dBoundFn.IsMethod);
         Assert.Equal(TypeRef.Reference(TypeRef.Resolved(childH)), dBoundFn.ParameterTypes[0]);
 
         var fUnboundFn = Assert.IsType<FunctionSemanticType>(fUnboundSym.Type.SpecialType);
-        Assert.False(fUnboundFn.IsDelegate);
+        Assert.False(fUnboundFn.IsMethod);
         Assert.Equal(TypeRef.Reference(TypeRef.Resolved(childH)), fUnboundFn.ParameterTypes[0]);
 
         var fValFn = Assert.IsType<FunctionSemanticType>(fValSym.Type.SpecialType);

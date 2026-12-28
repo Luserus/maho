@@ -1,0 +1,36 @@
+namespace Std.Collections;
+
+// Wraps any Iterator<TItem> and yields (index, item) pairs starting from 0.
+public struct Enumerator<TItem, TIter> : Iterator<(NUInt, TItem)>
+    where TIter : Iterator<TItem>, Struct, Sized
+{
+    internal iter: TIter;
+    internal index: NUInt;
+
+    public func From(iter: TIter) -> Enumerator<TItem, TIter>
+    {
+        return new Enumerator<TItem, TIter> { iter = iter, index = 0 };
+    }
+
+    func Iterator.Next(this mut&) -> (NUInt, TItem)?
+    {
+        return match (this.iter.Next())
+        {
+            Some(item) =>
+            {
+                let i = this.index;
+                this.index = this.index + 1;
+                <(NUInt, TItem)?>.Some((i, item))
+            },
+            None => <(NUInt, TItem)?>.None
+        };
+    }
+}
+
+public extension<TIter, TItem> TIter where TIter : Iterator<TItem>, Struct, Sized
+{
+    public func Enumerate(this) -> Enumerator<TItem, TIter>
+    {
+        return Enumerator<TItem, TIter>.From(this);
+    }
+}

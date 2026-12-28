@@ -63,7 +63,7 @@ internal sealed partial class Parser
                 or TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace or TokenKind.LessThanSign
                 or TokenKind.Dollar or TokenKind.Caret or TokenKind.Plus or TokenKind.Minus
                 or TokenKind.Asterisk or TokenKind.Ampersand or TokenKind.ExclamationMark
-                or TokenKind.Tilde or TokenKind.PlusPlus or TokenKind.MinusMinus => true,
+                or TokenKind.Tilde => true,
             TokenKind.Identifier => CurrentToken.MatchingKind is not MatchingKeywordKind.Else
                 and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
                 and not MatchingKeywordKind.Where and not MatchingKeywordKind.In,
@@ -132,7 +132,7 @@ internal sealed partial class Parser
         return target.Kind is TokenKind.Identifier or TokenKind.LeftParen or TokenKind.LeftBracket or
             TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char or
             TokenKind.Ampersand or TokenKind.Asterisk or TokenKind.Minus or TokenKind.Plus or
-            TokenKind.ExclamationMark or TokenKind.Tilde or TokenKind.PlusPlus or TokenKind.MinusMinus;
+            TokenKind.ExclamationMark or TokenKind.Tilde;
     }
 
     /// <summary> Continues a parsed expression with postfix and infix operators. </summary>
@@ -173,6 +173,15 @@ internal sealed partial class Parser
                      GetCombinedOperatorData().Kind is not (TokenKind.DotDot or TokenKind.DotDotEquals or TokenKind.DotDotDot))
             {
                 var dot = Consume();
+                if (CurrentToken.Kind is TokenKind.LessThanSign)
+                {
+                    Consume();
+                    var targetType = ParseTypeSyntax();
+                    ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '.<Type>' expression");
+                    left = new AsExpression(left, dot, targetType);
+                    continue;
+                }
+
                 var identifier = ExpectIdentifierToken("after '.'");
                 if (TryParseOptionalExpressionGenerics(out var colonColon, out var lessThan, out var genericArguments, out var greaterThan))
                     left = new MemberAccessExpression(left, dot, identifier, colonColon, lessThan, genericArguments, greaterThan);
@@ -435,7 +444,7 @@ internal sealed partial class Parser
                 MatchingKeywordKind.Nameof when Peek().Kind is TokenKind.LeftParen => ParseNameofExpression(),
                 MatchingKeywordKind.Default => ParseDefaultExpression(),
                 MatchingKeywordKind.Self => new SelfExpression(Consume()),
-                MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null => ParseLiteralExpression(),
+                MatchingKeywordKind.True or MatchingKeywordKind.False => ParseLiteralExpression(),
                 _ => ParsePrimaryIdentifierOrScopedExpression()
             },
             TokenKind.Integer or TokenKind.Float or TokenKind.Char or TokenKind.String
@@ -648,6 +657,13 @@ internal sealed partial class Parser
 
         ElseExpression? elseExpression = null;
 
+        if (CurrentToken.Kind == TokenKind.Semicolon && Peek().MatchingKind is MatchingKeywordKind.Else)
+        {
+            var thenSemicolon = Consume();
+            thenExpression = WrapStatementInSyntheticBlock(
+                new LocalExpressionStatement(thenExpression, thenSemicolon, isFinalExpression: false));
+        }
+
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Else)
         {
             var elseKeyword = Consume();
@@ -706,24 +722,37 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses a control-flow statement (<c>return</c>, <c>throw</c>, <c>yield</c>, <c>goto</c>) wrapped in a synthetic block, or falls back to an expected expression. </summary>
-    private Expression ParseEmbeddedStatementOrExpression(string expectedContext)
+    private Expression ParseEmbeddedStatementOrExpression(string expectedContext, bool allowOmittedSemicolon = false)
     {
         if (CurrentToken.Kind is TokenKind.Identifier &&
             CurrentToken.MatchingKind is MatchingKeywordKind.Return or MatchingKeywordKind.Throw or MatchingKeywordKind.Yield or MatchingKeywordKind.Goto)
         {
-            var statement = ParseLocalStatement(StatementParseMode.Normal);
-            var span = statement.GetSpan();
-            int start = span?.Start ?? CurrentToken.Span.Start;
-            int end = span?.End ?? start;
-            var source = statement.GetSource() ?? text;
-            return new BlockExpression(
-                CreateMissingTokenAt(start, source),
-                [statement],
-                finalExpression: null,
-                CreateMissingTokenAt(end, source));
+            Local statement = CurrentToken.MatchingKind switch
+            {
+                MatchingKeywordKind.Return => ParseLocalReturnStatement(allowOmittedSemicolon),
+                MatchingKeywordKind.Throw => ParseLocalThrowStatement(allowOmittedSemicolon),
+                MatchingKeywordKind.Yield => ParseLocalYieldStatement(allowOmittedSemicolon),
+                MatchingKeywordKind.Goto => ParseLocalGotoStatement(allowOmittedSemicolon),
+                _ => ParseLocalStatement(StatementParseMode.Normal)
+            };
+            return WrapStatementInSyntheticBlock(statement);
         }
 
         return ParseExpectedExpression(expectedContext, MissingTokenAnchor.AfterPrevious);
+    }
+
+    /// <summary> Wraps a single local statement in a synthetic brace-less <see cref="BlockExpression"/>. </summary>
+    private BlockExpression WrapStatementInSyntheticBlock(Local statement)
+    {
+        var span = statement.GetSpan();
+        int start = span?.Start ?? CurrentToken.Span.Start;
+        int end = span?.End ?? start;
+        var source = statement.GetSource() ?? text;
+        return new BlockExpression(
+            CreateMissingTokenAt(start, source),
+            [statement],
+            finalExpression: null,
+            CreateMissingTokenAt(end, source));
     }
 
     /// <summary> Parses a brace-delimited block of local statements and an optional trailing expression. </summary>
@@ -1053,7 +1082,7 @@ internal sealed partial class Parser
             int armStart = current;
             var pattern = ParsePattern();
             var arrowToken = ConsumeArrow();
-            var armExpr = ParseExpectedExpression("for the match arm body", MissingTokenAnchor.AfterPrevious);
+            var armExpr = ParseEmbeddedStatementOrExpression("for the match arm body", allowOmittedSemicolon: true);
             Token? commaToken = null;
 
             if (CurrentToken.Kind is TokenKind.Comma)

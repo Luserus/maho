@@ -110,6 +110,14 @@ internal sealed class OwnershipLowerer
             Emit(OwnershipStatementKind.Assign, new Place(recvParam), recvParam.Syntax?.GetSpan() ?? default, recvParam.Syntax?.GetSource());
         }
 
+        if (accessor.Kind == PropertyAccessorKind.Set && property.SetterValueParameter is { } valH && context.GetParameterSymbol(valH) is { } valParam)
+        {
+            body.RegisterPlace(valParam, valParam.Type);
+            scopes.Peek().Add(valParam);
+            Emit(OwnershipStatementKind.StorageLive, new Place(valParam), default, null);
+            Emit(OwnershipStatementKind.Assign, new Place(valParam), default, null);
+        }
+
         if (accessor.Body is FunctionBlockBody block)
         {
             PredeclareLabels(block.Locals);

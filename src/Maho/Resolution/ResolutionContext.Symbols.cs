@@ -350,6 +350,39 @@ internal sealed partial class ResolutionContext
             Register(enclosingScope, symbol);
             return symbol;
         }
+        else if (parent is { Kind: SymbolKind.Property, ID: var propId } && (int)propId >= 0 && (int)propId < PropertySymbols.Count)
+        {
+            var prop = PropertySymbols[propId];
+            id = new SymbolID(standaloneLocalID++);
+            var symbol = TrackSymbol(new LocalVariableSymbol(id, enclosingScope, name, parent, syntax));
+            standaloneLocalVariables.Add(symbol);
+
+            bool isSetterLocal = false;
+            if (prop.Syntax?.Body?.Accessors is { Count: > 0 } accs)
+            {
+                foreach (var acc in accs)
+                {
+                    if (ResolveSyntaxScope(acc.Body) is not { } accScope)
+                        continue;
+                    for (var cur = enclosingScope; cur is not null; cur = cur.Parent)
+                    {
+                        if (ReferenceEquals(cur, accScope))
+                        {
+                            isSetterLocal = acc.Kind == PropertyAccessorKind.Set;
+                            goto FoundAccessor;
+                        }
+                    }
+                }
+            }
+        FoundAccessor:
+            if (isSetterLocal)
+                prop.SetterLocalVariables.Add(GetHandle(symbol));
+            else
+                prop.GetterLocalVariables.Add(GetHandle(symbol));
+
+            Register(enclosingScope, symbol);
+            return symbol;
+        }
         else
         {
             id = new SymbolID(standaloneLocalID++);
@@ -591,7 +624,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="FunctionSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public FunctionSymbol? GetFunctionSymbol(SymbolHandle handle)
+    public FunctionSymbol? GetFunctionSymbol(SymbolHandle handle) => GetFunctionSymbolCore(handle, searchReferences: true);
+    private FunctionSymbol? GetFunctionSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Function)
             return null;
@@ -607,11 +641,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is FunctionSymbol func)
             return func;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetFunctionSymbol(handle) is { } refFn)
+                if (allReferencedProjects[i].GetFunctionSymbolCore(handle, searchReferences: false) is { } refFn)
                     return refFn;
             }
         }
@@ -620,7 +654,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="MethodSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public MethodSymbol? GetMethodSymbol(SymbolHandle handle)
+    public MethodSymbol? GetMethodSymbol(SymbolHandle handle) => GetMethodSymbolCore(handle, searchReferences: true);
+    private MethodSymbol? GetMethodSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Method)
             return null;
@@ -636,11 +671,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is MethodSymbol method)
             return method;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetMethodSymbol(handle) is { } refMethod)
+                if (allReferencedProjects[i].GetMethodSymbolCore(handle, searchReferences: false) is { } refMethod)
                     return refMethod;
             }
         }
@@ -649,7 +684,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="TypeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public TypeSymbol? GetTypeSymbol(SymbolHandle handle)
+    public TypeSymbol? GetTypeSymbol(SymbolHandle handle) => GetTypeSymbolCore(handle, searchReferences: true);
+    private TypeSymbol? GetTypeSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Type)
             return null;
@@ -665,11 +701,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is TypeSymbol t)
             return t;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetTypeSymbol(handle) is { } refType)
+                if (allReferencedProjects[i].GetTypeSymbolCore(handle, searchReferences: false) is { } refType)
                     return refType;
             }
         }
@@ -678,7 +714,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="NestedTypeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public NestedTypeSymbol? GetNestedTypeSymbol(SymbolHandle handle)
+    public NestedTypeSymbol? GetNestedTypeSymbol(SymbolHandle handle) => GetNestedTypeSymbolCore(handle, searchReferences: true);
+    private NestedTypeSymbol? GetNestedTypeSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.NestedType)
             return null;
@@ -694,11 +731,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is NestedTypeSymbol t)
             return t;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetNestedTypeSymbol(handle) is { } refType)
+                if (allReferencedProjects[i].GetNestedTypeSymbolCore(handle, searchReferences: false) is { } refType)
                     return refType;
             }
         }
@@ -707,7 +744,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves an <see cref="AliasSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public AliasSymbol? GetAliasSymbol(SymbolHandle handle)
+    public AliasSymbol? GetAliasSymbol(SymbolHandle handle) => GetAliasSymbolCore(handle, searchReferences: true);
+    private AliasSymbol? GetAliasSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Alias)
             return null;
@@ -723,11 +761,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is AliasSymbol a)
             return a;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetAliasSymbol(handle) is { } refAlias)
+                if (allReferencedProjects[i].GetAliasSymbolCore(handle, searchReferences: false) is { } refAlias)
                     return refAlias;
             }
         }
@@ -736,7 +774,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="GenericParameterSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public GenericParameterSymbol? GetGenericParameterSymbol(SymbolHandle handle)
+    public GenericParameterSymbol? GetGenericParameterSymbol(SymbolHandle handle) => GetGenericParameterSymbolCore(handle, searchReferences: true);
+    private GenericParameterSymbol? GetGenericParameterSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.GenericParameter)
             return null;
@@ -752,11 +791,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is GenericParameterSymbol gp)
             return gp;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetGenericParameterSymbol(handle) is { } refGp)
+                if (allReferencedProjects[i].GetGenericParameterSymbolCore(handle, searchReferences: false) is { } refGp)
                     return refGp;
             }
         }
@@ -765,7 +804,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="ParameterSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public ParameterSymbol? GetParameterSymbol(SymbolHandle handle)
+    public ParameterSymbol? GetParameterSymbol(SymbolHandle handle) => GetParameterSymbolCore(handle, searchReferences: true);
+    private ParameterSymbol? GetParameterSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Parameter)
             return null;
@@ -781,11 +821,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is ParameterSymbol p)
             return p;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetParameterSymbol(handle) is { } refP)
+                if (allReferencedProjects[i].GetParameterSymbolCore(handle, searchReferences: false) is { } refP)
                     return refP;
             }
         }
@@ -794,7 +834,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves an <see cref="AttributeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public AttributeSymbol? GetAttributeSymbol(SymbolHandle handle)
+    public AttributeSymbol? GetAttributeSymbol(SymbolHandle handle) => GetAttributeSymbolCore(handle, searchReferences: true);
+    private AttributeSymbol? GetAttributeSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Attribute)
             return null;
@@ -810,11 +851,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is AttributeSymbol a)
             return a;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetAttributeSymbol(handle) is { } refAttr)
+                if (allReferencedProjects[i].GetAttributeSymbolCore(handle, searchReferences: false) is { } refAttr)
                     return refAttr;
             }
         }
@@ -823,7 +864,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="NestedAttributeSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public NestedAttributeSymbol? GetNestedAttributeSymbol(SymbolHandle handle)
+    public NestedAttributeSymbol? GetNestedAttributeSymbol(SymbolHandle handle) => GetNestedAttributeSymbolCore(handle, searchReferences: true);
+    private NestedAttributeSymbol? GetNestedAttributeSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.NestedAttribute)
             return null;
@@ -839,11 +881,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is NestedAttributeSymbol a)
             return a;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetNestedAttributeSymbol(handle) is { } refAttr)
+                if (allReferencedProjects[i].GetNestedAttributeSymbolCore(handle, searchReferences: false) is { } refAttr)
                     return refAttr;
             }
         }
@@ -852,7 +894,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="FieldSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public FieldSymbol? GetFieldSymbol(SymbolHandle handle)
+    public FieldSymbol? GetFieldSymbol(SymbolHandle handle) => GetFieldSymbolCore(handle, searchReferences: true);
+    private FieldSymbol? GetFieldSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Field)
             return null;
@@ -868,11 +911,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is FieldSymbol f)
             return f;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetFieldSymbol(handle) is { } refField)
+                if (allReferencedProjects[i].GetFieldSymbolCore(handle, searchReferences: false) is { } refField)
                     return refField;
             }
         }
@@ -894,7 +937,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves an <see cref="ExtensionSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public ExtensionSymbol? GetExtensionSymbol(SymbolHandle handle)
+    public ExtensionSymbol? GetExtensionSymbol(SymbolHandle handle) => GetExtensionSymbolCore(handle, searchReferences: true);
+    private ExtensionSymbol? GetExtensionSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Extension)
             return null;
@@ -910,11 +954,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is ExtensionSymbol ext)
             return ext;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetExtensionSymbol(handle) is { } refSym)
+                if (allReferencedProjects[i].GetExtensionSymbolCore(handle, searchReferences: false) is { } refSym)
                     return refSym;
             }
         }
@@ -923,7 +967,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="PropertySymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public PropertySymbol? GetPropertySymbol(SymbolHandle handle)
+    public PropertySymbol? GetPropertySymbol(SymbolHandle handle) => GetPropertySymbolCore(handle, searchReferences: true);
+    private PropertySymbol? GetPropertySymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Property)
             return null;
@@ -939,11 +984,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is PropertySymbol p)
             return p;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetPropertySymbol(handle) is { } refProp)
+                if (allReferencedProjects[i].GetPropertySymbolCore(handle, searchReferences: false) is { } refProp)
                     return refProp;
             }
         }
@@ -952,7 +997,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves an <see cref="EnumVariantSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public EnumVariantSymbol? GetEnumVariantSymbol(SymbolHandle handle)
+    public EnumVariantSymbol? GetEnumVariantSymbol(SymbolHandle handle) => GetEnumVariantSymbolCore(handle, searchReferences: true);
+    private EnumVariantSymbol? GetEnumVariantSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.EnumVariant)
             return null;
@@ -968,11 +1014,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is EnumVariantSymbol v)
             return v;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetEnumVariantSymbol(handle) is { } refEnum)
+                if (allReferencedProjects[i].GetEnumVariantSymbolCore(handle, searchReferences: false) is { } refEnum)
                     return refEnum;
             }
         }
@@ -981,7 +1027,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="UnionVariantSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public UnionVariantSymbol? GetUnionVariantSymbol(SymbolHandle handle)
+    public UnionVariantSymbol? GetUnionVariantSymbol(SymbolHandle handle) => GetUnionVariantSymbolCore(handle, searchReferences: true);
+    private UnionVariantSymbol? GetUnionVariantSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.UnionVariant)
             return null;
@@ -997,11 +1044,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is UnionVariantSymbol v)
             return v;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetUnionVariantSymbol(handle) is { } refUnion)
+                if (allReferencedProjects[i].GetUnionVariantSymbolCore(handle, searchReferences: false) is { } refUnion)
                     return refUnion;
             }
         }
@@ -1010,7 +1057,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="GlobalVariableSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public GlobalVariableSymbol? GetGlobalVariableSymbol(SymbolHandle handle)
+    public GlobalVariableSymbol? GetGlobalVariableSymbol(SymbolHandle handle) => GetGlobalVariableSymbolCore(handle, searchReferences: true);
+    private GlobalVariableSymbol? GetGlobalVariableSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.GlobalVariable)
             return null;
@@ -1026,11 +1074,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is GlobalVariableSymbol g)
             return g;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetGlobalVariableSymbol(handle) is { } refGlob)
+                if (allReferencedProjects[i].GetGlobalVariableSymbolCore(handle, searchReferences: false) is { } refGlob)
                     return refGlob;
             }
         }
@@ -1039,7 +1087,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves a <see cref="ConstantSymbol"/> by <paramref name="handle"/> across the current context, sink symbols, and referenced projects.</summary>
-    public ConstantSymbol? GetConstantSymbol(SymbolHandle handle)
+    public ConstantSymbol? GetConstantSymbol(SymbolHandle handle) => GetConstantSymbolCore(handle, searchReferences: true);
+    private ConstantSymbol? GetConstantSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.Kind != SymbolKind.Constant)
             return null;
@@ -1055,11 +1104,11 @@ internal sealed partial class ResolutionContext
         if (sinkSymbolsByHandle.TryGetValue(handle, out var s) && s is ConstantSymbol c)
             return c;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetConstantSymbol(handle) is { } refConst)
+                if (allReferencedProjects[i].GetConstantSymbolCore(handle, searchReferences: false) is { } refConst)
                     return refConst;
             }
         }
@@ -1068,7 +1117,8 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary>Resolves any <see cref="Symbol"/> by <paramref name="handle"/>, dispatching on <see cref="SymbolHandle.Kind"/> and searching referenced projects when needed.</summary>
-    public Symbol? GetSymbol(SymbolHandle handle)
+    public Symbol? GetSymbol(SymbolHandle handle) => GetSymbolCore(handle, searchReferences: true);
+    private Symbol? GetSymbolCore(SymbolHandle handle, bool searchReferences)
     {
         if (handle.ProjectId != 0 && handle.ProjectId != ProjectId)
         {
@@ -1080,23 +1130,23 @@ internal sealed partial class ResolutionContext
 
         var sym = handle.Kind switch
         {
-            SymbolKind.Type => GetTypeSymbol(handle),
-            SymbolKind.NestedType => GetNestedTypeSymbol(handle),
-            SymbolKind.Function => GetFunctionSymbol(handle),
-            SymbolKind.Method => GetMethodSymbol(handle),
-            SymbolKind.GlobalVariable => GetGlobalVariableSymbol(handle),
-            SymbolKind.Constant => GetConstantSymbol(handle),
+            SymbolKind.Type => GetTypeSymbolCore(handle, searchReferences: false),
+            SymbolKind.NestedType => GetNestedTypeSymbolCore(handle, searchReferences: false),
+            SymbolKind.Function => GetFunctionSymbolCore(handle, searchReferences: false),
+            SymbolKind.Method => GetMethodSymbolCore(handle, searchReferences: false),
+            SymbolKind.GlobalVariable => GetGlobalVariableSymbolCore(handle, searchReferences: false),
+            SymbolKind.Constant => GetConstantSymbolCore(handle, searchReferences: false),
             SymbolKind.Variable => sinkSymbolsByHandle.TryGetValue(handle, out var sl) ? sl : null,
-            SymbolKind.Field => GetFieldSymbol(handle),
-            SymbolKind.Property => GetPropertySymbol(handle),
-            SymbolKind.Alias => GetAliasSymbol(handle),
-            SymbolKind.GenericParameter => GetGenericParameterSymbol(handle),
-            SymbolKind.Parameter => GetParameterSymbol(handle),
-            SymbolKind.Attribute => GetAttributeSymbol(handle),
-            SymbolKind.NestedAttribute => GetNestedAttributeSymbol(handle),
-            SymbolKind.EnumVariant => GetEnumVariantSymbol(handle),
-            SymbolKind.UnionVariant => GetUnionVariantSymbol(handle),
-            SymbolKind.Extension => GetExtensionSymbol(handle),
+            SymbolKind.Field => GetFieldSymbolCore(handle, searchReferences: false),
+            SymbolKind.Property => GetPropertySymbolCore(handle, searchReferences: false),
+            SymbolKind.Alias => GetAliasSymbolCore(handle, searchReferences: false),
+            SymbolKind.GenericParameter => GetGenericParameterSymbolCore(handle, searchReferences: false),
+            SymbolKind.Parameter => GetParameterSymbolCore(handle, searchReferences: false),
+            SymbolKind.Attribute => GetAttributeSymbolCore(handle, searchReferences: false),
+            SymbolKind.NestedAttribute => GetNestedAttributeSymbolCore(handle, searchReferences: false),
+            SymbolKind.EnumVariant => GetEnumVariantSymbolCore(handle, searchReferences: false),
+            SymbolKind.UnionVariant => GetUnionVariantSymbolCore(handle, searchReferences: false),
+            SymbolKind.Extension => GetExtensionSymbolCore(handle, searchReferences: false),
             SymbolKind.ProcMacro => GetProcMacroSymbol(handle),
             _ => sinkSymbolsByHandle.TryGetValue(handle, out var s) ? s : null
         };
@@ -1104,11 +1154,11 @@ internal sealed partial class ResolutionContext
         if (sym is not null)
             return sym;
 
-        if (handle.ProjectId == 0)
+        if (handle.ProjectId == 0 && searchReferences)
         {
-            foreach (var refProj in ReferencedProjects)
+            for (int i = 0; i < allReferencedProjects.Count; i++)
             {
-                if (refProj.GetSymbol(handle) is { } refSym)
+                if (allReferencedProjects[i].GetSymbolCore(handle, searchReferences: false) is { } refSym)
                     return refSym;
             }
         }
@@ -1151,8 +1201,8 @@ internal sealed partial class ResolutionContext
 
         if (typeRef.Kind == TypeRefKind.Function)
         {
-            string intrinsicName = typeRef.SpecialType is FunctionSemanticType { IsDelegate: true }
-                ? KnownIntrinsics.Delegate
+            string intrinsicName = typeRef.SpecialType is FunctionSemanticType { IsMethod: true }
+                ? KnownIntrinsics.Method
                 : KnownIntrinsics.Function;
             return DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH) ? fnH : null;
         }

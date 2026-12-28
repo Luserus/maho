@@ -1338,13 +1338,14 @@ public sealed class LlvmFunctionEmitter
         {
             LlvmTypeInfo retTy = layout.PtrType;
             LlvmFuncSignature? irfSig = null;
-            string irfOwnerName = string.Empty;
+            LlvmTypeInfo? irfOwnerType = null;
             if (graph is not null && graph.TryResolveFunc(module, inst.Token, out var irf))
             {
-                irfSig = new TargetLayoutEngine(layout.Target, irf.Module, graph).ResolveFuncSignature(irf.FuncRow);
+                var irfLayout = new TargetLayoutEngine(layout.Target, irf.Module, graph);
+                irfSig = irfLayout.ResolveFuncSignature(irf.FuncRow);
                 retTy = irfSig.ReturnType;
                 if (irf.Row.Owner.Table == TableId.TypeDef)
-                    irfOwnerName = irf.Module.GetTypeName(irf.Row.Owner);
+                    irfOwnerType = irfLayout.ResolveToken(irf.Row.Owner);
             }
             else if (inst.Token.Table == TableId.FuncDef && inst.Token.Row < module.Meta.FuncDefs.Length)
             {
@@ -1352,38 +1353,10 @@ public sealed class LlvmFunctionEmitter
                 retTy = irfSig.ReturnType;
                 var fdOwner = module.Meta.FuncDefs[(int)inst.Token.Row].Owner;
                 if (fdOwner.Table == TableId.TypeDef)
-                    irfOwnerName = module.GetTypeName(fdOwner);
+                    irfOwnerType = layout.ResolveToken(fdOwner);
             }
 
-            if (LlvmIntrinsicLowerer.IsCompoundAssignOp(opId) &&
-                args.Count >= 2 &&
-                irfSig is not null &&
-                irfSig.ParamTypes.Length >= 2 &&
-                !irfSig.ParamTypes[1].IsZst)
-            {
-                var targetTy = irfSig.ParamTypes[1];
-                var (rhsVal, rhsTy) = args[1];
-                if (rhsTy.LlvmType != targetTy.LlvmType)
-                {
-                    if (rhsTy.LlvmType.StartsWith('i') && targetTy.LlvmType.StartsWith('i'))
-                    {
-                        bool isUnsigned = irfOwnerName.StartsWith("UInt", StringComparison.Ordinal) ||
-                                          irfOwnerName is "NUInt" or "Char" or "Bool";
-                        rhsVal = isUnsigned
-                            ? CoerceIntSimple(ir, rhsVal, rhsTy.LlvmType, targetTy.LlvmType, nextTemp)
-                            : EmitIntCoerce(ir, rhsVal, rhsTy.LlvmType, targetTy.LlvmType, nextTemp);
-                        args[1] = (rhsVal, targetTy);
-                    }
-                    else if (rhsTy.IsFloat && targetTy.IsFloat)
-                    {
-                        string castTmp = nextTemp();
-                        ir.Line(targetTy.Size > rhsTy.Size
-                            ? $"{castTmp} = fpext {rhsTy.LlvmType} {rhsVal} to {targetTy.LlvmType}"
-                            : $"{castTmp} = fptrunc {rhsTy.LlvmType} {rhsVal} to {targetTy.LlvmType}");
-                        args[1] = (castTmp, targetTy);
-                    }
-                }
-            }
+            CoerceBinaryIntrinsicArgs(ir, opId, args, irfSig, irfOwnerType, nextTemp);
 
             bool isNever = retTy.IsNever || opId is EilIntrinsicOps.SysExit or EilIntrinsicOps.SysTrap;
             string? dstTmp = retTy.IsZst || isNever ? null : nextTemp();
@@ -1675,7 +1648,11 @@ public sealed class LlvmFunctionEmitter
                     // emit it inline instead of calling a nonexistent symbol.
                     if (graph.TryResolveIntrinsicOp(rf.Module, rf.Token, out uint traitOpId))
                     {
-                        LlvmTypeInfo traitRetTy = new TargetLayoutEngine(layout.Target, rf.Module, graph).ResolveFuncSignature(rf.FuncRow).ReturnType;
+                        var traitLayout = new TargetLayoutEngine(layout.Target, rf.Module, graph);
+                        var traitSig = traitLayout.ResolveFuncSignature(rf.FuncRow);
+                        LlvmTypeInfo? traitOwnerType = rf.Row.Owner.Table == TableId.TypeDef ? traitLayout.ResolveToken(rf.Row.Owner) : null;
+                        CoerceBinaryIntrinsicArgs(ir, traitOpId, args, traitSig, traitOwnerType, nextTemp);
+                        LlvmTypeInfo traitRetTy = traitSig.ReturnType;
                         bool traitIsNever = traitRetTy.IsNever || traitOpId is EilIntrinsicOps.SysExit or EilIntrinsicOps.SysTrap;
                         string? traitDstTmp = traitRetTy.IsZst || traitIsNever ? null : nextTemp();
                         if (intrinsics.TryEmitCall(ir, traitOpId, traitDstTmp, traitRetTy, args, nextTemp, ctx, out var traitEmittedTy))
@@ -1771,6 +1748,8 @@ public sealed class LlvmFunctionEmitter
             var (v, t) = args[ai];
             while (sigIdx < calleeSig.ParamTypes.Length && calleeSig.ParamTypes[sigIdx].IsZst)
                 sigIdx++;
+            if (calleeSig.ParamTypes.Length > 0 && !calleeSig.IsVarArgs && sigIdx >= calleeSig.ParamTypes.Length)
+                break;
             if (sigIdx < calleeSig.ParamTypes.Length)
             {
                 var expTy = calleeSig.ParamTypes[sigIdx];
@@ -2797,6 +2776,98 @@ public sealed class LlvmFunctionEmitter
         _ => "monotonic"
     };
 
+    private static void CoerceBinaryIntrinsicArgs(
+        LlvmIrBuilder ir,
+        uint opId,
+        List<(string Value, LlvmTypeInfo Type)> args,
+        LlvmFuncSignature? sig,
+        LlvmTypeInfo? ownerType,
+        Func<string> nextTemp)
+    {
+        if (args.Count < 2)
+            return;
+
+        bool isUnsigned = opId is EilIntrinsicOps.DivU or EilIntrinsicOps.RemU
+                              or EilIntrinsicOps.DivAssignU or EilIntrinsicOps.RemAssignU
+                              or EilIntrinsicOps.ULt or EilIntrinsicOps.ULe
+                              or EilIntrinsicOps.UGt or EilIntrinsicOps.UGe
+                              or EilIntrinsicOps.ShrL or EilIntrinsicOps.ShrLAssign
+                          || (ownerType is { IsSigned: false, IsFloat: false } &&
+                              ownerType.LlvmType.StartsWith('i'));
+
+        // Compound assignment: coerce rhs (args[1]) to the target pointee (owner) element type,
+        // falling back to the declared rhs parameter type if owner type is unavailable.
+        if (LlvmIntrinsicLowerer.IsCompoundAssignOp(opId))
+        {
+            LlvmTypeInfo? targetTy = ownerType is { IsZst: false } &&
+                                     (ownerType.IsFloat || ownerType.LlvmType.StartsWith('i'))
+                ? ownerType
+                : (sig is not null && sig.ParamTypes.Length >= 2 && !sig.ParamTypes[1].IsZst ? sig.ParamTypes[1] : null);
+            if (targetTy is not null)
+                args[1] = CoerceNumericArg(ir, args[1], targetTy, isUnsigned, nextTemp);
+            return;
+        }
+
+        if (!LlvmIntrinsicLowerer.IsBinaryNumericOp(opId))
+            return;
+
+        var lhs = args[0];
+        var rhs = args[1];
+        if (lhs.Type.LlvmType == rhs.Type.LlvmType)
+            return;
+
+        // Shifts always preserve the LHS width.
+        var commonTy = opId is EilIntrinsicOps.Shl or EilIntrinsicOps.ShrL or EilIntrinsicOps.ShrA
+            ? lhs.Type
+            : (lhs.Type.Size >= rhs.Type.Size ? lhs.Type : rhs.Type);
+
+        if (LlvmIntrinsicLowerer.IsFloatOp(opId))
+        {
+            if (lhs.Type.IsFloat && rhs.Type.IsFloat)
+            {
+                args[0] = CoerceNumericArg(ir, lhs, commonTy, isUnsigned: false, nextTemp);
+                args[1] = CoerceNumericArg(ir, rhs, commonTy, isUnsigned: false, nextTemp);
+            }
+            return;
+        }
+
+        if (lhs.Type.LlvmType.StartsWith('i') && rhs.Type.LlvmType.StartsWith('i'))
+        {
+            args[0] = CoerceNumericArg(ir, lhs, commonTy, isUnsigned, nextTemp);
+            args[1] = CoerceNumericArg(ir, rhs, commonTy, isUnsigned, nextTemp);
+        }
+    }
+
+    private static (string Value, LlvmTypeInfo Type) CoerceNumericArg(
+        LlvmIrBuilder ir,
+        (string Value, LlvmTypeInfo Type) arg,
+        LlvmTypeInfo targetTy,
+        bool isUnsigned,
+        Func<string> nextTemp)
+    {
+        if (arg.Type.LlvmType == targetTy.LlvmType)
+            return arg;
+
+        if (arg.Type.LlvmType.StartsWith('i') && targetTy.LlvmType.StartsWith('i'))
+        {
+            string val = isUnsigned
+                ? CoerceIntSimple(ir, arg.Value, arg.Type.LlvmType, targetTy.LlvmType, nextTemp)
+                : EmitIntCoerce(ir, arg.Value, arg.Type.LlvmType, targetTy.LlvmType, nextTemp);
+            return (val, targetTy);
+        }
+
+        if (arg.Type.IsFloat && targetTy.IsFloat)
+        {
+            string castTmp = nextTemp();
+            ir.Line(targetTy.Size > arg.Type.Size
+                ? $"{castTmp} = fpext {arg.Type.LlvmType} {arg.Value} to {targetTy.LlvmType}"
+                : $"{castTmp} = fptrunc {arg.Type.LlvmType} {arg.Value} to {targetTy.LlvmType}");
+            return (castTmp, targetTy);
+        }
+
+        return arg;
+    }
+
     private static string CoerceIntSimple(LlvmIrBuilder ir, string value, string fromType, string toType, Func<string> nextTemp)
     {
         if (fromType == toType || !fromType.StartsWith('i') || !toType.StartsWith('i'))
@@ -3356,8 +3427,22 @@ public sealed class LlvmFunctionEmitter
                 }
                 else if (inst.OpCode == EilOpCode.AggVariant && inst.Dst.RootKind == EilPlaceRootKind.Var)
                 {
-                    if (!slotType.ContainsKey(inst.Dst.VarIndex))
-                        slotType[inst.Dst.VarIndex] = new LlvmTypeInfo("{ i32, [8 x i8] }", 12, 4);
+                    int payloadBytes = 8;
+                    if (inst.Operands.Length > 0 &&
+                        inst.Operands[0].Kind != EilOperandKind.Const &&
+                        inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
+                        slotType.TryGetValue(inst.Operands[0].Place.VarIndex, out var payTy) &&
+                        !payTy.IsZst &&
+                        payTy.Size > payloadBytes)
+                    {
+                        payloadBytes = payTy.Size;
+                    }
+                    var cand = new LlvmTypeInfo($"{{ i32, [{payloadBytes} x i8] }}", 4 + payloadBytes, 4);
+                    if (!slotType.TryGetValue(inst.Dst.VarIndex, out var curSlotTy) ||
+                        (curSlotTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) && cand.Size > curSlotTy.Size))
+                    {
+                        slotType[inst.Dst.VarIndex] = cand;
+                    }
                 }
                 else if (inst.OpCode is EilOpCode.AggSlicePtr or EilOpCode.PtrOffset
                     && inst.Dst.RootKind == EilPlaceRootKind.Var)

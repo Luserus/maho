@@ -66,6 +66,9 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="diagnosticAnchor">Fallback syntax node used when anchoring diagnostics.</param>
     private void TypeCheckCollectionExpression(CollectionExpression collection, TypeRef targetType, Scope scope, SymbolHandle containingFunction, SyntaxNode diagnosticAnchor)
     {
+        if (!targetType.IsError && !targetType.IsUnresolved)
+            context.SetExpressionType(collection, targetType);
+
         // 1. Resolve arguments in with(...) trailer
         CollectionConstructorModifier? withMod = null;
         foreach (var mod in collection.Modifiers)
@@ -78,13 +81,15 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        // 2. Validate with(...) contract on targetType
+        // 2. Validate with(...) contract on targetType and record the invoked CollectionWith method
         if (withMod is not null)
         {
             bool hasCollectionWith = false;
+            SymbolHandle resolvedWithMethod = default;
             if (context.DiscoveredOperators.TryGetOperators(OperatorKind.CollectionWith, out var withCandidates))
             {
-                var targetSym = targetType.Handle.HasValue ? context.GetSymbol(targetType.Handle.Value) : null;
+                var targetH = targetType.Handle is { } th ? context.UnwrapAlias(th) : default;
+                var targetSym = targetH != default ? context.GetSymbol(targetH) : null;
                 IReadOnlyList<TypeRef> baseTypes = targetSym switch
                 {
                     TypeSymbol ts => ts.BaseTypes,
@@ -92,15 +97,59 @@ internal sealed partial class ExpressionResolutionPass
                     _ => []
                 };
 
+                List<TraitConformance>? targetConfs = null;
+                if (targetH != default)
+                {
+                    targetConfs = [];
+                    context.CollectConformancesForTarget(targetH, targetConfs);
+                }
+
                 foreach (var cand in withCandidates)
                 {
                     if (baseTypes.Any(b => b.Handle == cand.TraitHandle))
                     {
                         hasCollectionWith = true;
+                        resolvedWithMethod = cand.MethodHandle;
+
+                        if (targetConfs is not null)
+                        {
+                            foreach (var conf in targetConfs)
+                            {
+                                if (conf.TraitHandle == cand.TraitHandle &&
+                                    conf.MethodMap.TryGetValue(cand.MethodHandle, out var mappedH) &&
+                                    mappedH != default)
+                                {
+                                    resolvedWithMethod = mappedH;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (resolvedWithMethod == cand.MethodHandle && targetSym is not null &&
+                            context.GetTypeSymbol(cand.TraitHandle) is { } ifaceSym &&
+                            context.GetMethodSymbol(cand.MethodHandle) is { } ifaceMethod)
+                        {
+                            var ownedScope = GetOwnedScope(targetSym);
+                            foreach (var sym in ownedScope.Symbols.Values)
+                            {
+                                if (sym is MethodSymbol m &&
+                                    m.Name.MatchesName(ifaceMethod.Name) &&
+                                    (!m.Flags.HasFlag(FunctionFlags.TraitScoped) ||
+                                     (m.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name))))
+                                {
+                                    resolvedWithMethod = ResolutionContext.GetHandle(m);
+                                    break;
+                                }
+                            }
+                        }
+
                         break;
                     }
                 }
             }
+
+            if (hasCollectionWith && resolvedWithMethod != default)
+                context.ResolvedTree.AddReference(withMod, resolvedWithMethod);
 
             if (!hasCollectionWith)
             {

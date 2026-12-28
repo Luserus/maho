@@ -2,6 +2,7 @@ using System.Threading.Tasks;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class CommandLineTests
 {
     [Fact]

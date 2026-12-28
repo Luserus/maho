@@ -9,6 +9,7 @@ using Miryo.Build;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class ProjectReferencesAndMetadataTests
 {
     private const string MinimalStdHeader = CompilerTestBed.FullPrelude;
@@ -451,7 +452,7 @@ public sealed class ProjectReferencesAndMetadataTests
                 unsafeonly func ExplicitCast.Cast(this&) -> T&;
             }
 
-            public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+            public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
             {
                 [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
                 unsafeonly func ExplicitCast.Cast(this&) -> T mut&;

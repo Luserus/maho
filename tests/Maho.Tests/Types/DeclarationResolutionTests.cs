@@ -32,7 +32,7 @@ public sealed partial class DeclarationResolutionTests
         ProductTypeSymbol container = Assert.IsType<ProductTypeSymbol>(Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Container"));
 
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(container.BaseTypes));
-        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FieldSymbols).Type);
+        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FieldSymbols, f => !f.Name.Text.StartsWith('<')).Type);
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.PropertySymbols).Type);
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.MethodSymbols).ReturnType);
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FunctionSymbols).ReturnType);
@@ -349,7 +349,7 @@ public sealed partial class DeclarationResolutionTests
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
         Assert.Equal(TypeRef.Error, Assert.Single(context.GlobalVariableSymbols).Type);
-        Assert.Equal(TypeRef.Error, Assert.Single(context.FieldSymbols).Type);
+        Assert.Equal(TypeRef.Error, Assert.Single(context.FieldSymbols, f => !f.Name.Text.StartsWith('<')).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.PropertySymbols).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.MethodSymbols).ReturnType);
         Assert.Equal(TypeRef.Error, Assert.Single(context.ParameterSymbols, static p => !p.IsReceiver).Type);

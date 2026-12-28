@@ -1090,13 +1090,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Validates that <c>Function</c> and <c>Delegate</c> types implement the <c>Callable</c> operator trait.
+    /// Validates that <c>Function</c> and <c>Method</c> types implement the <c>Callable</c> operator trait.
     /// </summary>
     private void ValidateCallableImplementation(IReadOnlyList<TypeRef> baseTypes, SymbolHandle typeHandle, string typeName, TextSpan span, SourceText? source)
     {
         bool isFunction = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) && typeHandle == fnH;
-        bool isDelegate = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && typeHandle == delH;
-        if (!isFunction && !isDelegate)
+        bool isMethod = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Method, out var delH) && typeHandle == delH;
+        if (!isFunction && !isMethod)
             return;
 
         bool implementsCallable = false;
@@ -1111,7 +1111,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         if (!implementsCallable)
         {
-            string intrinsicKind = isDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+            string intrinsicKind = isMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function;
             context.Diagnostics.ReportIntrinsicAbiMismatch(span, typeName, intrinsicKind, "must implement an operator trait marked with [OperatorFunction(\"Callable\")]", source);
         }
     }

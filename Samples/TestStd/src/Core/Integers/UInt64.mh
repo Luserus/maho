@@ -2,115 +2,486 @@ namespace Std;
 
 [IntrinsicType("UInt64")]
 public struct UInt64 : Addition<UInt64, UInt64>,
-                Subtraction<UInt64, UInt64>,
-                Multiplication<UInt64, UInt64>,
-                Division<UInt64, UInt64>,
-                Remainder<UInt64, UInt64>,
-               AdditionAssignment<UInt64>,
-               SubtractionAssignment<UInt64>,
-               MultiplicationAssignment<UInt64>,
-               DivisionAssignment<UInt64>,
-               RemainderAssignment<UInt64>,
-               BitwiseAndAssignment<UInt64>,
-               BitwiseOrAssignment<UInt64>,
-               BitwiseXorAssignment<UInt64>,
-               LeftShiftAssignment<UInt64>,
-               RightShiftAssignment<UInt64>,
-                BitwiseAnd<UInt64, UInt64>,
-                BitwiseOr<UInt64, UInt64>,
-                BitwiseXor<UInt64, UInt64>,
-                LeftShift<UInt64, UInt64>,
-                RightShift<UInt64, UInt64>,
-                Equality<Bool, UInt64>,
-                Inequality<Bool, UInt64>,
-                LessThan<Bool, UInt64>,
-                LessThanOrEqual<Bool, UInt64>,
-                GreaterThan<Bool, UInt64>,
-                GreaterThanOrEqual<Bool, UInt64>,
-                BitwiseNot<UInt64>,
-                Hashable,
-                Equatable<UInt64>,
-               Comparable<UInt64>,
-               ImplicitCast<Int128>,
-               ImplicitCast<UInt128>,
-               ImplicitCast<Float128>,
-               ExplicitCast<Int8>,
-               ExplicitCast<Int16>,
-               ExplicitCast<Int32>,
-               ExplicitCast<Int64>,
-               ExplicitCast<NInt>,
-               ExplicitCast<UInt8>,
-               ExplicitCast<UInt16>,
-               ExplicitCast<UInt32>,
-               ExplicitCast<NUInt>,
-               ExplicitCast<Float16>,
-               ExplicitCast<Float32>,
-               ExplicitCast<Float64>
+                       Addition<UInt64, UInt8>,
+                       Addition<UInt64, UInt16>,
+                       Addition<UInt64, UInt32>,
+                       Addition<UInt64, NUInt>,
+                       Addition<UInt128, UInt128>,
+                       Subtraction<UInt64, UInt64>,
+                       Subtraction<UInt64, UInt8>,
+                       Subtraction<UInt64, UInt16>,
+                       Subtraction<UInt64, UInt32>,
+                       Subtraction<UInt64, NUInt>,
+                       Subtraction<UInt128, UInt128>,
+                       Multiplication<UInt64, UInt64>,
+                       Multiplication<UInt64, UInt8>,
+                       Multiplication<UInt64, UInt16>,
+                       Multiplication<UInt64, UInt32>,
+                       Multiplication<UInt64, NUInt>,
+                       Multiplication<UInt128, UInt128>,
+                       Division<UInt64, UInt64>,
+                       Division<UInt64, UInt8>,
+                       Division<UInt64, UInt16>,
+                       Division<UInt64, UInt32>,
+                       Division<UInt64, NUInt>,
+                       Division<UInt128, UInt128>,
+                       Remainder<UInt64, UInt64>,
+                       Remainder<UInt64, UInt8>,
+                       Remainder<UInt64, UInt16>,
+                       Remainder<UInt64, UInt32>,
+                       Remainder<UInt64, NUInt>,
+                       Remainder<UInt128, UInt128>,
+                       AdditionAssignment<UInt64>,
+                       AdditionAssignment<UInt8>,
+                       AdditionAssignment<UInt16>,
+                       AdditionAssignment<UInt32>,
+                       AdditionAssignment<NUInt>,
+                       SubtractionAssignment<UInt64>,
+                       SubtractionAssignment<UInt8>,
+                       SubtractionAssignment<UInt16>,
+                       SubtractionAssignment<UInt32>,
+                       SubtractionAssignment<NUInt>,
+                       MultiplicationAssignment<UInt64>,
+                       MultiplicationAssignment<UInt8>,
+                       MultiplicationAssignment<UInt16>,
+                       MultiplicationAssignment<UInt32>,
+                       MultiplicationAssignment<NUInt>,
+                       DivisionAssignment<UInt64>,
+                       DivisionAssignment<UInt8>,
+                       DivisionAssignment<UInt16>,
+                       DivisionAssignment<UInt32>,
+                       DivisionAssignment<NUInt>,
+                       RemainderAssignment<UInt64>,
+                       RemainderAssignment<UInt8>,
+                       RemainderAssignment<UInt16>,
+                       RemainderAssignment<UInt32>,
+                       RemainderAssignment<NUInt>,
+                       BitwiseAndAssignment<UInt64>,
+                       BitwiseAndAssignment<UInt8>,
+                       BitwiseAndAssignment<UInt16>,
+                       BitwiseAndAssignment<UInt32>,
+                       BitwiseAndAssignment<NUInt>,
+                       BitwiseOrAssignment<UInt64>,
+                       BitwiseOrAssignment<UInt8>,
+                       BitwiseOrAssignment<UInt16>,
+                       BitwiseOrAssignment<UInt32>,
+                       BitwiseOrAssignment<NUInt>,
+                       BitwiseXorAssignment<UInt64>,
+                       BitwiseXorAssignment<UInt8>,
+                       BitwiseXorAssignment<UInt16>,
+                       BitwiseXorAssignment<UInt32>,
+                       BitwiseXorAssignment<NUInt>,
+                       LeftShiftAssignment<UInt64>,
+                       LeftShiftAssignment<UInt8>,
+                       LeftShiftAssignment<UInt16>,
+                       LeftShiftAssignment<UInt32>,
+                       LeftShiftAssignment<NUInt>,
+                       RightShiftAssignment<UInt64>,
+                       RightShiftAssignment<UInt8>,
+                       RightShiftAssignment<UInt16>,
+                       RightShiftAssignment<UInt32>,
+                       RightShiftAssignment<NUInt>,
+                       BitwiseAnd<UInt64, UInt64>,
+                       BitwiseAnd<UInt64, UInt8>,
+                       BitwiseAnd<UInt64, UInt16>,
+                       BitwiseAnd<UInt64, UInt32>,
+                       BitwiseAnd<UInt64, NUInt>,
+                       BitwiseAnd<UInt128, UInt128>,
+                       BitwiseOr<UInt64, UInt64>,
+                       BitwiseOr<UInt64, UInt8>,
+                       BitwiseOr<UInt64, UInt16>,
+                       BitwiseOr<UInt64, UInt32>,
+                       BitwiseOr<UInt64, NUInt>,
+                       BitwiseOr<UInt128, UInt128>,
+                       BitwiseXor<UInt64, UInt64>,
+                       BitwiseXor<UInt64, UInt8>,
+                       BitwiseXor<UInt64, UInt16>,
+                       BitwiseXor<UInt64, UInt32>,
+                       BitwiseXor<UInt64, NUInt>,
+                       BitwiseXor<UInt128, UInt128>,
+                       LeftShift<UInt64, UInt64>,
+                       LeftShift<UInt64, UInt8>,
+                       LeftShift<UInt64, UInt16>,
+                       LeftShift<UInt64, UInt32>,
+                       LeftShift<UInt64, NUInt>,
+                       RightShift<UInt64, UInt64>,
+                       RightShift<UInt64, UInt8>,
+                       RightShift<UInt64, UInt16>,
+                       RightShift<UInt64, UInt32>,
+                       RightShift<UInt64, NUInt>,
+                       Equality<Bool, UInt64>,
+                       Equality<Bool, UInt8>,
+                       Equality<Bool, UInt16>,
+                       Equality<Bool, UInt32>,
+                       Equality<Bool, NUInt>,
+                       Equality<Bool, UInt128>,
+                       Inequality<Bool, UInt64>,
+                       Inequality<Bool, UInt8>,
+                       Inequality<Bool, UInt16>,
+                       Inequality<Bool, UInt32>,
+                       Inequality<Bool, NUInt>,
+                       Inequality<Bool, UInt128>,
+                       LessThan<Bool, UInt64>,
+                       LessThan<Bool, UInt8>,
+                       LessThan<Bool, UInt16>,
+                       LessThan<Bool, UInt32>,
+                       LessThan<Bool, NUInt>,
+                       LessThan<Bool, UInt128>,
+                       LessThanOrEqual<Bool, UInt64>,
+                       LessThanOrEqual<Bool, UInt8>,
+                       LessThanOrEqual<Bool, UInt16>,
+                       LessThanOrEqual<Bool, UInt32>,
+                       LessThanOrEqual<Bool, NUInt>,
+                       LessThanOrEqual<Bool, UInt128>,
+                       GreaterThan<Bool, UInt64>,
+                       GreaterThan<Bool, UInt8>,
+                       GreaterThan<Bool, UInt16>,
+                       GreaterThan<Bool, UInt32>,
+                       GreaterThan<Bool, NUInt>,
+                       GreaterThan<Bool, UInt128>,
+                       GreaterThanOrEqual<Bool, UInt64>,
+                       GreaterThanOrEqual<Bool, UInt8>,
+                       GreaterThanOrEqual<Bool, UInt16>,
+                       GreaterThanOrEqual<Bool, UInt32>,
+                       GreaterThanOrEqual<Bool, NUInt>,
+                       GreaterThanOrEqual<Bool, UInt128>,
+                       BitwiseNot<UInt64>,
+                       Hashable,
+                       Equatable<UInt64>,
+                       Comparable<UInt64>,
+                       ExplicitCast<Int128>,
+                       ExplicitCast<Float128>,
+                       ExplicitCast<Int8>,
+                       ExplicitCast<Int16>,
+                       ExplicitCast<Int32>,
+                       ExplicitCast<Int64>,
+                       ExplicitCast<NInt>,
+                       ExplicitCast<UInt8>,
+                       ExplicitCast<UInt16>,
+                       ExplicitCast<UInt32>,
+                       ExplicitCast<NUInt>,
+                       ExplicitCast<Float16>,
+                       ExplicitCast<Float32>,
+                       ExplicitCast<Float64>,
+                       ImplicitCast<UInt128>
 {
     [IntrinsicFunction("UInt64.Add(UInt64, UInt64)")]
     func Addition.Add(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.Add(UInt64, UInt8)")]
+    func Addition.Add(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.Add(UInt64, UInt16)")]
+    func Addition.Add(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.Add(UInt64, UInt32)")]
+    func Addition.Add(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.Add(UInt64, NUInt)")]
+    func Addition.Add(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.Add(UInt64, UInt128)")]
+    func Addition.Add(this, rhs: UInt128) -> UInt128;
+
     [IntrinsicFunction("UInt64.Subtract(UInt64, UInt64)")]
     func Subtraction.Subtract(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.Subtract(UInt64, UInt8)")]
+    func Subtraction.Subtract(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.Subtract(UInt64, UInt16)")]
+    func Subtraction.Subtract(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.Subtract(UInt64, UInt32)")]
+    func Subtraction.Subtract(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.Subtract(UInt64, NUInt)")]
+    func Subtraction.Subtract(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.Subtract(UInt64, UInt128)")]
+    func Subtraction.Subtract(this, rhs: UInt128) -> UInt128;
+
     [IntrinsicFunction("UInt64.Multiply(UInt64, UInt64)")]
     func Multiplication.Multiply(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.Multiply(UInt64, UInt8)")]
+    func Multiplication.Multiply(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.Multiply(UInt64, UInt16)")]
+    func Multiplication.Multiply(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.Multiply(UInt64, UInt32)")]
+    func Multiplication.Multiply(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.Multiply(UInt64, NUInt)")]
+    func Multiplication.Multiply(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.Multiply(UInt64, UInt128)")]
+    func Multiplication.Multiply(this, rhs: UInt128) -> UInt128;
+
     [IntrinsicFunction("UInt64.Divide(UInt64, UInt64)")]
     func Division.Divide(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.Divide(UInt64, UInt8)")]
+    func Division.Divide(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.Divide(UInt64, UInt16)")]
+    func Division.Divide(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.Divide(UInt64, UInt32)")]
+    func Division.Divide(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.Divide(UInt64, NUInt)")]
+    func Division.Divide(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.Divide(UInt64, UInt128)")]
+    func Division.Divide(this, rhs: UInt128) -> UInt128;
+
     [IntrinsicFunction("UInt64.Remainder(UInt64, UInt64)")]
     func Remainder.Remainder(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.Remainder(UInt64, UInt8)")]
+    func Remainder.Remainder(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.Remainder(UInt64, UInt16)")]
+    func Remainder.Remainder(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.Remainder(UInt64, UInt32)")]
+    func Remainder.Remainder(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.Remainder(UInt64, NUInt)")]
+    func Remainder.Remainder(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.Remainder(UInt64, UInt128)")]
+    func Remainder.Remainder(this, rhs: UInt128) -> UInt128;
 
     [IntrinsicFunction("UInt64.AddAssign(UInt64, UInt64)")]
     func AdditionAssignment.AddAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.AddAssign(UInt64, UInt8)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.AddAssign(UInt64, UInt16)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.AddAssign(UInt64, UInt32)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.AddAssign(UInt64, NUInt)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.SubAssign(UInt64, UInt64)")]
     func SubtractionAssignment.SubAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.SubAssign(UInt64, UInt8)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.SubAssign(UInt64, UInt16)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.SubAssign(UInt64, UInt32)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.SubAssign(UInt64, NUInt)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.MulAssign(UInt64, UInt64)")]
     func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.MulAssign(UInt64, UInt8)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.MulAssign(UInt64, UInt16)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.MulAssign(UInt64, UInt32)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.MulAssign(UInt64, NUInt)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.DivAssign(UInt64, UInt64)")]
     func DivisionAssignment.DivAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.DivAssign(UInt64, UInt8)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.DivAssign(UInt64, UInt16)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.DivAssign(UInt64, UInt32)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.DivAssign(UInt64, NUInt)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.RemAssign(UInt64, UInt64)")]
     func RemainderAssignment.RemAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.RemAssign(UInt64, UInt8)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.RemAssign(UInt64, UInt16)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.RemAssign(UInt64, UInt32)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.RemAssign(UInt64, NUInt)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.BitAndAssign(UInt64, UInt64)")]
     func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.BitAndAssign(UInt64, UInt8)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.BitAndAssign(UInt64, UInt16)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.BitAndAssign(UInt64, UInt32)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.BitAndAssign(UInt64, NUInt)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.BitOrAssign(UInt64, UInt64)")]
     func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.BitOrAssign(UInt64, UInt8)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.BitOrAssign(UInt64, UInt16)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.BitOrAssign(UInt64, UInt32)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.BitOrAssign(UInt64, NUInt)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.BitXorAssign(UInt64, UInt64)")]
     func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.BitXorAssign(UInt64, UInt8)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.BitXorAssign(UInt64, UInt16)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.BitXorAssign(UInt64, UInt32)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.BitXorAssign(UInt64, NUInt)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.ShlAssign(UInt64, UInt64)")]
     func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.ShlAssign(UInt64, UInt8)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.ShlAssign(UInt64, UInt16)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.ShlAssign(UInt64, UInt32)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.ShlAssign(UInt64, NUInt)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("UInt64.ShrAssign(UInt64, UInt64)")]
     func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt64) -> ();
+    [IntrinsicFunction("UInt64.ShrAssign(UInt64, UInt8)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt8) -> ();
+    [IntrinsicFunction("UInt64.ShrAssign(UInt64, UInt16)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt16) -> ();
+    [IntrinsicFunction("UInt64.ShrAssign(UInt64, UInt32)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt32) -> ();
+    [IntrinsicFunction("UInt64.ShrAssign(UInt64, NUInt)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: NUInt) -> ();
+
     [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, UInt64)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, UInt8)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, UInt16)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, UInt32)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, NUInt)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, UInt128)")]
+    func BitwiseAnd.BitwiseAnd(this, rhs: UInt128) -> UInt128;
+
     [IntrinsicFunction("UInt64.BitwiseOr(UInt64, UInt64)")]
     func BitwiseOr.BitwiseOr(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseOr(UInt64, UInt8)")]
+    func BitwiseOr.BitwiseOr(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseOr(UInt64, UInt16)")]
+    func BitwiseOr.BitwiseOr(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseOr(UInt64, UInt32)")]
+    func BitwiseOr.BitwiseOr(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseOr(UInt64, NUInt)")]
+    func BitwiseOr.BitwiseOr(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseOr(UInt64, UInt128)")]
+    func BitwiseOr.BitwiseOr(this, rhs: UInt128) -> UInt128;
+
     [IntrinsicFunction("UInt64.BitwiseXor(UInt64, UInt64)")]
     func BitwiseXor.BitwiseXor(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseXor(UInt64, UInt8)")]
+    func BitwiseXor.BitwiseXor(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseXor(UInt64, UInt16)")]
+    func BitwiseXor.BitwiseXor(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseXor(UInt64, UInt32)")]
+    func BitwiseXor.BitwiseXor(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseXor(UInt64, NUInt)")]
+    func BitwiseXor.BitwiseXor(this, rhs: NUInt) -> UInt64;
+    [IntrinsicFunction("UInt64.BitwiseXor(UInt64, UInt128)")]
+    func BitwiseXor.BitwiseXor(this, rhs: UInt128) -> UInt128;
+
     [IntrinsicFunction("UInt64.LeftShift(UInt64, UInt64)")]
     func LeftShift.LeftShift(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.LeftShift(UInt64, UInt8)")]
+    func LeftShift.LeftShift(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.LeftShift(UInt64, UInt16)")]
+    func LeftShift.LeftShift(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.LeftShift(UInt64, UInt32)")]
+    func LeftShift.LeftShift(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.LeftShift(UInt64, NUInt)")]
+    func LeftShift.LeftShift(this, rhs: NUInt) -> UInt64;
+
     [IntrinsicFunction("UInt64.RightShift(UInt64, UInt64)")]
     func RightShift.RightShift(this, rhs: UInt64) -> UInt64;
+    [IntrinsicFunction("UInt64.RightShift(UInt64, UInt8)")]
+    func RightShift.RightShift(this, rhs: UInt8) -> UInt64;
+    [IntrinsicFunction("UInt64.RightShift(UInt64, UInt16)")]
+    func RightShift.RightShift(this, rhs: UInt16) -> UInt64;
+    [IntrinsicFunction("UInt64.RightShift(UInt64, UInt32)")]
+    func RightShift.RightShift(this, rhs: UInt32) -> UInt64;
+    [IntrinsicFunction("UInt64.RightShift(UInt64, NUInt)")]
+    func RightShift.RightShift(this, rhs: NUInt) -> UInt64;
+
     [IntrinsicFunction("UInt64.Equality(UInt64, UInt64)")]
     func Equality.Equality(this, rhs: UInt64) -> Bool;
+    [IntrinsicFunction("UInt64.Equality(UInt64, UInt8)")]
+    func Equality.Equality(this, rhs: UInt8) -> Bool;
+    [IntrinsicFunction("UInt64.Equality(UInt64, UInt16)")]
+    func Equality.Equality(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt64.Equality(UInt64, UInt32)")]
+    func Equality.Equality(this, rhs: UInt32) -> Bool;
+    [IntrinsicFunction("UInt64.Equality(UInt64, NUInt)")]
+    func Equality.Equality(this, rhs: NUInt) -> Bool;
+    [IntrinsicFunction("UInt64.Equality(UInt64, UInt128)")]
+    func Equality.Equality(this, rhs: UInt128) -> Bool;
+
     [IntrinsicFunction("UInt64.Inequality(UInt64, UInt64)")]
     func Inequality.Inequality(this, rhs: UInt64) -> Bool;
+    [IntrinsicFunction("UInt64.Inequality(UInt64, UInt8)")]
+    func Inequality.Inequality(this, rhs: UInt8) -> Bool;
+    [IntrinsicFunction("UInt64.Inequality(UInt64, UInt16)")]
+    func Inequality.Inequality(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt64.Inequality(UInt64, UInt32)")]
+    func Inequality.Inequality(this, rhs: UInt32) -> Bool;
+    [IntrinsicFunction("UInt64.Inequality(UInt64, NUInt)")]
+    func Inequality.Inequality(this, rhs: NUInt) -> Bool;
+    [IntrinsicFunction("UInt64.Inequality(UInt64, UInt128)")]
+    func Inequality.Inequality(this, rhs: UInt128) -> Bool;
+
     [IntrinsicFunction("UInt64.LessThan(UInt64, UInt64)")]
     func LessThan.LessThan(this, rhs: UInt64) -> Bool;
+    [IntrinsicFunction("UInt64.LessThan(UInt64, UInt8)")]
+    func LessThan.LessThan(this, rhs: UInt8) -> Bool;
+    [IntrinsicFunction("UInt64.LessThan(UInt64, UInt16)")]
+    func LessThan.LessThan(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt64.LessThan(UInt64, UInt32)")]
+    func LessThan.LessThan(this, rhs: UInt32) -> Bool;
+    [IntrinsicFunction("UInt64.LessThan(UInt64, NUInt)")]
+    func LessThan.LessThan(this, rhs: NUInt) -> Bool;
+    [IntrinsicFunction("UInt64.LessThan(UInt64, UInt128)")]
+    func LessThan.LessThan(this, rhs: UInt128) -> Bool;
+
     [IntrinsicFunction("UInt64.LessThanOrEqual(UInt64, UInt64)")]
     func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt64) -> Bool;
+    [IntrinsicFunction("UInt64.LessThanOrEqual(UInt64, UInt8)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt8) -> Bool;
+    [IntrinsicFunction("UInt64.LessThanOrEqual(UInt64, UInt16)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt64.LessThanOrEqual(UInt64, UInt32)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt32) -> Bool;
+    [IntrinsicFunction("UInt64.LessThanOrEqual(UInt64, NUInt)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: NUInt) -> Bool;
+    [IntrinsicFunction("UInt64.LessThanOrEqual(UInt64, UInt128)")]
+    func LessThanOrEqual.LessThanOrEqual(this, rhs: UInt128) -> Bool;
+
     [IntrinsicFunction("UInt64.GreaterThan(UInt64, UInt64)")]
     func GreaterThan.GreaterThan(this, rhs: UInt64) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThan(UInt64, UInt8)")]
+    func GreaterThan.GreaterThan(this, rhs: UInt8) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThan(UInt64, UInt16)")]
+    func GreaterThan.GreaterThan(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThan(UInt64, UInt32)")]
+    func GreaterThan.GreaterThan(this, rhs: UInt32) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThan(UInt64, NUInt)")]
+    func GreaterThan.GreaterThan(this, rhs: NUInt) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThan(UInt64, UInt128)")]
+    func GreaterThan.GreaterThan(this, rhs: UInt128) -> Bool;
+
     [IntrinsicFunction("UInt64.GreaterThanOrEqual(UInt64, UInt64)")]
     func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt64) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThanOrEqual(UInt64, UInt8)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt8) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThanOrEqual(UInt64, UInt16)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt16) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThanOrEqual(UInt64, UInt32)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt32) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThanOrEqual(UInt64, NUInt)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: NUInt) -> Bool;
+    [IntrinsicFunction("UInt64.GreaterThanOrEqual(UInt64, UInt128)")]
+    func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: UInt128) -> Bool;
+
     [IntrinsicFunction("UInt64.BitwiseNot(UInt64)")]
     func BitwiseNot.BitwiseNot(this) -> UInt64;
+
     func Hashable.Hash(this&) -> UInt64
     {
         return (*this) * 11400714819323198485;
@@ -125,13 +496,13 @@ public struct UInt64 : Addition<UInt64, UInt64>,
     public literal u64<v: int>;
 
     [IntrinsicFunction("UInt64.Cast<Int128>()")]
-    func ImplicitCast.ImplicitCast(this&) -> Int128;
+    func ExplicitCast.Cast(this&) -> Int128;
 
     [IntrinsicFunction("UInt64.Cast<UInt128>()")]
     func ImplicitCast.ImplicitCast(this&) -> UInt128;
 
     [IntrinsicFunction("UInt64.Cast<Float128>()")]
-    func ImplicitCast.ImplicitCast(this&) -> Float128;
+    func ExplicitCast.Cast(this&) -> Float128;
 
     [IntrinsicFunction("UInt64.Cast<Int8>()")]
     func ExplicitCast.Cast(this&) -> Int8;
@@ -168,7 +539,6 @@ public struct UInt64 : Addition<UInt64, UInt64>,
 
     [IntrinsicFunction("UInt64.Cast<Float64>()")]
     func ExplicitCast.Cast(this&) -> Float64;
-
 
     func Comparable.Compare(this&, other: UInt64&) -> Ordering
     {

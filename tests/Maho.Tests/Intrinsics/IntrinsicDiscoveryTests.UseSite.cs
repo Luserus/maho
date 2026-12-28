@@ -342,12 +342,6 @@ public sealed partial class IntrinsicDiscoveryTests
                 [OperatorFunction("IndirectMemberAccess")]
                 func Arrow(this&) -> TResult&;
             }
-
-            public trait Assign<TRhs>
-            {
-                [OperatorFunction("Assignment")]
-                func Assign(this mut&, value: TRhs) -> ();
-            }
             """);
 
         Assert.False(compilation.HasErrors);
@@ -361,8 +355,6 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.Single(indexOps);
         Assert.True(compilation.Context.DiscoveredOperators.TryGetOperators("IndirectMemberAccess", out var arrowOps));
         Assert.Single(arrowOps);
-        Assert.True(compilation.Context.DiscoveredOperators.TryGetOperators("Assignment", out var assignOps));
-        Assert.Single(assignOps);
     }
 
     [Fact]

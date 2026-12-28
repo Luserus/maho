@@ -302,7 +302,7 @@ internal sealed partial class Parser
     private static bool IsPatternLiteralToken(Token token) =>
         token.Kind is TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char
             or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedString or TokenKind.SuffixedChar ||
-        token.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null;
+        token.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False;
 
     /// <summary> Reports an invalid macro parameter fragment kind diagnostic and falls back to <see cref="MacroParameterKind.Expression"/>. </summary>
     private MacroParameterKind ReportInvalidMacroPatternKind(Token token)

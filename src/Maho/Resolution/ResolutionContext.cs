@@ -419,34 +419,34 @@ internal sealed partial class ResolutionContext
     public int ProjectId { get; }
 
     private readonly Dictionary<int, ResolutionContext> referencedContextsByProjectId = [];
+    internal IReadOnlyList<ResolutionContext> AllReferencedProjects => allReferencedProjects;
+    private readonly List<ResolutionContext> allReferencedProjects = [];
 
-    /// <summary>
-    /// Recursively searches referenced project contexts for the <see cref="ResolutionContext"/> matching <paramref name="projectId"/>, caching hits.
-    /// </summary>
-    public bool TryGetReferencedContext(int projectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? context)
+    private void BuildTransitiveReferencedProjects()
     {
-        if (referencedContextsByProjectId.TryGetValue(projectId, out context))
-            return true;
+        if (ReferencedProjects.Count == 0)
+            return;
 
-        foreach (var refProj in ReferencedProjects)
+        var visited = new HashSet<int> { ProjectId };
+        void Visit(ResolutionContext proj)
         {
-            if (refProj.ProjectId == projectId)
-            {
-                context = refProj;
-                referencedContextsByProjectId[projectId] = refProj;
-                return true;
-            }
-
-            if (refProj.TryGetReferencedContext(projectId, out context))
-            {
-                referencedContextsByProjectId[projectId] = context;
-                return true;
-            }
+            if (!visited.Add(proj.ProjectId))
+                return;
+            allReferencedProjects.Add(proj);
+            referencedContextsByProjectId[proj.ProjectId] = proj;
+            foreach (var dep in proj.ReferencedProjects)
+                Visit(dep);
         }
 
-        context = null;
-        return false;
+        foreach (var refProj in ReferencedProjects)
+            Visit(refProj);
     }
+
+    /// <summary>
+    /// Looks up the transitively referenced <see cref="ResolutionContext"/> matching <paramref name="projectId"/> in O(1).
+    /// </summary>
+    public bool TryGetReferencedContext(int projectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? context) =>
+        referencedContextsByProjectId.TryGetValue(projectId, out context);
 
     /// <summary> Tags <paramref name="symbol"/> with this context's <see cref="ProjectId"/> and returns it. </summary>
     private T TrackSymbol<T>(T symbol) where T : Symbol
@@ -600,7 +600,10 @@ internal sealed partial class ResolutionContext
         };
 
         if (ReferencedProjects.Count > 0)
+        {
+            BuildTransitiveReferencedProjects();
             InitializeProjectReferences();
+        }
     }
 
     /// <summary>

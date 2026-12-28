@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Optional")]
-public enum Optional<T>
+public enum Optional<T> with UInt8 : Try<T, T?>, Unwrap<T>
 {
     Some(value: T),
     None;
@@ -17,6 +17,24 @@ public enum Optional<T>
         Some(_) => false,
         None => true
     };
+
+    func Try.Try(this) -> (T | T?)
+    {
+        return match (this)
+        {
+            Some(value) => value,
+            None => this
+        };
+    }
+
+    func Unwrap.Unwrap(this) -> T
+    {
+        return match (this)
+        {
+            Some(value) => value,
+            None => throw new UnwrapException()
+        };
+    }
 
     public func UnwrapOr(this, fallback: T) -> T
     {

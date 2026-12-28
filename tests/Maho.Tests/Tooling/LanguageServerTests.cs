@@ -7,6 +7,7 @@ using Miryo;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class LanguageServerTests
 {
     private static string GetIntegrationDemoMainPath() =>

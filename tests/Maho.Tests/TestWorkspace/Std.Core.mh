@@ -68,7 +68,7 @@ unsealed noninherit trait Copy : Transfer
     func Copy(this mut&, src: self&) -> ();
 }
 
-unsealed noninherit trait Destructor : Move
+unsealed noninherit trait Destructor
 {
     [OperatorFunction("Destructor")]
     func Drop(this mut&) -> ();
@@ -1787,7 +1787,7 @@ struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<
 }
 
 [IntrinsicType("MutableReference")]
-struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
+struct MutReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
@@ -1818,7 +1818,7 @@ managed struct ManagedReference<T> where T : Object
 }
 
 [IntrinsicType("MutableManagedReference")]
-managed struct MutableManagedReference<T> where T : Object
+managed struct MutManagedReference<T> where T : Object
 {
     internal address: NUInt;
 }
@@ -1846,7 +1846,7 @@ public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
 }
 
 [IntrinsicType("MutablePointer")]
-struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
+struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
@@ -1864,7 +1864,7 @@ struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, 
     func ExplicitCast.Cast(this&) -> Struct mut*;
 }
 
-public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
 {
     [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
@@ -2087,18 +2087,18 @@ struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TR
     }
 }
 
-[IntrinsicType("Delegate")]
-struct Delegate<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+[IntrinsicType("Method")]
+struct Method<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
     address: NUInt;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func Callable.Invoke(this&, args: TArgs...) -> TReturn;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func CallableMut.Invoke(this mut&, args: TArgs...) -> TReturn;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
     func GetAddress(this&) -> NUInt

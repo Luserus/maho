@@ -44,7 +44,7 @@ public sealed class TraitValidationTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&> where T : Layout
         {
             raw: NUInt;
             metadata: Metadata<T>;

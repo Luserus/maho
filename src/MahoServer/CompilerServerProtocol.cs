@@ -298,6 +298,13 @@ public static class CompilerServerRegistry
         }
     }
 
+    /// <summary>Returns the per-pipe OS lock file path used to enforce a single live daemon instance per pipe.</summary>
+    public static string GetLockFilePath(string pipeName)
+    {
+        Directory.CreateDirectory(DirectoryPath);
+        return Path.Combine(DirectoryPath, $"{pipeName}.lock");
+    }
+
     /// <summary>Persists a daemon registration entry under the current user's temporary registry directory.</summary>
     public static void Register(CompilerServerRegistration registration)
     {

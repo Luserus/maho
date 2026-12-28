@@ -214,14 +214,14 @@ public sealed class LlvmIntrinsicLowerer
             EilIntrinsicOps.ULe => $"icmp ule {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.UGt => $"icmp ugt {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.UGe => $"icmp uge {ty} {lhsVal}, {rhsVal}",
-            EilIntrinsicOps.FOEq => $"fcmp oeq {ty} {lhs.Value}, {rhs.Value}",
-            EilIntrinsicOps.FONe => $"fcmp one {ty} {lhs.Value}, {rhs.Value}",
-            EilIntrinsicOps.FOLt => $"fcmp olt {ty} {lhs.Value}, {rhs.Value}",
-            EilIntrinsicOps.FOLe => $"fcmp ole {ty} {lhs.Value}, {rhs.Value}",
-            EilIntrinsicOps.FOGt => $"fcmp ogt {ty} {lhs.Value}, {rhs.Value}",
-            EilIntrinsicOps.FOGe => $"fcmp oge {ty} {lhs.Value}, {rhs.Value}",
-            EilIntrinsicOps.FOrd => $"fcmp ord {ty} {lhs.Value}, {rhs.Value}",
-            EilIntrinsicOps.FUno => $"fcmp uno {ty} {lhs.Value}, {rhs.Value}",
+            EilIntrinsicOps.FOEq => $"fcmp oeq {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.FONe => $"fcmp one {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.FOLt => $"fcmp olt {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.FOLe => $"fcmp ole {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.FOGt => $"fcmp ogt {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.FOGe => $"fcmp oge {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.FOrd => $"fcmp ord {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.FUno => $"fcmp uno {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.PtrEq or EilIntrinsicOps.RefEq => $"icmp eq ptr {lhs.Value}, {rhs.Value}",
             EilIntrinsicOps.PtrNe => $"icmp ne ptr {lhs.Value}, {rhs.Value}",
             EilIntrinsicOps.PtrLt => $"icmp ult ptr {lhs.Value}, {rhs.Value}",
@@ -409,8 +409,20 @@ public sealed class LlvmIntrinsicLowerer
         or EilIntrinsicOps.BitAndAssign or EilIntrinsicOps.BitOrAssign or EilIntrinsicOps.BitXorAssign
         or EilIntrinsicOps.ShlAssign or EilIntrinsicOps.ShrLAssign or EilIntrinsicOps.ShrAAssign;
 
-    private static bool IsFloatOp(uint opId) => opId is
+    internal static bool IsFloatOp(uint opId) => opId is
         EilIntrinsicOps.FAdd or EilIntrinsicOps.FSub or EilIntrinsicOps.FMul or EilIntrinsicOps.FDiv or EilIntrinsicOps.FRem
+        or EilIntrinsicOps.FOEq or EilIntrinsicOps.FONe or EilIntrinsicOps.FOLt or EilIntrinsicOps.FOLe
+        or EilIntrinsicOps.FOGt or EilIntrinsicOps.FOGe or EilIntrinsicOps.FOrd or EilIntrinsicOps.FUno;
+
+    internal static bool IsBinaryNumericOp(uint opId) => opId is
+        EilIntrinsicOps.AddWrap or EilIntrinsicOps.SubWrap or EilIntrinsicOps.MulWrap
+        or EilIntrinsicOps.DivS or EilIntrinsicOps.DivU or EilIntrinsicOps.RemS or EilIntrinsicOps.RemU
+        or EilIntrinsicOps.FAdd or EilIntrinsicOps.FSub or EilIntrinsicOps.FMul or EilIntrinsicOps.FDiv or EilIntrinsicOps.FRem
+        or EilIntrinsicOps.BitAnd or EilIntrinsicOps.BitOr or EilIntrinsicOps.BitXor
+        or EilIntrinsicOps.Shl or EilIntrinsicOps.ShrL or EilIntrinsicOps.ShrA
+        or EilIntrinsicOps.IEq or EilIntrinsicOps.INe
+        or EilIntrinsicOps.SLt or EilIntrinsicOps.SLe or EilIntrinsicOps.SGt or EilIntrinsicOps.SGe
+        or EilIntrinsicOps.ULt or EilIntrinsicOps.ULe or EilIntrinsicOps.UGt or EilIntrinsicOps.UGe
         or EilIntrinsicOps.FOEq or EilIntrinsicOps.FONe or EilIntrinsicOps.FOLt or EilIntrinsicOps.FOLe
         or EilIntrinsicOps.FOGt or EilIntrinsicOps.FOGe or EilIntrinsicOps.FOrd or EilIntrinsicOps.FUno;
 

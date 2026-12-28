@@ -174,7 +174,7 @@
     },
     "constants": {
       "patterns": [
-        { "name": "constant.language.maho", "match": "\\b(true|false|null)\\b" },
+        { "name": "constant.language.maho", "match": "\\b(true|false)\\b" },
         { "name": "variable.language.this.maho", "match": "\\bthis\\b" }
       ]
     },
@@ -202,7 +202,7 @@
       "patterns": [
         {
           "name": "entity.name.type.maho",
-          "match": "\\b(?:Int8|Int16|Int32|Int64|Int128|NInt|UInt8|UInt16|UInt32|UInt64|UInt128|NUInt|Float16|Float32|Float64|Float128|Bool|Char|Str|Never|Object|Class|Struct|Enum|Tuple|Array|Slice|Pointer|MutablePointer|Reference|MutableReference|ManagedReference|MutableManagedReference|Metadata|Throwable|Box|Optional|Function|Delegate|Allocator|GlobalAllocator|Iterator|Iterable|Destructor|Finalizer|Constructor|ManagedConstructor|ManagedNew|ManagedStaticConstructor|Arrow|Deref|OwningDeref|Callable|CallableMut|CallableOnce|Addition|Subtraction|Multiplication|Division|Remainder|Equality|Inequality|LessThan|LessThanOrEqual|GreaterThan|GreaterThanOrEqual|Layout|Sized|Unsized|Managed|Unmanaged|int8|int16|int32|int64|int128|nint|uint8|uint16|uint32|uint64|uint128|nuint|float16|float32|float64|float128|bool|char|string)\\b"
+          "match": "\\b(?:Int8|Int16|Int32|Int64|Int128|NInt|UInt8|UInt16|UInt32|UInt64|UInt128|NUInt|Float16|Float32|Float64|Float128|Bool|Char|Str|Never|Object|Class|Struct|Enum|Tuple|Array|Slice|Pointer|MutPointer|Reference|MutReference|ManagedReference|MutManagedReference|Metadata|Throwable|Box|Optional|Function|Method|Allocator|GlobalAllocator|Iterator|Iterable|Destructor|Finalizer|Constructor|ManagedConstructor|ManagedNew|ManagedStaticConstructor|Arrow|Deref|OwningDeref|Callable|CallableMut|CallableOnce|Addition|Subtraction|Multiplication|Division|Remainder|Equality|Inequality|LessThan|LessThanOrEqual|GreaterThan|GreaterThanOrEqual|Layout|Sized|Unsized|Managed|Unmanaged|int8|int16|int32|int64|int128|nint|uint8|uint16|uint32|uint64|uint128|nuint|float16|float32|float64|float128|bool|char|string)\\b"
         },
         {
           "name": "entity.name.type.maho",

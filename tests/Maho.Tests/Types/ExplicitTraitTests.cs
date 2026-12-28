@@ -448,9 +448,6 @@ public class ExplicitTraitTests
 
             public trait Mut<T>
             {
-                [OperatorFunction("PrefixIncrement")]
-                func Inc(this mut&) -> int32;
-
                 [OperatorFunction("AdditionAssignment")]
                 func AddAssign(this mut&, rhs: int32) -> ();
             }
@@ -480,9 +477,6 @@ public class ExplicitTraitTests
 
         Assert.True(ops.TryGetOperators(OperatorKind.RotateRight, out var rotROps));
         Assert.Single(rotROps);
-
-        Assert.True(ops.TryGetOperators(OperatorKind.PrefixIncrement, out var incOps));
-        Assert.Single(incOps);
 
         Assert.True(ops.TryGetOperators(OperatorKind.AdditionAssignment, out var addAssignOps));
         Assert.Single(addAssignOps);

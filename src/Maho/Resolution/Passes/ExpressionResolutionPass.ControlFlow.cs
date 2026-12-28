@@ -283,13 +283,13 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Resolves a lambda expression, performing bidirectional type inference against expected function/delegate types,
+    /// Resolves a lambda expression, performing bidirectional type inference against expected function/method types,
     /// tracking captured symbols (locals, parameters, 'this'), and validating block body return semantics.
     /// </summary>
     /// <param name="lambda">The lambda expression syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
-    /// <returns>A <see cref="TypeRef"/> representing a Function or Delegate type.</returns>
+    /// <returns>A <see cref="TypeRef"/> representing a Function or Method type.</returns>
     private TypeRef ResolveLambda(LambdaExpression lambda, Scope scope, SymbolHandle containingFunction)
     {
         IReadOnlyList<TypeRef>? contextualParamTypes = null;
@@ -500,8 +500,6 @@ internal sealed partial class ExpressionResolutionPass
             switch (node)
             {
                 case AssignmentExpression assign when IsRootTarget(assign.LhsExpression):
-                    return true;
-                case UnaryExpression { OperatorToken.Kind: TokenKind.PlusPlus or TokenKind.MinusMinus } unary when IsRootTarget(unary.Operand):
                     return true;
                 case VariableDeclaration decl when decl.Declarator.Initializer?.Initializer is { } initExpr && IsRootTarget(initExpr):
                     if (decl.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Mut) ||
@@ -1174,6 +1172,63 @@ internal sealed partial class ExpressionResolutionPass
             if (TryBindConstructInScope(creationNode, ctorArgsSyntax, GetOwnedScope(ext), extSubs, ctorArgTypes, scope, containingFunction))
                 return;
         }
+
+        if (creationNode is ConstructorCallExpression ctorCall &&
+            !ctorTargetType.IsError && !ctorTargetType.IsUnresolved && !ctorTargetType.IsInferred &&
+            ctorArgTypes.All(a => !a.IsError && !a.IsUnresolved && !a.IsInferred))
+        {
+            bool allowImplicitDefault = false;
+            if (ctorArgTypes.Count == 0)
+            {
+                if (ctorTargetType.SpecialType is TupleSemanticType { Elements.Count: 0 } ||
+                    new Ownership.OwnershipTypeClassifier(context).IsZeroSizedEmptyStruct(ctorTargetType))
+                {
+                    allowImplicitDefault = true;
+                }
+                else if (targetSym.TypeKind == TypeKind.Class &&
+                         !HasAnyDeclaredConstructor(GetOwnedScope(targetSym)))
+                {
+                    allowImplicitDefault = true;
+                }
+            }
+
+            if (!allowImplicitDefault)
+            {
+                for (int i = 0; i < ctorArgTypes.Count; i++)
+                {
+                    if (ContainsUncollapsedLiteral(ctorArgTypes[i]))
+                    {
+                        var defaultArg = CollapseLiteralToDefault(ctorArgTypes[i]);
+                        if (!defaultArg.IsInferred && !defaultArg.IsUnresolved && !defaultArg.IsError)
+                        {
+                            ctorArgTypes[i] = defaultArg;
+                            if (ctorArgsSyntax is { } argSyntaxList && i < argSyntaxList.Count)
+                                CollapseExpression(argSyntaxList[i], defaultArg, scope, containingFunction, allowDefaultUnconstrained: true);
+                        }
+                    }
+                }
+
+                string typeName = ctorTargetType.ToQualifiedString(context);
+                string argListQualified = string.Join(", ", ctorArgTypes.Select(a => a.ToQualifiedString(context)));
+                string argListLabel = string.Join(", ", ctorArgTypes.Select(a => a.ToLabelString(context, scope)));
+                context.Diagnostics.ReportNoMatchingConstructor(
+                    ctorCall.GetSpan() ?? ctorCall.Type.GetSpan() ?? default,
+                    typeName,
+                    argListQualified,
+                    argListLabel,
+                    ctorCall.GetSource());
+            }
+        }
+    }
+
+    private bool HasAnyDeclaredConstructor(Scope memberScope)
+    {
+        foreach (var sym in memberScope.Symbols.Values)
+        {
+            if (sym is MethodSymbol m && ResolutionContext.IsConstructorMethod(context, m))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -1967,7 +2022,28 @@ internal sealed partial class ExpressionResolutionPass
                 moduleQualifier,
                 out var status);
             if (conf is not null)
+            {
+                if (!conf.TraitType.Equals(ifaceType) || !conf.TargetType.Equals(targetType))
+                {
+                    var specialized = new TraitConformance(
+                        conf.SerialId,
+                        targetType,
+                        ifaceType,
+                        conf.TraitHandle,
+                        conf.Accessibility,
+                        conf.OwnerHandle,
+                        conf.IsExtension,
+                        conf.ModuleName,
+                        conf.ModuleProjectId,
+                        conf.Syntax,
+                        conf.DerivedTraitTemplate,
+                        conf.InheritedFromTypeHandle);
+                    foreach (var kv in conf.MethodMap)
+                        specialized.MethodMap[kv.Key] = kv.Value;
+                    return TypeRef.Conformance(targetType, specialized);
+                }
                 return TypeRef.Conformance(targetType, conf);
+            }
 
             if (status is ResolutionContext.ConformanceLookupStatus.Inaccessible
                 or ResolutionContext.ConformanceLookupStatus.Ambiguous
@@ -2016,6 +2092,17 @@ internal sealed partial class ExpressionResolutionPass
                 if (ifaceExprType.IsError || ifaceExprType.IsUnresolved || ifaceExprType.IsInferred)
                     return probeTarget;
 
+                // Unwrap lvalue alias (`*r as Trait`, `(*this as Trait).Method()`) to its target type.
+                while (ifaceExprType.SpecialType is AliasSemanticType aliasCast)
+                    ifaceExprType = aliasCast.TargetType;
+
+                // For member-style `expr.<Trait>.Method()`, also peel Reference<T> like ordinary `.` member access.
+                if (asExpr.AsKeyword.Kind == TokenKind.Dot)
+                {
+                    while (ifaceExprType.SpecialType is ReferenceSemanticType refCast)
+                        ifaceExprType = refCast.ElementType;
+                }
+
                 var conf = ValidateConformanceConversion(
                     ifaceExprType,
                     probeTarget,
@@ -2025,7 +2112,28 @@ internal sealed partial class ExpressionResolutionPass
                     moduleQualifier,
                     out var ifaceStatus);
                 if (conf is not null)
+                {
+                    if (!conf.TraitType.Equals(probeTarget) || !conf.TargetType.Equals(ifaceExprType))
+                    {
+                        var specialized = new TraitConformance(
+                            conf.SerialId,
+                            ifaceExprType,
+                            probeTarget,
+                            conf.TraitHandle,
+                            conf.Accessibility,
+                            conf.OwnerHandle,
+                            conf.IsExtension,
+                            conf.ModuleName,
+                            conf.ModuleProjectId,
+                            conf.Syntax,
+                            conf.DerivedTraitTemplate,
+                            conf.InheritedFromTypeHandle);
+                        foreach (var kv in conf.MethodMap)
+                            specialized.MethodMap[kv.Key] = kv.Value;
+                        return TypeRef.Conformance(ifaceExprType, specialized);
+                    }
                     return TypeRef.Conformance(ifaceExprType, conf);
+                }
 
                 if (ifaceStatus is ResolutionContext.ConformanceLookupStatus.Inaccessible
                     or ResolutionContext.ConformanceLookupStatus.Ambiguous
@@ -2066,6 +2174,16 @@ internal sealed partial class ExpressionResolutionPass
         if (exprType.IsError || exprType.IsUnresolved || exprType.IsInferred ||
             targetType.IsError || targetType.IsUnresolved || targetType.IsInferred)
             return targetType;
+
+        // Unwrap lvalue alias (`*r as Target`) so casts operate on the referenced value type.
+        while (exprType.SpecialType is AliasSemanticType aliasExpr)
+            exprType = aliasExpr.TargetType;
+
+        if (asExpr.AsKeyword.Kind == TokenKind.Dot)
+        {
+            while (exprType.SpecialType is ReferenceSemanticType refExpr)
+                exprType = refExpr.ElementType;
+        }
 
         if (TryResolveCastOperator(OperatorKind.ExplicitCast, exprType, targetType, out var explicitCastMethod) ||
             TryResolveImplicitCast(exprType, targetType, out explicitCastMethod))
@@ -2757,7 +2875,7 @@ internal sealed partial class ExpressionResolutionPass
 
     /// <summary>
     /// Instantiates a resolved type symbol handle with explicit and default generic arguments, validates generic constraints,
-    /// and lowers intrinsic wrapper types (<c>Optional</c>, <c>Slice</c>, <c>Array</c>, <c>Delegate</c>, <c>Tuple</c>) to their specialized <see cref="TypeRef"/> forms.
+    /// and lowers intrinsic wrapper types (<c>Optional</c>, <c>Slice</c>, <c>Array</c>, <c>Method</c>, <c>Tuple</c>) to their specialized <see cref="TypeRef"/> forms.
     /// </summary>
     /// <param name="handle">The resolved type symbol handle.</param>
     /// <param name="leafName">The leaf name of the type.</param>
@@ -2830,15 +2948,22 @@ internal sealed partial class ExpressionResolutionPass
         var unwrapped = context.UnwrapAlias(handle);
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) && unwrapped == sliceH && typeArgs.Count >= 1)
         {
+            if (genericArgSyntax.Count >= 2 &&
+                !(genericArgSyntax[1] is LiteralGenericArgument lit && int.TryParse(lit.Expression.Literal.Value, out int parsedDim) && parsedDim >= 1))
+            {
+                return TypeRef.Generic(sliceH, leafName, typeArgs);
+            }
             int dim = 1;
-            if (genericArgSyntax.Count >= 2 && genericArgSyntax[1] is LiteralGenericArgument lit && int.TryParse(lit.Expression.Literal.Value, out int parsedDim) && parsedDim >= 1)
-                dim = parsedDim;
+            if (genericArgSyntax.Count >= 2 && genericArgSyntax[1] is LiteralGenericArgument lit2 && int.TryParse(lit2.Expression.Literal.Value, out int parsedDim2) && parsedDim2 >= 1)
+                dim = parsedDim2;
             return TypeRef.Slice(typeArgs[0], dim, sliceH);
         }
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && genericArgSyntax.Count >= 2 &&
             DeclarationResolutionPass.TryExtractArraySizeExpression(genericArgSyntax[1], out var firstSizeExpr))
         {
+            if (typeArgs.Skip(1).Any(static ta => ta.Handle is { Kind: SymbolKind.GenericParameter }))
+                return TypeRef.Generic(arrH, leafName, typeArgs);
             var sizes = new List<Expression> { firstSizeExpr };
             for (int i = 2; i < genericArgSyntax.Count; i++)
             {
@@ -2848,8 +2973,8 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Array(typeArgs[0], sizes, arrH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
-            return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Method, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
+            return TypeRef.Method(typeArgs[0], typeArgs.Skip(1).ToList());
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleH) && unwrapped == tupleH)
             return TypeRef.Tuple(typeArgs.Select(t => new TupleElement(t, null)).ToList(), tupleH);

@@ -170,7 +170,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (TryAsFunctionSemanticType(calleeType, out var fnType))
         {
-            int recvSkip = (isBoundMethodCall || (fnType.IsDelegate && !isUnboundStaticTypeInstanceCall)) && fnType.ParameterTypes.Count > 0 ? 1 : 0;
+            int recvSkip = (isBoundMethodCall || (fnType.IsMethod && !isUnboundStaticTypeInstanceCall)) && fnType.ParameterTypes.Count > 0 ? 1 : 0;
             effectiveReturnType = fnType.ReturnType;
             effectiveParamTypes = fnType.ParameterTypes.Skip(recvSkip).ToList();
 
@@ -224,16 +224,16 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        // Function pointers, delegates, static functions, bound method calls, and unbound Type.Method(&self, ...) calls
+        // Function pointers, methods, static functions, bound method calls, and unbound Type.Method(&self, ...) calls
         if (TryAsFunctionSemanticType(calleeType, out var fnCallee))
         {
             bool isDirectMethodInvocation = isBoundMethodCall || isUnboundStaticTypeInstanceCall;
-            string reqCallableIntrinsic = fnCallee.IsDelegate && !isDirectMethodInvocation
-                ? KnownIntrinsics.Delegate
+            string reqCallableIntrinsic = fnCallee.IsMethod && !isDirectMethodInvocation
+                ? KnownIntrinsics.Method
                 : KnownIntrinsics.Function;
             if (!context.DiscoveredIntrinsics.Contains(reqCallableIntrinsic))
             {
-                context.Diagnostics.ReportMissingIntrinsicForSyntax(call.Callee.GetSpan() ?? default, fnCallee.IsDelegate && !isDirectMethodInvocation ? "delegate call" : "function call", reqCallableIntrinsic, call.GetSource());
+                context.Diagnostics.ReportMissingIntrinsicForSyntax(call.Callee.GetSpan() ?? default, fnCallee.IsMethod && !isDirectMethodInvocation ? "method call" : "function call", reqCallableIntrinsic, call.GetSource());
                 return TypeRef.Error;
             }
 
@@ -253,8 +253,8 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.Error;
             }
 
-            string invokeIntrinsic = (fnCallee.IsDelegate || isBoundMethodCall) && !isUnboundStaticTypeInstanceCall
-                ? KnownIntrinsics.Delegate
+            string invokeIntrinsic = (fnCallee.IsMethod || isBoundMethodCall) && !isUnboundStaticTypeInstanceCall
+                ? KnownIntrinsics.Method
                 : KnownIntrinsics.Function;
             RecordCallableIntrinsicInvokeReference(call, invokeIntrinsic);
             return TypeCheckFunctionTypeCall(call, effectiveParamTypes, effectiveReturnType, argTypes, scope, containingFunction);
@@ -1020,6 +1020,12 @@ internal sealed partial class ExpressionResolutionPass
                 var collapsed = CollapseExpression(call.Arguments[i], param.Type, scope, containingFunction);
                 if (collapsed.IsError || !IsAssignableOrImplicitCast(param.Type, collapsed, call.Arguments[i]))
                 {
+                    var displayArg = CollapseLiteralToDefault(argTypes[i]);
+                    if (!displayArg.IsInferred && !displayArg.IsUnresolved && !displayArg.IsError)
+                    {
+                        argTypes[i] = displayArg;
+                        CollapseExpression(call.Arguments[i], displayArg, scope, containingFunction, allowDefaultUnconstrained: true);
+                    }
                     context.Diagnostics.ReportArgumentTypeMismatch(
                         call.Arguments[i].GetSpan() ?? default,
                         i + 1,
@@ -1067,7 +1073,7 @@ internal sealed partial class ExpressionResolutionPass
         return returnType;
     }
 
-    /// <summary>Records a secondary reference on <paramref name="call"/> to the invocation method of the <c>Function</c> or <c>Delegate</c> intrinsic.</summary>
+    /// <summary>Records a secondary reference on <paramref name="call"/> to the invocation method of the <c>Function</c> or <c>Method</c> intrinsic.</summary>
     private void RecordCallableIntrinsicInvokeReference(CallExpression call, string intrinsicTypeName)
     {
         if (!context.DiscoveredIntrinsics.TryGet(intrinsicTypeName, out var rawH))
@@ -1109,7 +1115,7 @@ internal sealed partial class ExpressionResolutionPass
             context.ResolvedTree.AddSecondaryReference(call, ResolutionContext.GetHandle(chosen));
     }
 
-    /// <summary>Extracts a <see cref="FunctionSemanticType"/> from a function/delegate semantic type or a <c>Function</c> intrinsic instantiation.</summary>
+    /// <summary>Extracts a <see cref="FunctionSemanticType"/> from a function/method semantic type or a <c>Function</c> intrinsic instantiation.</summary>
     private bool TryAsFunctionSemanticType(TypeRef calleeType, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FunctionSemanticType? fnType)
     {
         calleeType = UnwrapAliasAndDyn(calleeType);
@@ -1133,7 +1139,7 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Type-checks a call against resolved function or delegate parameter types, verifying argument count,
+    /// Type-checks a call against resolved function or method parameter types, verifying argument count,
     /// collapsing literal arguments, and validating assignability, implicit casts, and conformance conversions.
     /// </summary>
     private TypeRef TypeCheckFunctionTypeCall(CallExpression call, IReadOnlyList<TypeRef> expectedParamTypes, TypeRef returnType, List<TypeRef> argTypes, Scope scope, SymbolHandle containingFunction)
@@ -1155,6 +1161,12 @@ internal sealed partial class ExpressionResolutionPass
                 var collapsed = CollapseExpression(call.Arguments[i], expectedType, scope, containingFunction);
                 if (collapsed.IsError || !IsAssignableOrImplicitCast(expectedType, collapsed, call.Arguments[i]))
                 {
+                    var displayArg = CollapseLiteralToDefault(argTypes[i]);
+                    if (!displayArg.IsInferred && !displayArg.IsUnresolved && !displayArg.IsError)
+                    {
+                        argTypes[i] = displayArg;
+                        CollapseExpression(call.Arguments[i], displayArg, scope, containingFunction, allowDefaultUnconstrained: true);
+                    }
                     context.Diagnostics.ReportArgumentTypeMismatch(
                         call.Arguments[i].GetSpan() ?? default,
                         i + 1,

@@ -10,6 +10,7 @@ using Miryo.Toolchain;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class SdkInstallBootstrapTests
 {
     private sealed class MockHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

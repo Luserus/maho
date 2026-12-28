@@ -5,6 +5,7 @@ using Maho.Resolution;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class SysIntrinsicTests
 {
     private static string GetTestFile(params string[] relativeParts) =>
@@ -200,7 +201,7 @@ public sealed class SysIntrinsicTests
 
         // Verify Pointer/MutablePointer no longer contain allocation or WriteUninit/AsMutRef methods
         var mutPtrHandle = ResolutionContext.GetHandle(
-            Assert.Single(CompilerTestBed.CachedStdCoreComp.Context!.TypeSymbols, t => t.Name.Text == "MutablePointer"));
+            Assert.Single(CompilerTestBed.CachedStdCoreComp.Context!.TypeSymbols, t => t.Name.Text == "MutPointer"));
         var mutPtrMethods = CompilerTestBed.CachedStdCoreComp.Context.MethodSymbols
             .Where(m => m.Parent == mutPtrHandle)
             .Select(m => m.Name.Text)

@@ -492,8 +492,8 @@ internal sealed partial class ExpressionResolutionPass
                 ArraySemanticType ar => TypeRef.Array(Replace(ar.ElementType), ar.Sizes, current.Handle),
                 SliceSemanticType sl => TypeRef.Slice(Replace(sl.ElementType), sl.Dimension, current.Handle),
                 TupleSemanticType tup => TypeRef.Tuple(tup.Elements.Select(e => new TupleElement(Replace(e.Type), e.Name)).ToList(), current.Handle),
-                FunctionSemanticType fn => fn.IsDelegate
-                    ? TypeRef.Delegate(Replace(fn.ReturnType), fn.ParameterTypes.Select(Replace).ToList())
+                FunctionSemanticType fn => fn.IsMethod
+                    ? TypeRef.Method(Replace(fn.ReturnType), fn.ParameterTypes.Select(Replace).ToList())
                     : TypeRef.Function(Replace(fn.ReturnType), fn.ParameterTypes.Select(Replace).ToList()),
                 GenericSemanticType g => TypeRef.Generic(g.TargetHandle, g.TargetName, g.TypeArguments.Select(Replace).ToList()),
                 _ => current

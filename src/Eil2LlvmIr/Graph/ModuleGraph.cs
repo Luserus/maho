@@ -53,6 +53,7 @@ public sealed class LoadedModule
     public Dictionary<string, List<int>> TypeRowsByName { get; } = new(StringComparer.Ordinal);
     public Dictionary<(int OwnerTypeRow, string Name), List<int>> MethodRowsByOwnerName { get; } = new();
     public Dictionary<(string TargetTypeName, string MethodName), List<int>> ExtensionMethodsByTargetName { get; } = new();
+    public Dictionary<string, List<int>> ExtensionMethodsByName { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, List<int>> FuncRowsByName { get; } = new(StringComparer.Ordinal);
     public Dictionary<int, string> OverloadedLlvmSuffix { get; } = new();
 
@@ -326,6 +327,10 @@ public sealed class LoadedModule
                 }
                 else if (funcs[i].Owner.Table == TableId.ExtensionDef && funcs[i].Owner.Row < Meta.ExtensionDefs.Length)
                 {
+                    if (!ExtensionMethodsByName.TryGetValue(name, out var extByName))
+                        ExtensionMethodsByName[name] = extByName = [];
+                    extByName.Add(i);
+
                     var ext = Meta.ExtensionDefs[(int)funcs[i].Owner.Row];
                     string targetName = GetTypeName(ext.TargetTypeToken);
                     if (string.IsNullOrEmpty(targetName) || targetName.StartsWith("Type", StringComparison.Ordinal))
@@ -843,6 +848,19 @@ public sealed class ModuleGraph
                                     resolved = new ResolvedFunc(m, picked);
                                     return true;
                                 }
+                            }
+                        }
+                        // Static extension methods (e.g. Char.DecodeUtf8At) may not mention their target type
+                        // as parameter 0 or return type; resolve directly from the declaring extension module.
+                        if (tr.ResolutionScope.Table == TableId.ModuleRef && tr.ResolutionScope.Row < fromModule.Meta.ModuleRefs.Length)
+                        {
+                            string modName = fromModule.GetString(fromModule.Meta.ModuleRefs[(int)tr.ResolutionScope.Row].CanonicalNameStr);
+                            if (ByName.TryGetValue(modName, out var scopeMod) &&
+                                scopeMod.ExtensionMethodsByName.TryGetValue(name, out var scopedByName) && scopedByName.Count > 0)
+                            {
+                                int picked = PickBestOverload(fromModule, mr, scopeMod, scopedByName, callArgCount);
+                                resolved = new ResolvedFunc(scopeMod, picked);
+                                return true;
                             }
                         }
                     }

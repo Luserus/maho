@@ -32,13 +32,10 @@ internal sealed partial class IlLowerer
         if (!s.Classifier.RequiresDrop(type))
             return;
 
-        uint? dropFlagVar = null;
-        if (s.Scopes.Count > 1)
-        {
-            uint df = s.AllocLocal(bb);
-            s.Body.EmitDropFlagSet(bb, df, isLive: true);
-            dropFlagVar = df;
-        }
+        uint df = s.AllocLocal(bb);
+        s.Body.EmitDropFlagSet(bb, df, isLive: true);
+        s.DropFlagByVar[varIndex] = df;
+        uint? dropFlagVar = df;
         s.Scopes[^1].Drops.Add((varIndex, dropFlagVar, false));
         s.DropUnwind.Register(varIndex, dropFlagVar);
     }
@@ -55,6 +52,12 @@ internal sealed partial class IlLowerer
             s.Body.EmitAssign(bb, dst, rhs);
         else
             s.Body.EmitAssignInit(bb, dst, rhs);
+
+        if (dst.RootKind == EilPlaceRootKind.Var && (dst.Projections is null || dst.Projections.Length == 0) &&
+            s.DropFlagByVar.TryGetValue(dst.VarIndex, out uint dstDf))
+        {
+            s.Body.EmitDropFlagSet(bb, dstDf, isLive: true);
+        }
 
         if (dst.RootKind == EilPlaceRootKind.Var && dst.Projections is { Length: > 0 } &&
             dstType.Handle is { } h && s.Ctx.Resolution.GetTypeSymbol(h) is { TypeKind: Maho.Resolution.TypeKind.Class })

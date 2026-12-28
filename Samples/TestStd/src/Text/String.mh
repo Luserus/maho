@@ -3,22 +3,33 @@ using Std.Collections;
 
 namespace Std.Text;
 
-public struct String : Constructor<>, Constructor<Str&>, ExplicitCast<UInt8[]&>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>, Comparable<String>, Clone
+public struct String : Constructor<>, Constructor<Str&>, Constructor<NUInt>, Constructor<Str&, NUInt>, ExplicitCast<UInt8[]&>, Equality<Bool, String&>, Inequality<Bool, String&>, Hashable, Equatable<String>, Comparable<String>, Clone
 {
     internal bytes: List<UInt8>;
 
-    public Length: NUInt { get { return this.bytes.Length; } }
-    public Capacity: NUInt { get { return this.bytes.Capacity; } }
-    public IsEmpty: Bool { get { return this.bytes.IsEmpty; } }
+    public Length: NUInt => this.bytes.Length;
+    public Capacity: NUInt => this.bytes.Capacity;
+    public IsEmpty: Bool => this.bytes.IsEmpty;
 
     func Constructor.Init(this mut&) -> ()
     {
-        this.bytes = new List<UInt8>();
+        this.bytes = [];
     }
 
     func Constructor.Init(this mut&, text: Str&) -> ()
     {
-        this.bytes = new List<UInt8>();
+        this.bytes = [] with(text.Length);
+        this.PushStr(text);
+    }
+
+    func Constructor.Init(this mut&, capacity: NUInt) -> ()
+    {
+        this.bytes = [] with(capacity);
+    }
+
+    func Constructor.Init(this mut&, text: Str&, capacity: NUInt) -> ()
+    {
+        this.bytes = [] with(capacity);
         this.PushStr(text);
     }
 
@@ -406,6 +417,8 @@ public struct String : Constructor<>, Constructor<Str&>, ExplicitCast<UInt8[]&>,
     {
         this.bytes.Truncate(newLen);
     }
+
+    public Bytes<'a>: UInt8[]&'a { get(this&'a) => (*this) as UInt8[]&; }
 }
 
 public extension<I> String : IndexerGetter<I, UInt8> where I : ResolveIndex<NUInt>

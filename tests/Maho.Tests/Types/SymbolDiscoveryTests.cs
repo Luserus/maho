@@ -149,9 +149,9 @@ public sealed class SymbolDiscoveryTests
         Assert.Single(context.FunctionSymbols);
         Assert.Equal(2, context.MethodSymbols.Count);
         Assert.Equal(2, context.GlobalVariableSymbols.Count);
-        Assert.Single(context.FieldSymbols);
+        Assert.Single(context.FieldSymbols, f => !f.Name.Text.StartsWith('<'));
         Assert.Single(context.PropertySymbols);
-        Assert.Single(context.ParameterSymbols, p => !p.IsReceiver);
+        Assert.Single(context.ParameterSymbols, p => !p.IsReceiver && p.Syntax is not null);
         Assert.Single(context.LocalVariableSymbols);
         Assert.Single(context.AliasSymbols);
         Assert.Equal("ExampleAlias", context.AliasSymbols[0].Name.ToString());

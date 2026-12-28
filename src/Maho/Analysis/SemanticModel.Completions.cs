@@ -127,7 +127,7 @@ public sealed partial class SemanticModel
         if (ownerSym is null)
             return false;
 
-        var typeArgs = BuildGenericSubstitutionsForType(ownerSym, ownerType);
+        var typeArgs = BuildGenericSubstitutionsForType(ownerSym, ownerType, context);
         var ownerScope = ownerSym.EnclosingScope.GetChildScope(unwrappedH) ?? ownerSym.EnclosingScope;
 
         foreach (var sym in ownerScope.GetLocalSymbols(new SymbolPart(memberName)))
@@ -481,7 +481,7 @@ public sealed partial class SemanticModel
             or NestedTypeSymbol { TypeKind: Resolution.TypeKind.Trait };
         bool allowTraitMethods = isExplicitTraitAccess || isTraitOwner || unwrappedH.Kind == SymbolKind.GenericParameter;
 
-        var typeArgs = BuildGenericSubstitutionsForType(ownerSym, type);
+        var typeArgs = BuildGenericSubstitutionsForType(ownerSym, type, context);
         var ownerScope = ownerSym.EnclosingScope.GetChildScope(unwrappedH) ?? ownerSym.EnclosingScope;
 
         foreach (var sym in ownerScope.Symbols.Values)
@@ -598,7 +598,7 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Builds a mapping from generic parameter handles on <paramref name="ownerSym"/> to concrete arguments on <paramref name="type"/>. </summary>
-    private static Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionsForType(Symbol ownerSym, TypeRef type)
+    private static Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionsForType(Symbol ownerSym, TypeRef type, ResolutionContext? context = null)
     {
         var subs = new Dictionary<SymbolHandle, TypeRef>();
         IReadOnlyList<SymbolHandle> gpHandles = ownerSym switch
@@ -613,6 +613,7 @@ public sealed partial class SemanticModel
         IReadOnlyList<TypeRef>? args = type.SpecialType switch
         {
             GenericSemanticType gst => gst.TypeArguments,
+            FunctionSemanticType fn => [fn.ReturnType, .. fn.ParameterTypes],
             OptionalSemanticType opt => [opt.ElementType],
             SliceSemanticType sl => [sl.ElementType],
             ArraySemanticType arr => [arr.ElementType],
@@ -623,8 +624,22 @@ public sealed partial class SemanticModel
         if (args is null)
             return subs;
 
-        for (int i = 0; i < gpHandles.Count && i < args.Count; i++)
+        bool lastIsVariadic = context is not null &&
+            gpHandles[^1].Kind == SymbolKind.GenericParameter &&
+            context.GetGenericParameterSymbol(gpHandles[^1])?.IsVariadic == true;
+
+        int fixedCount = lastIsVariadic ? gpHandles.Count - 1 : gpHandles.Count;
+        for (int i = 0; i < fixedCount && i < args.Count; i++)
             subs[gpHandles[i]] = args[i];
+
+        if (lastIsVariadic && args.Count >= fixedCount)
+        {
+            var packElems = new List<TupleElement>(args.Count - fixedCount);
+            for (int i = fixedCount; i < args.Count; i++)
+                packElems.Add(new TupleElement(args[i], null));
+            subs[gpHandles[^1]] = TypeRef.Tuple(packElems);
+        }
+
         return subs;
     }
 
@@ -666,19 +681,21 @@ public sealed partial class SemanticModel
                 return;
 
             if (seen.Add(p.Name.Text))
-                results.Add(new CompletionItemInfo(p.Name.Text, "property", SubstituteAndFormat(p.Type, typeArgs), GetSymbolDocumentation(p)));
+                results.Add(new CompletionItemInfo(p.Name.Text, "property", SubstituteAndFormat(p.Type, typeArgs), GetSymbolDocumentation(p), SortText: $"1_{p.Name.Text}"));
             return;
         }
 
         if (sym is FieldSymbol f)
         {
+            if (f.Name.Text.StartsWith('<'))
+                return;
             if (f.Flags.HasFlag(VariableFlags.Static) != isStaticAccess)
                 return;
             if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, f, currentType, currentExtension))
                 return;
 
             if (seen.Add(f.Name.Text))
-                results.Add(new CompletionItemInfo(f.Name.Text, "field", SubstituteAndFormat(f.Type, typeArgs), GetSymbolDocumentation(f)));
+                results.Add(new CompletionItemInfo(f.Name.Text, "field", SubstituteAndFormat(f.Type, typeArgs), GetSymbolDocumentation(f), SortText: $"1_{f.Name.Text}"));
             return;
         }
 
@@ -713,7 +730,7 @@ public sealed partial class SemanticModel
         }
 
         string detail = $"func {m.Name.Text}({string.Join(", ", paramParts)}) -> {SubstituteAndFormat(m.ReturnType, typeArgs)}";
-        results.Add(new CompletionItemInfo(m.Name.Text, "method", detail, GetSymbolDocumentation(m)));
+        results.Add(new CompletionItemInfo(m.Name.Text, "method", detail, GetSymbolDocumentation(m), SortText: $"2_{m.Name.Text}"));
     }
 
     /// <summary> Walks enclosing lexical scopes from <paramref name="cursorScope"/> to collect visible locals, parameters, constants, and <c>this</c>. </summary>
@@ -744,7 +761,7 @@ public sealed partial class SemanticModel
             CollectScopeLocals(s, cursorOffset, results, seen);
 
         if (!isStaticContext && (currentType is not null || currentExtension is not null) && seen.Add("this"))
-            results.Add(new CompletionItemInfo("this", "keyword", "this"));
+            results.Add(new CompletionItemInfo("this", "keyword", "this", SortText: "0_this"));
     }
 
     /// <summary> Adds locals, parameters, and local constants from scope <paramref name="s"/> declared before <paramref name="cursorOffset"/>. </summary>
@@ -867,7 +884,7 @@ public sealed partial class SemanticModel
             foreach (var (part, childNs) in mod.GlobalNamespace.Next)
             {
                 if (ResolutionContext.HasOwnedSymbolsInSubtree(childNs, mod.ProjectId) && seen.Add(part.Text))
-                    results.Add(new CompletionItemInfo(part.Text, "namespace", $"namespace {part.Text}"));
+                    results.Add(new CompletionItemInfo(part.Text, "namespace", $"namespace {part.Text}", SortText: $"7_{part.Text}"));
             }
         }
 
@@ -876,7 +893,7 @@ public sealed partial class SemanticModel
             foreach (var aliasName in s.ExternModuleAliases.Keys)
             {
                 if (seen.Add(aliasName))
-                    results.Add(new CompletionItemInfo(aliasName, "module", $"extern {aliasName}"));
+                    results.Add(new CompletionItemInfo(aliasName, "module", $"extern {aliasName}", SortText: $"7_{aliasName}"));
             }
         }
 
@@ -990,13 +1007,13 @@ public sealed partial class SemanticModel
                 "if", "else", "match", "return", "yield", "let", "mut", "global", "self",
                 "while", "for", "in", "using", "namespace",
                 "new", "as", "where", "public", "private", "internal", "protected",
-                "true", "false", "null", "default"
+                "true", "false", "default"
             ];
 
         foreach (var kw in keywords)
         {
             if (seen.Add(kw))
-                results.Add(new CompletionItemInfo(kw, "keyword", "keyword"));
+                results.Add(new CompletionItemInfo(kw, "keyword", "keyword", SortText: $"8_{kw}"));
         }
     }
 
@@ -1028,47 +1045,48 @@ public sealed partial class SemanticModel
                         .Select(h => context.GetParameterSymbol(h))
                         .Where(p => p is not null)
                         .Select(p => $"{p!.Type.ToDisplayString(context)} {p.Name.Text}"));
-                    results.Add(new CompletionItemInfo(label, "function", $"func {label}({pStr}) -> {f.ReturnType.ToDisplayString(context)}", doc));
+                    results.Add(new CompletionItemInfo(label, "function", $"func {label}({pStr}) -> {f.ReturnType.ToDisplayString(context)}", doc, SortText: $"3_{label}"));
                     break;
                 }
             case TypeSymbol t:
                 if (t.SynthesizedClosureSignature is not null)
                     return;
-                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(t.TypeKind), ResolutionContext.GetQualifiedSymbolName(t, context, includeModule: true), doc));
+                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(t.TypeKind), ResolutionContext.GetQualifiedSymbolName(t, context, includeModule: true), doc, SortText: $"6_{label}"));
                 break;
             case NestedTypeSymbol nt:
-                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(nt.TypeKind), ResolutionContext.GetQualifiedSymbolName(nt, context, includeModule: true), doc));
+                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(nt.TypeKind), ResolutionContext.GetQualifiedSymbolName(nt, context, includeModule: true), doc, SortText: $"5_{label}"));
                 break;
             case AliasSymbol a:
                 results.Add(new CompletionItemInfo(
                     label,
                     "type",
                     a.IsAbstractAssociatedType ? $"alias {a.Name.Text}" : a.Target.ToDisplayString(context),
-                    doc));
+                    doc,
+                    SortText: $"{(a.ContainingSymbol.HasValue ? "5" : "6")}_{label}"));
                 break;
             case GenericParameterSymbol gp:
-                results.Add(new CompletionItemInfo(label, "typeParameter", label, doc));
+                results.Add(new CompletionItemInfo(label, "typeParameter", label, doc, SortText: $"5_{label}"));
                 break;
             case LocalVariableSymbol lv:
-                results.Add(new CompletionItemInfo(label, "variable", lv.Type.ToDisplayString(context), doc));
+                results.Add(new CompletionItemInfo(label, "variable", lv.Type.ToDisplayString(context), doc, SortText: $"0_{label}"));
                 break;
             case ParameterSymbol p:
-                results.Add(new CompletionItemInfo(label, "variable", p.Type.ToDisplayString(context), doc));
+                results.Add(new CompletionItemInfo(label, "variable", p.Type.ToDisplayString(context), doc, SortText: $"0_{label}"));
                 break;
             case GlobalVariableSymbol g:
-                results.Add(new CompletionItemInfo(label, "variable", g.Type.ToDisplayString(context), doc));
+                results.Add(new CompletionItemInfo(label, "variable", g.Type.ToDisplayString(context), doc, SortText: $"0_{label}"));
                 break;
             case ConstantSymbol c:
-                results.Add(new CompletionItemInfo(label, "constant", c.Type.ToDisplayString(context), doc));
+                results.Add(new CompletionItemInfo(label, "constant", c.Type.ToDisplayString(context), doc, SortText: $"4_{label}"));
                 break;
             case FieldSymbol fld:
-                results.Add(new CompletionItemInfo(label, "field", SubstituteAndFormat(fld.Type, typeArgs), doc));
+                results.Add(new CompletionItemInfo(label, "field", SubstituteAndFormat(fld.Type, typeArgs), doc, SortText: $"1_{label}"));
                 break;
             case PropertySymbol prop:
-                results.Add(new CompletionItemInfo(label, "property", SubstituteAndFormat(prop.Type, typeArgs), doc));
+                results.Add(new CompletionItemInfo(label, "property", SubstituteAndFormat(prop.Type, typeArgs), doc, SortText: $"1_{label}"));
                 break;
             case EnumVariantSymbol ev:
-                results.Add(new CompletionItemInfo(label, "enumMember", label, doc));
+                results.Add(new CompletionItemInfo(label, "enumMember", label, doc, SortText: $"5_{label}"));
                 break;
             case MacroSymbol ms:
                 AddMacroCompletionItem(ms, prefixWithDollar: true, results, seen);
@@ -1085,7 +1103,7 @@ public sealed partial class SemanticModel
         string insert = prefixWithDollar ? "$" + m.Name.Text : m.Name.Text;
         if (!seen.Add(insert))
             return;
-        results.Add(new CompletionItemInfo(insert, "macro", $"macro ${m.Name.Text}", GetSymbolDocumentation(m)));
+        results.Add(new CompletionItemInfo(insert, "macro", $"macro ${m.Name.Text}", GetSymbolDocumentation(m), SortText: $"4_{insert}"));
     }
 
     /// <summary> Adds a procedural macro completion item, optionally prefixed with <c>$</c>. </summary>
@@ -1095,7 +1113,7 @@ public sealed partial class SemanticModel
         string insert = needsDollar ? "$" + pm.Name.Text : pm.Name.Text;
         if (!seen.Add(insert))
             return;
-        results.Add(new CompletionItemInfo(insert, "macro", FormatProcMacroSignature(pm), GetSymbolDocumentation(pm)));
+        results.Add(new CompletionItemInfo(insert, "macro", FormatProcMacroSignature(pm), GetSymbolDocumentation(pm), SortText: $"4_{insert}"));
     }
 
     /// <summary>
@@ -1274,7 +1292,7 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Builds a <see cref="SignatureItemInfo"/> describing parameters and return type for a callable symbol. </summary>
-    private SignatureItemInfo CreateSignatureItem(Symbol symbol)
+    private SignatureItemInfo CreateSignatureItem(Symbol symbol, bool omitReceiver = false)
     {
         var parameters = new List<ParameterItemInfo>();
         string label = symbol.Name.Text;
@@ -1290,12 +1308,17 @@ public sealed partial class SemanticModel
         }
         else if (symbol is MethodSymbol m)
         {
+            var labelParams = new List<string>(m.Parameters.Count);
             foreach (var h in m.Parameters)
             {
-                if (Compilation.Context.GetParameterSymbol(h) is { } p)
-                    parameters.Add(new ParameterItemInfo($"{p.Name.Text}: {p.Type.ToDisplayString(Compilation.Context)}", null));
+                if (Compilation.Context.GetParameterSymbol(h) is not { } p)
+                    continue;
+                string pLabel = $"{p.Name.Text}: {p.Type.ToDisplayString(Compilation.Context)}";
+                labelParams.Add(pLabel);
+                if (!omitReceiver || !p.IsReceiver)
+                    parameters.Add(new ParameterItemInfo(pLabel, null));
             }
-            label = $"func {m.Name.Text}({string.Join(", ", parameters.Select(p => p.Label))}) -> {m.ReturnType.ToDisplayString(Compilation.Context)}";
+            label = $"func {m.Name.Text}({string.Join(", ", labelParams)}) -> {m.ReturnType.ToDisplayString(Compilation.Context)}";
         }
         else if (symbol is ProcMacroSymbol pm)
         {

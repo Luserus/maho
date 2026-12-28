@@ -2,6 +2,7 @@ using Miryo;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class MiryoTests
 {
     [Fact]

@@ -224,7 +224,7 @@ public sealed partial class SemanticModel
         int offset = GetOffset(line, column);
         Symbol? symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
             ? arrowSym
-            : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
+            : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym, out _)
                 ? parenSym
                 : ResolveSymbolAtNode(node, ancestors);
         if (symbol is null)
@@ -280,7 +280,7 @@ public sealed partial class SemanticModel
             int offset = GetOffset(line, column);
             symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
                 ? arrowSym
-                : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
+                : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym, out _)
                     ? parenSym
                     : ResolveSymbolAtNode(node, ancestors);
             if (symbol is null)
@@ -608,13 +608,28 @@ public sealed partial class SemanticModel
         if (TryResolveArrowAtPosition(node, ancestors, offset, out var arrowAccess, out var arrowSym) && arrowSym is not null)
         {
             var arrowSpanInfo = TextSpanInfo.FromSpan(arrowAccess!.Dot.Span, SyntaxTree.SourceText);
-            return new HoverInfo(arrowSpanInfo, FormatSymbolHover(arrowSym), GetQualifiedSymbolType(arrowSym), GetSymbolDocumentation(arrowSym));
+            var arrowSubs = BuildHoverTypeSubstitutions(arrowAccess, ancestors, arrowSym);
+            return new HoverInfo(arrowSpanInfo, FormatSymbolHover(arrowSym, arrowSubs), GetQualifiedSymbolType(arrowSym, arrowSubs), GetSymbolDocumentation(arrowSym));
         }
 
-        if (TryResolveCallParenAtPosition(node, ancestors, offset, out var callParenSpan, out var callParenSym) && callParenSym is not null)
+        if (TryResolveCallParenAtPosition(node, ancestors, offset, out var callParenSpan, out var callParenSym, out var callParenExpr) && callParenSym is not null)
         {
             var parenSpanInfo = TextSpanInfo.FromSpan(callParenSpan, SyntaxTree.SourceText);
-            return new HoverInfo(parenSpanInfo, FormatSymbolHover(callParenSym), GetQualifiedSymbolType(callParenSym), GetSymbolDocumentation(callParenSym));
+            var parenSubs = BuildHoverTypeSubstitutions(callParenExpr ?? node, ancestors, callParenSym);
+            return new HoverInfo(parenSpanInfo, FormatSymbolHover(callParenSym, parenSubs), GetQualifiedSymbolType(callParenSym, parenSubs), GetSymbolDocumentation(callParenSym));
+        }
+
+        // Hovering over the `with` keyword of a collection `with(...)` modifier shows the invoked CollectionWith method.
+        CollectionConstructorModifier? withModNode = node as CollectionConstructorModifier
+            ?? (node is Token wt && ancestors.Count > 0 && ancestors[^1] is CollectionConstructorModifier parentWith &&
+                wt.Span.Start == parentWith.WithKeyword.Span.Start && wt.Span.Length == parentWith.WithKeyword.Span.Length ? parentWith : null);
+        if (withModNode is not null &&
+            NodeSymbols.TryGetValue(withModNode, out var withHandle) &&
+            ResolveBoundSymbol(withModNode, ancestors, withHandle) is { } withSym)
+        {
+            var withSpanInfo = TextSpanInfo.FromSpan(withModNode.WithKeyword.Span, SyntaxTree.SourceText);
+            var withSubs = BuildHoverTypeSubstitutions(withModNode, ancestors, withSym);
+            return new HoverInfo(withSpanInfo, FormatSymbolHover(withSym, withSubs), GetQualifiedSymbolType(withSym, withSubs), GetSymbolDocumentation(withSym));
         }
 
         var nodeSpan = node.GetSpan() ?? default;
@@ -626,8 +641,9 @@ public sealed partial class SemanticModel
         Symbol? symbol = ResolveSymbolAtNode(node, ancestors);
         if (symbol is not null)
         {
-            string display = FormatSymbolHover(symbol);
-            string? qualType = GetQualifiedSymbolType(symbol);
+            var hoverSubs = BuildHoverTypeSubstitutions(node, ancestors, symbol);
+            string display = FormatSymbolHover(symbol, hoverSubs);
+            string? qualType = GetQualifiedSymbolType(symbol, hoverSubs);
             string? doc = GetSymbolDocumentation(symbol);
             return new HoverInfo(spanInfo, display, qualType, doc);
         }
@@ -772,6 +788,7 @@ public sealed partial class SemanticModel
         AddActiveNamespaceAndTypeCompletions(cursorScope, currentType, currentExtension, includeValues: !inTypePosition, results, seen);
         AddCompletionKeywords(inTypePosition, results, seen);
 
+        results.Sort(static (a, b) => string.CompareOrdinal(a.SortText ?? a.Label, b.SortText ?? b.Label));
         return results;
     }
 
@@ -789,15 +806,35 @@ public sealed partial class SemanticModel
         if (call is null && hit?.Node is CallExpression ce)
             call = ce;
 
+        var ctorCall = hit?.Ancestors.OfType<ConstructorCallExpression>().LastOrDefault();
+        if (ctorCall is null && hit?.Node is ConstructorCallExpression cce)
+            ctorCall = cce;
+
         var macroInv = hit?.Ancestors.OfType<MacroInvocationExpression>().LastOrDefault();
         if (macroInv is null && hit?.Node is MacroInvocationExpression mie)
             macroInv = mie;
 
-        if (macroInv is not null && (call is null || (macroInv.GetSpan()?.Start ?? -1) > (call.GetSpan()?.Start ?? -1)))
+        int callStart = call?.GetSpan()?.Start ?? -1;
+        int ctorStart = ctorCall?.GetSpan()?.Start ?? -1;
+        int bestCallStart = Math.Max(callStart, ctorStart);
+
+        if (macroInv is not null && (bestCallStart < 0 || (macroInv.GetSpan()?.Start ?? -1) > bestCallStart))
             return TryBuildMacroSignatureHelp(macroInv, offset);
 
-        if (TryBuildTokenMacroSignatureHelp(offset, minStartOffset: call?.GetSpan()?.Start ?? -1) is { } tokenMacroSig)
+        if (TryBuildTokenMacroSignatureHelp(offset, minStartOffset: bestCallStart) is { } tokenMacroSig)
             return tokenMacroSig;
+
+        if (ctorCall is not null && ctorStart > callStart)
+        {
+            if (!NodeSymbols.TryGetValue(ctorCall, out var ctorHandle))
+                return null;
+            var ctorSym = Compilation.Context.GetSymbol(ctorHandle);
+            if (ctorSym is null)
+                return null;
+
+            int ctorActiveParam = ComputeActiveParameterIndex(ctorCall.OpenParen, ctorCall.Arguments, offset);
+            return new SignatureHelpInfo([CreateSignatureItem(ctorSym, omitReceiver: true)], 0, ctorActiveParam);
+        }
 
         if (call is null)
             return null;
@@ -811,19 +848,78 @@ public sealed partial class SemanticModel
         if (calleeSymbol is null)
             return null;
 
-        int activeParam = 0;
-        if (call.Arguments.Count != 0)
+        bool omitReceiver = ShouldOmitReceiverParameter(call, calleeSymbol);
+        int activeParam = ComputeActiveParameterIndex(call.OpenParen, call.Arguments, offset);
+
+        var sig = CreateSignatureItem(calleeSymbol, omitReceiver);
+        return new SignatureHelpInfo([sig], 0, activeParam);
+    }
+
+    /// <summary> Returns whether <paramref name="call"/> supplies the receiver parameter implicitly (instance/indirect/implicit-this call). </summary>
+    private bool ShouldOmitReceiverParameter(CallExpression call, Symbol calleeSymbol)
+    {
+        if (calleeSymbol is not MethodSymbol m || m.Flags.HasFlag(FunctionFlags.Static))
+            return false;
+
+        if (call.Callee is MemberAccessExpression ma && ma.Expression is not null)
         {
-            for (int i = 0; i < call.Arguments.Count; i++)
+            if (ma.Dot.Kind != TokenKind.MinusGreaterThan &&
+                NodeSymbols.TryGetValue(ma.Expression, out var recvHandle) &&
+                Compilation.Context.GetSymbol(recvHandle) is TypeSymbol or NestedTypeSymbol or AliasSymbol)
             {
-                var argSpan = call.Arguments[i].GetSpan();
-                if (argSpan.HasValue && offset > argSpan.Value.End)
-                    activeParam = i + 1;
+                return false;
             }
+            return true;
         }
 
-        var sig = CreateSignatureItem(calleeSymbol);
-        return new SignatureHelpInfo([sig], 0, activeParam);
+        // Bare method call inside an instance method (implicit `this.Method(...)`).
+        return true;
+    }
+
+    /// <summary> Computes the 0-based active argument index inside a call's parentheses at <paramref name="offset"/>. </summary>
+    private int ComputeActiveParameterIndex(Token openParen, SeparatedSyntaxList<Expression> arguments, int offset)
+    {
+        if (SyntaxTree.Tokens is { Count: > 0 } tokens && openParen.Span.End <= offset)
+        {
+            int depth = 0;
+            int commaCount = 0;
+            bool entered = false;
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Span.Start >= offset)
+                    break;
+                if (!entered)
+                {
+                    if (tok.Span.Start >= openParen.Span.Start && tok.Kind == TokenKind.LeftParen)
+                        entered = true;
+                    continue;
+                }
+
+                if (tok.Kind is TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace)
+                    depth++;
+                else if (tok.Kind is TokenKind.RightParen or TokenKind.RightBracket or TokenKind.RightBrace)
+                {
+                    if (depth == 0)
+                        break;
+                    depth--;
+                }
+                else if (depth == 0 && tok.Kind == TokenKind.Comma)
+                    commaCount++;
+            }
+
+            if (entered)
+                return commaCount;
+        }
+
+        int activeParam = 0;
+        for (int i = 0; i < arguments.Count; i++)
+        {
+            var argSpan = arguments[i].GetSpan();
+            if (argSpan.HasValue && offset > argSpan.Value.End)
+                activeParam = i + 1;
+        }
+        return activeParam;
     }
 
     /// <summary> Resolves the procedural or declarative macro symbol invoked within <c>[macroStart..macroEnd]</c>. </summary>
@@ -1032,7 +1128,7 @@ public sealed partial class SemanticModel
         if (declared != null)
             return declared;
 
-        if (IsTypeSyntaxStoppingDeclarationWalk(node, ancestors))
+        if (IsTypeSyntaxStoppingDeclarationWalk(node, ancestors) || node is CollectionExpression)
             return null;
 
         if (TryResolveSpeculativeTypeMemberSymbol(node, ancestors) is { } specSym)
@@ -1151,6 +1247,18 @@ public sealed partial class SemanticModel
 
                     if (candidate is not null && (expectedName is null || candidate.Name.Text == expectedName))
                         return candidate;
+                }
+                else if (ancestors[i] is MemberPropertyDeclaration pd && FindDeclaredSymbol(pd) is PropertySymbol propSym)
+                {
+                    var propLocals = propSym.GetterLocalVariables.Concat(propSym.SetterLocalVariables);
+                    foreach (var lvH in propLocals)
+                    {
+                        if (lvH.ID == handle.ID &&
+                            (Compilation.Context.GetSymbol(lvH) as LocalVariableSymbol
+                             ?? Compilation.Context.LocalVariableSymbols.FirstOrDefault(l => l.ID == lvH.ID)) is { } propLocal &&
+                            (expectedName is null || propLocal.Name.Text == expectedName))
+                            return propLocal;
+                    }
                 }
             }
 
@@ -1355,7 +1463,8 @@ public sealed partial class SemanticModel
         List<SyntaxNode> ancestors,
         int offset,
         out TextSpan parenSpan,
-        out Symbol? callableSymbol)
+        out Symbol? callableSymbol,
+        out CallExpression? matchedCall)
     {
         Token? MatchParen(CallExpression c)
         {
@@ -1369,7 +1478,7 @@ public sealed partial class SemanticModel
             return null;
         }
 
-        CallExpression? matchedCall = null;
+        matchedCall = null;
         Token? matchedToken = null;
         if (node is CallExpression directCall && MatchParen(directCall) is { } directTok)
         {

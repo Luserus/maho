@@ -254,7 +254,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutableReference")]
-            public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public raw: nuint;
                 public metadata: Metadata<T>;
@@ -272,7 +272,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutablePointer")]
-            public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public addr: nuint;
                 public metadata: Metadata<T>;

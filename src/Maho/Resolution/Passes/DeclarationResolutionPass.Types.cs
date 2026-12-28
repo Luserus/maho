@@ -860,7 +860,7 @@ internal sealed partial class DeclarationResolutionPass
 
     /// <summary>
     /// Instantiates specialized semantic <see cref="TypeRef"/> forms for built-in intrinsics
-    /// (<c>Slice</c>, <c>Array</c>, <c>Delegate</c>, <c>Tuple</c>) or returns a general generic <see cref="TypeRef"/>.
+    /// (<c>Slice</c>, <c>Array</c>, <c>Method</c>, <c>Tuple</c>) or returns a general generic <see cref="TypeRef"/>.
     /// </summary>
     private readonly List<(SymbolHandle TargetHandle, IReadOnlyList<TypeSyntax> ArgSyntaxes, List<TypeRef> TypeArgs, Scope Scope, bool IsConformanceOrConstraintContext)> deferredGenericConstraintChecks = [];
     private bool deferGenericConstraintChecks = true;
@@ -872,16 +872,54 @@ internal sealed partial class DeclarationResolutionPass
     private void FlushDeferredGenericConstraintChecks()
     {
         deferGenericConstraintChecks = false;
+        var passedByTarget = new Dictionary<(SymbolHandle Target, bool IsConfCtx), List<IReadOnlyList<TypeRef>>>();
+
         foreach (var (targetH, argSyntaxes, typeArgs, scope, isConfOrConstraintCtx) in deferredGenericConstraintChecks)
         {
-            context.ValidateGenericTypeArgumentConformances(
+            var key = (targetH, isConfOrConstraintCtx);
+            if (passedByTarget.TryGetValue(key, out var passedLists))
+            {
+                bool alreadyPassed = false;
+                for (int i = 0; i < passedLists.Count; i++)
+                {
+                    var prev = passedLists[i];
+                    if (prev.Count != typeArgs.Count)
+                        continue;
+                    bool same = true;
+                    for (int j = 0; j < prev.Count; j++)
+                    {
+                        if (!prev[j].Equals(typeArgs[j]))
+                        {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (same)
+                    {
+                        alreadyPassed = true;
+                        break;
+                    }
+                }
+                if (alreadyPassed)
+                    continue;
+            }
+
+            if (context.ValidateGenericTypeArgumentConformances(
                 targetH,
                 argSyntaxes,
                 typeArgs,
                 scope,
                 default,
                 reportDiagnostics: true,
-                isConfOrConstraintCtx);
+                isConfOrConstraintCtx))
+            {
+                if (passedLists is null)
+                {
+                    passedLists = [];
+                    passedByTarget[key] = passedLists;
+                }
+                passedLists.Add(typeArgs);
+            }
         }
         deferredGenericConstraintChecks.Clear();
     }
@@ -891,15 +929,22 @@ internal sealed partial class DeclarationResolutionPass
         var unwrapped = context.UnwrapAlias(targetH);
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) && unwrapped == sliceH && typeArgs.Count >= 1)
         {
+            if (argSyntaxes.Count >= 2 &&
+                !(argSyntaxes[1] is LiteralGenericArgument lit && int.TryParse(lit.Expression.Literal.Value, out int parsedDim) && parsedDim >= 1))
+            {
+                return TypeRef.Generic(sliceH, targetName, typeArgs);
+            }
             int dim = 1;
-            if (argSyntaxes.Count >= 2 && argSyntaxes[1] is LiteralGenericArgument lit && int.TryParse(lit.Expression.Literal.Value, out int parsedDim) && parsedDim >= 1)
-                dim = parsedDim;
+            if (argSyntaxes.Count >= 2 && argSyntaxes[1] is LiteralGenericArgument lit2 && int.TryParse(lit2.Expression.Literal.Value, out int parsedDim2) && parsedDim2 >= 1)
+                dim = parsedDim2;
             return TypeRef.Slice(typeArgs[0], dim, sliceH);
         }
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH) && unwrapped == arrH && typeArgs.Count >= 2 && argSyntaxes.Count >= 2 &&
             TryExtractArraySizeExpression(argSyntaxes[1], out var firstSizeExpr))
         {
+            if (typeArgs.Skip(1).Any(static ta => ta.Handle is { Kind: SymbolKind.GenericParameter }))
+                return TypeRef.Generic(arrH, targetName, typeArgs);
             var sizes = new List<Expression> { firstSizeExpr };
             for (int i = 2; i < argSyntaxes.Count; i++)
             {
@@ -909,8 +954,8 @@ internal sealed partial class DeclarationResolutionPass
             return TypeRef.Array(typeArgs[0], sizes, arrH);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
-            return TypeRef.Delegate(typeArgs[0], typeArgs.Skip(1).ToList());
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Method, out var delH) && unwrapped == delH && typeArgs.Count >= 1)
+            return TypeRef.Method(typeArgs[0], typeArgs.Skip(1).ToList());
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Tuple, out var tupleH) && unwrapped == tupleH)
             return TypeRef.Tuple(typeArgs.Select(t => new TupleElement(t, null)).ToList(), tupleH);

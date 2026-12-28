@@ -855,7 +855,7 @@ internal sealed partial class ExpressionResolutionPass
 
                     context.ResolvedTree.AddConformance(access, explicitConf);
                     context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(targetMember));
-                    var retType = GetTypeFromSymbol(targetMember);
+                    var retType = GetTypeFromSymbol(ifaceMember);
                     Dictionary<SymbolHandle, TypeRef> subst = [];
                     if (explicitConf.TraitType.SpecialType is GenericSemanticType ifaceGst &&
                         context.GetSymbol(confIfaceH) is TypeSymbol ifaceTs &&
@@ -887,6 +887,12 @@ internal sealed partial class ExpressionResolutionPass
                     if (targetMemberOwnerH != default &&
                         targetMemberOwnerH != context.UnwrapAlias(confIfaceH))
                     {
+                        if (context.GetTypeSymbol(targetMemberOwnerH) is { } targetOwnerTs &&
+                            BuildReceiverTypeSubstitutions(unwrappedConfTarget, targetOwnerTs) is { Count: > 0 } ownerSubst)
+                        {
+                            foreach (var kv in ownerSubst)
+                                subst[kv.Key] = kv.Value;
+                        }
                         foreach (var kv in CollectBaseTypeSubstitutionsForMember(explicitConf.TraitType, targetMemberOwnerH))
                             subst[kv.Key] = kv.Value;
                     }
@@ -959,11 +965,11 @@ internal sealed partial class ExpressionResolutionPass
             }
             else if (receiverType.SpecialType is FunctionSemanticType fnRecv)
             {
-                string reqFn = fnRecv.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+                string reqFn = fnRecv.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function;
                 if (context.DiscoveredIntrinsics.TryGet(reqFn, out var fnH))
                     recvHandle = fnH;
                 else if (context.DiscoveredIntrinsics.IntrinsicTypeAttribute is not null)
-                    context.Diagnostics.ReportMissingIntrinsicForSyntax(access.Identifier.Span, fnRecv.IsDelegate ? "delegate member access" : "function member access", reqFn, access.GetSource());
+                    context.Diagnostics.ReportMissingIntrinsicForSyntax(access.Identifier.Span, fnRecv.IsMethod ? "method member access" : "function member access", reqFn, access.GetSource());
             }
         }
 
@@ -1192,6 +1198,21 @@ internal sealed partial class ExpressionResolutionPass
                 else if (memberResultType.ContainsSelfOrProjection())
                 {
                     memberResultType = memberResultType.SubstituteSelf(receiverType, context);
+                }
+
+                if (member is PropertySymbol propWithLts && propWithLts.GenericParameters.Count > 0)
+                {
+                    var propLtSubst = new Dictionary<SymbolHandle, TypeRef>(propWithLts.GenericParameters.Count);
+                    var ltRef = originalReceiverType.SpecialType is ReferenceSemanticType origRef && origRef.Lifetime.Kind != LifetimeKind.None
+                        ? origRef.Lifetime
+                        : (receiverType.SpecialType is ReferenceSemanticType rRef && rRef.Lifetime.Kind != LifetimeKind.None ? rRef.Lifetime : LifetimeRef.Inferred);
+                    foreach (var gpH in propWithLts.GenericParameters)
+                    {
+                        if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Lifetime })
+                            propLtSubst[gpH] = TypeRef.Lifetime(ltRef);
+                    }
+                    if (propLtSubst.Count > 0)
+                        memberResultType = memberResultType.Substitute(propLtSubst, receiverType, context);
                 }
 
                 var specType = ApplyInheritedMethodReceiverDeduction(
@@ -1542,7 +1563,7 @@ internal sealed partial class ExpressionResolutionPass
 
     /// <summary>
     /// Unifies an extension's target type pattern (including slices, arrays, pointers, references, generics with optional variadics,
-    /// optionals, functions/delegates, and concrete types) against <paramref name="actualType"/> and validates extension generic constraints.
+    /// optionals, functions/methods, and concrete types) against <paramref name="actualType"/> and validates extension generic constraints.
     /// </summary>
     /// <param name="context">The active resolution context.</param>
     /// <param name="targetPattern">The target type pattern declared on the extension.</param>
@@ -1583,11 +1604,29 @@ internal sealed partial class ExpressionResolutionPass
                    TryUnifyExtensionTargetCore(context, targetSlice.ElementType, actualSlice.ElementType, genericParams, typeArgs);
         }
 
+        if (targetPattern.SpecialType is GenericSemanticType targetSliceGen &&
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceGenH) &&
+            context.UnwrapAlias(targetSliceGen.TargetHandle) == sliceGenH &&
+            actualType.SpecialType is SliceSemanticType actualSliceForGen &&
+            targetSliceGen.TypeArguments.Count >= 1)
+        {
+            return TryUnifyExtensionTargetCore(context, targetSliceGen.TypeArguments[0], actualSliceForGen.ElementType, genericParams, typeArgs);
+        }
+
         if (targetPattern.SpecialType is ArraySemanticType targetArr &&
             actualType.SpecialType is ArraySemanticType actualArr)
         {
             return targetArr.Dimension == actualArr.Dimension &&
                    TryUnifyExtensionTargetCore(context, targetArr.ElementType, actualArr.ElementType, genericParams, typeArgs);
+        }
+
+        if (targetPattern.SpecialType is GenericSemanticType targetArrGen &&
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrGenH) &&
+            context.UnwrapAlias(targetArrGen.TargetHandle) == arrGenH &&
+            actualType.SpecialType is ArraySemanticType actualArrForGen &&
+            targetArrGen.TypeArguments.Count >= 1)
+        {
+            return TryUnifyExtensionTargetCore(context, targetArrGen.TypeArguments[0], actualArrForGen.ElementType, genericParams, typeArgs);
         }
 
         if (targetPattern.SpecialType is PointerSemanticType targetPtr &&
@@ -1703,7 +1742,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (targetPattern.SpecialType is FunctionSemanticType targetFn &&
             actualType.SpecialType is FunctionSemanticType actualFn &&
-            targetFn.IsDelegate == actualFn.IsDelegate &&
+            targetFn.IsMethod == actualFn.IsMethod &&
             targetFn.ParameterTypes.Count == actualFn.ParameterTypes.Count)
         {
             if (!TryUnifyExtensionTargetCore(context, targetFn.ReturnType, actualFn.ReturnType, genericParams, typeArgs))
@@ -3472,8 +3511,8 @@ internal sealed partial class ExpressionResolutionPass
         {
             var newParams = new List<TypeRef>(fnType.ParameterTypes);
             newParams[0] = DeduceInheritedReceiverParameterType(fnType.ParameterTypes[0], targetSelfType);
-            return fnType.IsDelegate
-                ? TypeRef.Delegate(fnType.ReturnType, newParams)
+            return fnType.IsMethod
+                ? TypeRef.Method(fnType.ReturnType, newParams)
                 : TypeRef.Function(fnType.ReturnType, newParams);
         }
 

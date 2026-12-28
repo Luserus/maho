@@ -17,7 +17,7 @@ public unsealed noninherit trait Copy : Transfer
     func Copy(this mut&, src: self&) -> ();
 }
 
-public unsealed noninherit trait Destructor : Move
+public unsealed noninherit trait Destructor
 {
     [OperatorFunction("Destructor")]
     func Drop(this mut&) -> ();

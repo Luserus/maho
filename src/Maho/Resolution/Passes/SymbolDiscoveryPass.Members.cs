@@ -97,10 +97,25 @@ internal sealed partial class SymbolDiscoveryPass
             }
         }
 
-        var symbol = context.CreatePropertySymbol(enclosingScope, context.GetScopedSymbolName(declaration.Identifier).Last, containingType, hasBacking, declaration);
+        var rawPropName = context.GetScopedSymbolName(declaration.Identifier).Last;
+        var propNamePart = GetGenericName(declaration.Identifier) is not null
+            ? new SymbolPart(rawPropName.Text, 0, rawPropName.SyntaxContext)
+            : rawPropName;
+
+        var symbol = context.CreatePropertySymbol(enclosingScope, propNamePart, containingType, hasBacking, declaration);
         symbol.Flags = ResolveFunctionFlags(declaration.Modifiers);
         symbol.GetterFlags = symbol.Flags;
         symbol.SetterFlags = symbol.Flags;
+
+        Scope propertyScope = enclosingScope;
+        if (GetGenericName(declaration.Identifier) is not null)
+        {
+            propertyScope = context.CreateScope(enclosingScope);
+            if (symbol.Name.IsWildcard || enclosingScope.IsSink)
+                propertyScope.IsSink = true;
+            context.RegisterSyntaxScope(declaration, propertyScope);
+            symbol.GenericParameters = ResolveGenericParameters(declaration.Identifier, propertyScope, symbol);
+        }
 
         if (declaration.Identifier is QualifiedName qual && qual.Parts.Count >= 2)
         {
@@ -119,7 +134,7 @@ internal sealed partial class SymbolDiscoveryPass
             else if (accessor.Kind == PropertyAccessorKind.Set)
                 symbol.SetterFlags = accFlags;
 
-            Scope accessorScope = context.CreateScope(enclosingScope);
+            Scope accessorScope = context.CreateScope(propertyScope);
             if (symbol.Name.IsWildcard || enclosingScope.IsSink)
                 accessorScope.IsSink = true;
 
@@ -150,6 +165,16 @@ internal sealed partial class SymbolDiscoveryPass
                     symbol.GetterReceiver = receiverHandle;
                 else if (accessor.Kind == PropertyAccessorKind.Set)
                     symbol.SetterReceiver = receiverHandle;
+            }
+
+            if (accessor.Kind == PropertyAccessorKind.Set)
+            {
+                var valueParam = context.CreateParameterSymbol(
+                    accessorScope,
+                    new SymbolPart("value"),
+                    ResolutionContext.GetHandle(symbol),
+                    syntax: null);
+                symbol.SetterValueParameter = ResolutionContext.GetHandle(valueParam);
             }
 
             ResolveFunctionBody(accessor.Body, accessorScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
@@ -259,6 +284,7 @@ internal sealed partial class SymbolDiscoveryPass
     {
         context = ctx;
         bodyScope.ClearBodyLocals();
+        context.RegisterSyntaxScope(body, bodyScope);
         ResolveFunctionBody(body, bodyScope, callableHandle, callableHandle.Kind == SymbolKind.Method ? callableHandle : null);
     }
 

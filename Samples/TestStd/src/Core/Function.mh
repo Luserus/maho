@@ -3,7 +3,7 @@ namespace Std;
 [IntrinsicType("Function")]
 public struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
-    public address: NUInt;
+    address: NUInt;
 
     [IntrinsicFunction("Function.Invoke(TParams...)")]
     func Callable.Invoke(this&, args: TArgs...) -> TReturn;
@@ -14,28 +14,32 @@ public struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, Callabl
     [IntrinsicFunction("Function.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
-    public func GetAddress(this&) -> NUInt
+    public Address: NUInt => address;
+
+    public unsafeonly func SetAddress(this mut&, address: NUInt) -> ()
     {
-        return address;
+        this->address = address;
     }
 }
 
-[IntrinsicType("Delegate")]
-public struct Delegate<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+[IntrinsicType("Method")]
+public struct Method<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
-    public address: NUInt;
+    address: NUInt;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func Callable.Invoke(this&, args: TArgs...) -> TReturn;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func CallableMut.Invoke(this mut&, args: TArgs...) -> TReturn;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
-    public func GetAddress(this&) -> NUInt
+    public Address: NUInt => address;
+
+    public unsafeonly func SetAddress(this mut&, address: NUInt) -> ()
     {
-        return address;
+        this->address = address;
     }
 }

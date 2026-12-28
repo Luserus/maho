@@ -135,6 +135,13 @@ internal sealed class DiscoveredOperators
             operatorsByKind[kind] = list;
         }
 
+        for (int i = 0; i < list.Count; i++)
+        {
+            var existing = list[i];
+            if (existing.TraitHandle == traitHandle && existing.MethodHandle == methodHandle)
+                return;
+        }
+
         list.Add(new DiscoveredOperatorMethod(kind, traitHandle, methodHandle, span, source));
     }
 

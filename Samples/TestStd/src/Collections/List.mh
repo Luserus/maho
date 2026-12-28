@@ -126,7 +126,7 @@ public struct List<T, A = GlobalAllocator> : Destructor, ExplicitCast<T[]&>, Exp
 
     func CollectionAdd.Add(this mut&, args: T) -> () => this->Add(args);
 
-    func CollectionWith.With(this mut&, args: NUInt) -> () => this->Reserve(args);
+    func CollectionWith.With(this mut&, capacity: NUInt) -> () => this->Reserve(capacity);
 
     public func Clear(this mut&) -> ()
     {

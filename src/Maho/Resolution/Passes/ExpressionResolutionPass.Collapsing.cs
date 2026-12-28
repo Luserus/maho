@@ -328,7 +328,7 @@ internal sealed partial class ExpressionResolutionPass
                             context.GetParameterSymbol(m.Parameters[0])?.Syntax?.Declarator.IsReceiver == true;
                         context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(m));
                         context.ResolvedTree.AddReference(call, ResolutionContext.GetHandle(m));
-                        RecordCallableIntrinsicInvokeReference(call, hasReceiverParam ? KnownIntrinsics.Delegate : KnownIntrinsics.Function);
+                        RecordCallableIntrinsicInvokeReference(call, hasReceiverParam ? KnownIntrinsics.Method : KnownIntrinsics.Function);
                         context.SetExpressionType(call, m.ReturnType);
                         return m.ReturnType;
                     }
@@ -783,32 +783,39 @@ internal sealed partial class ExpressionResolutionPass
         TryAddOperand(from, unwrapRef: includePointeeOperands);
         TryAddOperand(to, unwrapRef: false);
 
+        // Pre-collect operand metadata and conformances once instead of repeating per cast candidate.
+        var operandData = new List<(SymbolHandle Handle, SymbolHandle UnwrappedHandle, TypeRef OperandType, Symbol Sym, Scope OwnedScope, List<TraitConformance> Confs)>(operandEntries.Count);
+        foreach (var (opHandle, operandType) in operandEntries)
+        {
+            var operandTypeSym = (Symbol?)context.GetTypeSymbol(opHandle) ?? context.GetSymbol(opHandle);
+            if (operandTypeSym is null)
+                continue;
+            var unwrappedOp = context.UnwrapAlias(opHandle);
+            var targetConfs = new List<TraitConformance>();
+            context.CollectConformancesForTarget(unwrappedOp, targetConfs);
+            operandData.Add((opHandle, unwrappedOp, operandType, operandTypeSym, GetOwnedScope(operandTypeSym), targetConfs));
+        }
+
         foreach (var candidate in candidates)
         {
             var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
-            foreach (var (opHandle, operandType) in operandEntries)
+            foreach (var (opHandle, unwrappedOp, operandType, operandTypeSym, ownedScope, targetConfs) in operandData)
             {
-                var operandTypeSym = (Symbol?)context.GetTypeSymbol(opHandle) ?? context.GetSymbol(opHandle);
-                if (operandTypeSym is null)
-                    continue;
-
                 Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym, opHandle, unwrapReferenceOperand: includePointeeOperands);
 
                 var candidateScopes = new List<(Scope Scope, Dictionary<SymbolHandle, TypeRef>? TypeArgs)>
                 {
-                    (GetOwnedScope(operandTypeSym), typeArgs),
+                    (ownedScope, typeArgs),
                 };
-                var targetConfs = new List<TraitConformance>();
-                context.CollectConformancesForTarget(context.UnwrapAlias(opHandle), targetConfs);
                 foreach (var conf in targetConfs)
                 {
                     if (conf.TraitHandle != candidate.TraitHandle && !TypeRef.IsSubtypeOf(conf.TraitHandle, candidate.TraitHandle, context))
                         continue;
                     var rawCth = conf.TargetType.Handle ?? (conf.TargetType.SpecialType as GenericSemanticType)?.TargetHandle;
-                    if (rawCth is { } cth && context.UnwrapAlias(cth) == context.UnwrapAlias(opHandle) &&
+                    if (rawCth is { } cth && context.UnwrapAlias(cth) == unwrappedOp &&
                         context.GetSymbol(conf.OwnerHandle) is ExtensionSymbol ext)
                     {
                         Dictionary<SymbolHandle, TypeRef>? extTypeArgs = null;

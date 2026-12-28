@@ -63,16 +63,6 @@ internal enum OperatorKind
     /// <summary>Unary bitwise NOT (<c>~x</c>).</summary>
     BitwiseNot,
 
-    // Increment and decrement operators
-    /// <summary>Prefix increment (<c>++x</c>).</summary>
-    PrefixIncrement,
-    /// <summary>Postfix increment (<c>x++</c>).</summary>
-    PostfixIncrement,
-    /// <summary>Prefix decrement (<c>--x</c>).</summary>
-    PrefixDecrement,
-    /// <summary>Postfix decrement (<c>x--</c>).</summary>
-    PostfixDecrement,
-
     // Pointer and reference operators
     /// <summary>Address-of operator (<c>&amp;x</c>).</summary>
     AddressOf,
@@ -97,9 +87,7 @@ internal enum OperatorKind
     /// <summary>Generic compile-time indexer setter (<c>x&lt;k...&gt; = v</c>).</summary>
     GenericSet,
 
-    // Assignment and compound assignment operators
-    /// <summary>Simple assignment (<c>=</c>).</summary>
-    Assignment,
+    // Compound assignment operators
     /// <summary>Compound addition assignment (<c>+=</c>).</summary>
     AdditionAssignment,
     /// <summary>Compound subtraction assignment (<c>-=</c>).</summary>

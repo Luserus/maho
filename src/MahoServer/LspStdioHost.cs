@@ -90,12 +90,38 @@ public sealed class LspStdioHost
 
                 if (hasId)
                 {
-                    JsonNode? responseResult = await HandleRequestAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
+                    JsonNode? responseResult;
+                    try
+                    {
+                        responseResult = await HandleRequestAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        try { await Console.Error.WriteLineAsync($"[maho-ls] request '{method}' failed: {ex.Message}").ConfigureAwait(false); } catch { }
+                        await SendErrorAsync(idClone, -32603, ex.Message, cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+
                     await SendResponseAsync(idClone, responseResult, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    await HandleNotificationAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await HandleNotificationAsync(method, paramsElem, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        try { await Console.Error.WriteLineAsync($"[maho-ls] notification '{method}' failed: {ex.Message}").ConfigureAwait(false); } catch { }
+                    }
                 }
             }
         }
@@ -614,6 +640,8 @@ public sealed class LspStdioHost
         }
     }
 
+    private int reconnectRefreshScheduled;
+
     /// <summary>Ensures a shared daemon watch subscription exists for <paramref name="targetVersion"/> and registers <paramref name="watchPaths"/>.</summary>
     private async Task EnsureWatchRegisteredAsync(string targetVersion, string[] watchPaths, CancellationToken ct)
     {
@@ -643,15 +671,21 @@ public sealed class LspStdioHost
                 {
                     if (sub is not null && watchSubscriptions.TryRemove(normVersion, out var removed) && !ReferenceEquals(removed, sub))
                         watchSubscriptions.TryAdd(normVersion, removed);
+                    if (Interlocked.CompareExchange(ref reconnectRefreshScheduled, 1, 0) != 0)
+                        return;
                     projectContextCache.Clear();
                     _ = Task.Run(async () =>
                     {
                         try
                         {
-                            await Task.Delay(250).ConfigureAwait(false);
+                            await Task.Delay(500).ConfigureAwait(false);
                             await NotifyProjectChangedAsync().ConfigureAwait(false);
                         }
                         catch { }
+                        finally
+                        {
+                            Interlocked.Exchange(ref reconnectRefreshScheduled, 0);
+                        }
                     });
                 }).ConfigureAwait(false);
             watchSubscriptions[normVersion] = sub;
@@ -792,6 +826,19 @@ public sealed class LspStdioHost
             ["jsonrpc"] = "2.0",
             ["id"] = JsonNode.Parse(id.GetRawText()),
             ["result"] = result
+        }, ct);
+
+    /// <summary>Sends a JSON-RPC 2.0 error response message for request <paramref name="id"/> without terminating the session.</summary>
+    private Task SendErrorAsync(JsonElement id, int code, string message, CancellationToken ct) =>
+        transport.WriteMessageAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = JsonNode.Parse(id.GetRawText()),
+            ["error"] = new JsonObject
+            {
+                ["code"] = code,
+                ["message"] = message
+            }
         }, ct);
 
     // --- LSP Mapping Helpers ---
@@ -1009,7 +1056,7 @@ public sealed class LspStdioHost
             !string.Equals(qualifiedType, display, StringComparison.Ordinal) &&
             (display.StartsWith("func ", StringComparison.Ordinal) ||
              display.Contains("func(", StringComparison.Ordinal) ||
-             (display.Contains("Delegate<", StringComparison.Ordinal) && !display.Contains(qualifiedType, StringComparison.Ordinal)));
+             (display.Contains("Method<", StringComparison.Ordinal) && !display.Contains(qualifiedType, StringComparison.Ordinal)));
         if (showFirstClassType)
             sb.Append("\n(type) ").Append(qualifiedType);
         sb.Append("\n```");
@@ -1182,6 +1229,7 @@ public sealed class LspStdioHost
             string? detail = item.TryGetProperty("detail", out var det) ? det.GetString() : null;
             string? documentation = item.TryGetProperty("documentation", out var docProp) ? docProp.GetString() : null;
             string? insertText = item.TryGetProperty("insertText", out var ins) ? ins.GetString() : null;
+            string? sortText = item.TryGetProperty("sortText", out var st) ? st.GetString() : null;
 
             int lspKind = kindStr switch
             {
@@ -1190,12 +1238,13 @@ public sealed class LspStdioHost
                 "constructor" => 4,
                 "field" => 5,
                 "variable" => 6,
-                "class" => 7,
+                "class" or "type" => 7,
                 "trait" or "interface" => 8,
                 "namespace" or "module" => 9,
                 "property" => 10,
                 "enum" => 13,
                 "keyword" => 14,
+                "macro" => 15,
                 "enumMember" => 20,
                 "constant" => 21,
                 "struct" or "union" => 22,
@@ -1203,14 +1252,35 @@ public sealed class LspStdioHost
                 _ => 6
             };
 
-            list.Add((JsonNode)new JsonObject
+            string sortTier = kindStr switch
+            {
+                "variable" => "0",
+                "keyword" when label == "this" => "0",
+                "field" or "property" => "1",
+                "method" => "2",
+                "function" or "constructor" => "3",
+                "constant" or "macro" => "4",
+                "enumMember" => "5",
+                "typeParameter" or "type" or "class" or "struct" or "union" or "trait" or "interface" or "enum" => "6",
+                "namespace" or "module" => "7",
+                "keyword" => "8",
+                _ => "9"
+            };
+
+            var entry = new JsonObject
             {
                 ["label"] = label,
                 ["kind"] = lspKind,
-                ["detail"] = detail,
-                ["documentation"] = documentation,
-                ["insertText"] = insertText
-            });
+                ["sortText"] = !string.IsNullOrEmpty(sortText) ? sortText : $"{sortTier}_{label}"
+            };
+            if (!string.IsNullOrEmpty(detail))
+                entry["detail"] = detail;
+            if (!string.IsNullOrEmpty(documentation))
+                entry["documentation"] = documentation;
+            if (!string.IsNullOrEmpty(insertText))
+                entry["insertText"] = insertText;
+
+            list.Add((JsonNode)entry);
         }
         return list;
     }

@@ -1238,10 +1238,9 @@ public static partial class MiryoCommandLine
 
         if (excludedSet.Count > 0)
         {
-            tiers = tiers
+            tiers = [.. tiers
                 .Select(tier => (IReadOnlyList<MahoProject>)tier.Where(p => !excludedSet.Contains(p.ProjectName)).ToList())
-                .Where(tier => tier.Count > 0)
-                .ToList();
+                .Where(tier => tier.Count > 0)];
         }
 
         var plan = new List<(MahoProject Project, int TierIndex)>();
@@ -1290,335 +1289,451 @@ public static partial class MiryoCommandLine
 
         try
         {
-        for (int i = 0; i < plan.Count; i++)
-        {
-            int step = i + 1;
-            var (project, tierIdx) = plan[i];
-            string wsBreadcrumb = project.OwningWorkspaceBreadcrumb ?? workspace.Name;
-
-            if (hasNestedWorkspaces && !string.Equals(currentWorkspaceScope, wsBreadcrumb, StringComparison.OrdinalIgnoreCase))
+            for (int tierStart = 0; tierStart < plan.Count;)
             {
-                currentWorkspaceScope = wsBreadcrumb;
-                stdout.WriteLine($"== Workspace '{wsBreadcrumb}' ==");
-            }
+                int curTierIdx = plan[tierStart].TierIndex;
+                int tierEnd = tierStart + 1;
+                while (tierEnd < plan.Count && plan[tierEnd].TierIndex == curTierIdx)
+                    tierEnd++;
+                int tierCount = tierEnd - tierStart;
 
-            string wsPrefix = hasNestedWorkspaces ? $"[{wsBreadcrumb}] " : string.Empty;
-
-            var deps = workspace.DependencyGraph.GetTransitiveDependencies(project);
-            var failedDep = deps.FirstOrDefault(d => failedProjects.Contains(d));
-            if (failedDep != null)
-            {
-                stdout.WriteLine($"[{step}/{totalPlanCount}] {wsPrefix}Skipping '{project.ProjectName}' (Tier {tierIdx}) due to failure in '{failedDep.ProjectName}'");
-                stdout.WriteLine();
-                skippedCount++;
-                RecordWorkspaceStat(project, 0, 1, 0);
-                failedProjects.Add(project);
-                continue;
-            }
-
-            bool isStageTty = progress is { IsVerbose: true, IsInteractive: true };
-            stdout.WriteLine($"[{step}/{totalPlanCount}] {wsPrefix}Building '{project.ProjectName}' (Tier {tierIdx})...");
-            using var configStage = BeginPipelineStage(stdout, "Loading project...", "Loaded project", useColors, isStageTty);
-            var configTimer = Stopwatch.StartNew();
-            bool configValid = true;
-            string? configError = null;
-
-            if (!Directory.Exists(project.ProjectDirectory))
-            {
-                configValid = false;
-                configError = $"Project directory not found: {FormatDisplayPath(project.ProjectDirectory, useRelativePaths)}";
-            }
-            else
-            {
-                foreach (var file in project.SourceFiles)
+                if (tierCount == 1)
                 {
-                    if (!File.Exists(file))
+                    int step = tierStart + 1;
+                    var (project, tierIdx) = plan[tierStart];
+                    string wsBreadcrumb = project.OwningWorkspaceBreadcrumb ?? workspace.Name;
+
+                    if (hasNestedWorkspaces && !string.Equals(currentWorkspaceScope, wsBreadcrumb, StringComparison.OrdinalIgnoreCase))
                     {
-                        configValid = false;
-                        configError = $"Source file not found: {file}";
-                        break;
+                        currentWorkspaceScope = wsBreadcrumb;
+                        stdout.WriteLine($"== Workspace '{wsBreadcrumb}' ==");
                     }
+
+                    string wsPrefix = hasNestedWorkspaces ? $"[{wsBreadcrumb}] " : string.Empty;
+
+                    var deps = workspace.DependencyGraph.GetTransitiveDependencies(project);
+                    var failedDep = deps.FirstOrDefault(d => failedProjects.Contains(d));
+                    if (failedDep != null)
+                    {
+                        stdout.WriteLine($"[{step}/{totalPlanCount}] {wsPrefix}Skipping '{project.ProjectName}' (Tier {tierIdx}) due to failure in '{failedDep.ProjectName}'");
+                        stdout.WriteLine();
+                        skippedCount++;
+                        RecordWorkspaceStat(project, 0, 1, 0);
+                        failedProjects.Add(project);
+                        tierStart = tierEnd;
+                        continue;
+                    }
+
+                    bool isStageTty = progress is { IsVerbose: true, IsInteractive: true };
+                    stdout.WriteLine($"[{step}/{totalPlanCount}] {wsPrefix}Building '{project.ProjectName}' (Tier {tierIdx})...");
+                    var outcome = BuildWorkspaceProjectItem(project, deps, stdout, isStageTty, compiledKeysByProjectFile);
+                    ApplyWorkspaceProjectOutcome(project, outcome, stdout);
+                    tierStart = tierEnd;
+                    continue;
                 }
-            }
 
-            configTimer.Stop();
-            configStage.Complete(success: configValid, configTimer.Elapsed);
+                // Parallelize independent projects within the same dependency tier.
+                var compiledKeysSnapshot = new Dictionary<string, string>(compiledKeysByProjectFile, StringComparer.Ordinal);
+                var tierDeps = new IReadOnlySet<MahoProject>[tierCount];
+                var failedDeps = new MahoProject?[tierCount];
+                var outputs = new StringWriter[tierCount];
+                var outcomes = new (bool Success, bool LowerFailed, int ErrorCount, int WarningCount, int InfoCount, string CombinedDiag, string? CompilationKey,
+                    bool StoreBin, string? RootModule, string? ModuleLlPath, string? RtLlPath, string FinalOutDir, string? CacheDir, string ConfigSubdir, string ProjRuntimeVer,
+                    bool KeepLl, CompilerProfileReport? Profile, MiryoProjectTimings? MergedMiryo)[tierCount];
 
-            if (!configValid)
-            {
-                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0, Info: 0");
-                stdout.WriteLine();
-                failedCount++;
-                totalErrors++;
-                RecordWorkspaceStat(project, 0, 0, 1);
-                failedProjects.Add(project);
-                projectDiagnostics.Add((project, $"error: {configError}", 1, 0, 0));
-                continue;
-            }
-
-            string projToolchainVersion = hasExplicitCliVersion
-                ? invocation!.TargetVersion
-                : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
-            long projTcStart = showTimings ? Stopwatch.GetTimestamp() : 0;
-            var (projMahoc, projServer, projCompiler) = ResolveCompilerToolchain(projToolchainVersion, config, toolchain);
-            long projToolchainTicks = showTimings ? Stopwatch.GetElapsedTime(projTcStart).Ticks : 0;
-
-            if (projMahoc is null)
-            {
-                stdout.WriteLine($"Errors: {FormatFailed("1", useColors)}, Warnings: 0, Info: 0");
-                stdout.WriteLine();
-                failedCount++;
-                totalErrors++;
-                RecordWorkspaceStat(project, 0, 0, 1);
-                failedProjects.Add(project);
-                projectDiagnostics.Add((project, $"error: could not locate 'mahoc' for toolchain v{projToolchainVersion}", 1, 0, 0));
-                continue;
-            }
-
-            string projRuntimeVer = hasExplicitCliVersion
-                ? invocation!.TargetVersion
-                : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
-            string configSubdir = GetBuildBinSubdir(isRelease);
-            string baseObjDir = project.ObjDirectory ?? workspace.ObjDirectory;
-
-            using var compileStage = BeginPipelineStage(stdout, "Compiling project...", "Compiled project", useColors, isStageTty);
-            var compileResult = CompileProject(
-                projMahoc,
-                project,
-                outputDir ?? Path.Combine(baseObjDir, configSubdir, "meta"),
-                checkOnly,
-                stopAtIl,
-                showTimings,
-                useColors,
-                useRelativePaths,
-                projServer,
-                projCompiler,
-                compiledKeysByProjectFile,
-                knownProjectsByFile,
-                emitMetaPath,
-                emitIlPath);
-
-            compileStage.Complete(success: compileResult.Success, compileResult.CompileElapsed);
-
-            bool lowerFailed = false;
-            int lowerErrorCount = 0;
-            string? lowerDiag = null;
-            if (compileResult.Success && (emitLlOnly || runNativeLink) && emitMetaPath is not null)
-            {
-                string? rootModule = MiryoNativeLinker.FindBundlePath(emitMetaPath, project.ProjectName);
-                if (rootModule is not null)
+                for (int k = 0; k < tierCount; k++)
                 {
-                    var depModulePaths = new List<string>();
-                    foreach (var dep in deps)
+                    var proj = plan[tierStart + k].Project;
+                    var deps = workspace.DependencyGraph.GetTransitiveDependencies(proj);
+                    tierDeps[k] = deps;
+                    failedDeps[k] = deps.FirstOrDefault(d => failedProjects.Contains(d));
+                    outputs[k] = new StringWriter();
+                }
+
+                Parallel.For(0, tierCount, k =>
+                {
+                    if (failedDeps[k] is not null)
+                        return;
+
+                    var proj = plan[tierStart + k].Project;
+                    outcomes[k] = BuildWorkspaceProjectItem(proj, tierDeps[k], outputs[k], isStageTty: false, compiledKeysSnapshot);
+                });
+
+                for (int k = 0; k < tierCount; k++)
+                {
+                    int step = tierStart + k + 1;
+                    var (project, tierIdx) = plan[tierStart + k];
+                    string wsBreadcrumb = project.OwningWorkspaceBreadcrumb ?? workspace.Name;
+
+                    if (hasNestedWorkspaces && !string.Equals(currentWorkspaceScope, wsBreadcrumb, StringComparison.OrdinalIgnoreCase))
                     {
-                        string? depMod = MiryoNativeLinker.FindBundlePath(emitMetaPath, dep.ProjectName);
-                        if (depMod is not null)
-                            depModulePaths.Add(depMod);
+                        currentWorkspaceScope = wsBreadcrumb;
+                        stdout.WriteLine($"== Workspace '{wsBreadcrumb}' ==");
                     }
 
-                    bool isBin = project.OutputType == MahoOutputType.Bin;
-                    bool keepLl = keepLlDir is not null;
-                    string baseBinDir = project.BinDirectory ?? workspace.BinDirectory;
-                    string finalOutDir = outputDir is not null
-                        ? Path.GetFullPath(outputDir)
-                        : Path.Combine(baseBinDir, configSubdir);
-                    string? cacheDir = outputDir is null ? Path.Combine(baseObjDir, configSubdir, ".cache") : null;
-                    string workDir = keepLl ? Path.GetFullPath(keepLlDir!) : Path.GetFullPath(emitMetaPath);
+                    string wsPrefix = hasNestedWorkspaces ? $"[{wsBreadcrumb}] " : string.Empty;
 
-                    string? rawOpt = explicitOptimize ?? project.Configuration.Optimization;
-                    if (!MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out string? optErr))
+                    if (failedDeps[k] is { } failedDep)
                     {
-                        lowerFailed = true;
-                        lowerErrorCount = 1;
-                        lowerDiag = $"{FormatError("error", useColors)}: {optErr}";
-                        optFlag = isRelease ? "-O2" : "-O0";
-                    }
-                    bool forceRun = false;
-                    if (isBin && !emitLlOnly && !keepLl)
-                    {
-                        forceRun = !MiryoNativeLinker.IsLinkCacheValid(
-                            rootModule, emitMetaPath, finalOutDir, project.ProjectName, project.Configuration.ArtifactName,
-                            project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir, optFlag, project.Defines,
-                            toolchainVersion: projRuntimeVer, trim: trimExecutable);
+                        stdout.WriteLine($"[{step}/{totalPlanCount}] {wsPrefix}Skipping '{project.ProjectName}' (Tier {tierIdx}) due to failure in '{failedDep.ProjectName}'");
+                        stdout.WriteLine();
+                        skippedCount++;
+                        RecordWorkspaceStat(project, 0, 1, 0);
+                        failedProjects.Add(project);
+                        continue;
                     }
 
-                    using var lowerStage = BeginPipelineStage(
-                        stdout,
-                        emitLlOnly ? "Emitting LLVM IR..." : "Lowering...",
-                        emitLlOnly ? "Emitted LLVM IR" : "Lowered",
-                        useColors,
-                        isStageTty);
-                    var lowerTimer = Stopwatch.StartNew();
-                    var lowerResult = MiryoNativeLinker.LowerBundle(
-                        rootModule,
-                        emitMetaPath,
-                        depModulePaths,
-                        workDir,
-                        project.ProjectName,
-                        project.Configuration.ArtifactName,
-                        config,
-                        emitRt: isBin,
-                        keepLlFiles: keepLl,
-                        cacheDir: cacheDir,
-                        cacheConfigTag: configSubdir,
-                        forceRun: forceRun,
-                        defines: project.Defines,
-                        toolchainVersion: projRuntimeVer,
-                        trim: trimExecutable);
-                    lowerTimer.Stop();
-                    lowerStage.Complete(lowerResult.Success, lowerTimer.Elapsed);
+                    stdout.WriteLine($"[{step}/{totalPlanCount}] {wsPrefix}Building '{project.ProjectName}' (Tier {tierIdx})...");
+                    stdout.Write(outputs[k].ToString());
+                    ApplyWorkspaceProjectOutcome(project, outcomes[k], stdout);
+                }
 
-                    if (!lowerResult.Success)
+                tierStart = tierEnd;
+            }
+
+            (bool Success, bool LowerFailed, int ErrorCount, int WarningCount, int InfoCount, string CombinedDiag, string? CompilationKey,
+                bool StoreBin, string? RootModule, string? ModuleLlPath, string? RtLlPath, string FinalOutDir, string? CacheDir, string ConfigSubdir, string ProjRuntimeVer,
+                bool KeepLl, CompilerProfileReport? Profile, MiryoProjectTimings? MergedMiryo)
+                BuildWorkspaceProjectItem(
+                    MahoProject project,
+                    IReadOnlySet<MahoProject> deps,
+                    TextWriter projOut,
+                    bool isStageTty,
+                    Dictionary<string, string> keysSnapshot)
+            {
+                using var configStage = BeginPipelineStage(projOut, "Loading project...", "Loaded project", useColors, isStageTty);
+                var configTimer = Stopwatch.StartNew();
+                bool configValid = true;
+                string? configError = null;
+
+                if (!Directory.Exists(project.ProjectDirectory))
+                {
+                    configValid = false;
+                    configError = $"Project directory not found: {FormatDisplayPath(project.ProjectDirectory, useRelativePaths)}";
+                }
+                else
+                {
+                    foreach (var file in project.SourceFiles)
                     {
-                        lowerFailed = true;
-                        lowerErrorCount = 1;
-                        lowerDiag = lowerResult.Diagnostics;
-                    }
-                    else if (isBin && runNativeLink)
-                    {
-                        loweredBins[project] = (rootModule, lowerResult.ModuleLlPath, lowerResult.RtLlPath, finalOutDir, cacheDir, configSubdir, projRuntimeVer);
-                        if (!keepLl)
+                        if (!File.Exists(file))
                         {
-                            if (!string.IsNullOrEmpty(lowerResult.ModuleLlPath))
-                                tempLlFiles.Add(lowerResult.ModuleLlPath);
-                            if (!string.IsNullOrEmpty(lowerResult.RtLlPath))
-                                tempLlFiles.Add(lowerResult.RtLlPath);
+                            configValid = false;
+                            configError = $"Source file not found: {file}";
+                            break;
                         }
                     }
-                    else if (!keepLl)
-                    {
-                        if (!string.IsNullOrEmpty(lowerResult.ModuleLlPath))
-                            MiryoNativeLinker.TryDeleteTempFile(lowerResult.ModuleLlPath);
-                        if (!string.IsNullOrEmpty(lowerResult.RtLlPath))
-                            MiryoNativeLinker.TryDeleteTempFile(lowerResult.RtLlPath);
-                    }
-
-                    if (lowerResult.Success && !string.IsNullOrWhiteSpace(lowerResult.Diagnostics))
-                        lowerDiag = lowerResult.Diagnostics;
                 }
-            }
 
-            if (showTimings && compileResult.Profile is not null)
-            {
-                var mergedMiryo = compileResult.MiryoTimings is null
-                    ? null
-                    : compileResult.MiryoTimings with
+                configTimer.Stop();
+                configStage.Complete(success: configValid, configTimer.Elapsed);
+
+                if (!configValid)
+                    return (false, false, 1, 0, 0, $"error: {configError}", null, false, null, null, null, string.Empty, null, string.Empty, string.Empty, false, null, null);
+
+                string projToolchainVersion = hasExplicitCliVersion
+                    ? invocation!.TargetVersion
+                    : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
+                long projTcStart = showTimings ? Stopwatch.GetTimestamp() : 0;
+                var (projMahoc, projServer, projCompiler) = ResolveCompilerToolchain(projToolchainVersion, config, toolchain);
+                long projToolchainTicks = showTimings ? Stopwatch.GetElapsedTime(projTcStart).Ticks : 0;
+
+                if (projMahoc is null)
+                    return (false, false, 1, 0, 0, $"error: could not locate 'mahoc' for toolchain v{projToolchainVersion}", null, false, null, null, null, string.Empty, null, string.Empty, string.Empty, false, null, null);
+
+                string projRuntimeVer = hasExplicitCliVersion
+                    ? invocation!.TargetVersion
+                    : (project.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(project.ToolchainVersion) : defaultVersion);
+                string configSubdir = GetBuildBinSubdir(isRelease);
+                string baseObjDir = project.ObjDirectory ?? workspace.ObjDirectory;
+
+                using var compileStage = BeginPipelineStage(projOut, "Compiling project...", "Compiled project", useColors, isStageTty);
+                var compileResult = CompileProject(
+                    projMahoc,
+                    project,
+                    outputDir ?? Path.Combine(baseObjDir, configSubdir, "meta"),
+                    checkOnly,
+                    stopAtIl,
+                    showTimings,
+                    useColors,
+                    useRelativePaths,
+                    projServer,
+                    projCompiler,
+                    keysSnapshot,
+                    knownProjectsByFile,
+                    emitMetaPath,
+                    emitIlPath);
+
+                compileStage.Complete(success: compileResult.Success, compileResult.CompileElapsed);
+
+                bool lowerFailed = false;
+                bool storeBin = false;
+                string? rootModuleOut = null;
+                string? moduleLlOut = null;
+                string? rtLlOut = null;
+                string finalOutDirOut = string.Empty;
+                string? cacheDirOut = null;
+                bool keepLlOut = keepLlDir is not null;
+                int lowerErrorCount = 0;
+                string? lowerDiag = null;
+                if (compileResult.Success && (emitLlOnly || runNativeLink) && emitMetaPath is not null)
+                {
+                    string? rootModule = MiryoNativeLinker.FindBundlePath(emitMetaPath, project.ProjectName);
+                    if (rootModule is not null)
+                    {
+                        var depModulePaths = new List<string>();
+                        foreach (var dep in deps)
+                        {
+                            string? depMod = MiryoNativeLinker.FindBundlePath(emitMetaPath, dep.ProjectName);
+                            if (depMod is not null)
+                                depModulePaths.Add(depMod);
+                        }
+
+                        bool isBin = project.OutputType == MahoOutputType.Bin;
+                        bool keepLl = keepLlDir is not null;
+                        string baseBinDir = project.BinDirectory ?? workspace.BinDirectory;
+                        string finalOutDir = outputDir is not null
+                            ? Path.GetFullPath(outputDir)
+                            : Path.Combine(baseBinDir, configSubdir);
+                        string? cacheDir = outputDir is null ? Path.Combine(baseObjDir, configSubdir, ".cache") : null;
+                        string workDir = keepLl ? Path.GetFullPath(keepLlDir!) : Path.GetFullPath(emitMetaPath);
+
+                        string? rawOpt = explicitOptimize ?? project.Configuration.Optimization;
+                        if (!MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out string? optErr))
+                        {
+                            lowerFailed = true;
+                            lowerErrorCount = 1;
+                            lowerDiag = $"{FormatError("error", useColors)}: {optErr}";
+                            optFlag = isRelease ? "-O2" : "-O0";
+                        }
+                        bool forceRun = false;
+                        if (isBin && !emitLlOnly && !keepLl)
+                        {
+                            forceRun = !MiryoNativeLinker.IsLinkCacheValid(
+                                rootModule, emitMetaPath, finalOutDir, project.ProjectName, project.Configuration.ArtifactName,
+                                project.ProjectDirectory, project.Configuration.Link, config, cacheDir, configSubdir, optFlag, project.Defines,
+                                toolchainVersion: projRuntimeVer, trim: trimExecutable);
+                        }
+
+                        using var lowerStage = BeginPipelineStage(
+                            projOut,
+                            emitLlOnly ? "Emitting LLVM IR..." : "Lowering...",
+                            emitLlOnly ? "Emitted LLVM IR" : "Lowered",
+                            useColors,
+                            isStageTty);
+                        var lowerTimer = Stopwatch.StartNew();
+                        var lowerResult = MiryoNativeLinker.LowerBundle(
+                            rootModule,
+                            emitMetaPath,
+                            depModulePaths,
+                            workDir,
+                            project.ProjectName,
+                            project.Configuration.ArtifactName,
+                            config,
+                            emitRt: isBin,
+                            keepLlFiles: keepLl,
+                            cacheDir: cacheDir,
+                            cacheConfigTag: configSubdir,
+                            forceRun: forceRun,
+                            defines: project.Defines,
+                            toolchainVersion: projRuntimeVer,
+                            trim: trimExecutable);
+                        lowerTimer.Stop();
+                        lowerStage.Complete(lowerResult.Success, lowerTimer.Elapsed);
+
+                        if (!lowerResult.Success)
+                        {
+                            lowerFailed = true;
+                            lowerErrorCount = 1;
+                            lowerDiag = lowerResult.Diagnostics;
+                        }
+                        else if (isBin && runNativeLink)
+                        {
+                            storeBin = true;
+                            rootModuleOut = rootModule;
+                            moduleLlOut = lowerResult.ModuleLlPath;
+                            rtLlOut = lowerResult.RtLlPath;
+                            finalOutDirOut = finalOutDir;
+                            cacheDirOut = cacheDir;
+                            keepLlOut = keepLl;
+                        }
+                        else if (!keepLl)
+                        {
+                            if (!string.IsNullOrEmpty(lowerResult.ModuleLlPath))
+                                MiryoNativeLinker.TryDeleteTempFile(lowerResult.ModuleLlPath);
+                            if (!string.IsNullOrEmpty(lowerResult.RtLlPath))
+                                MiryoNativeLinker.TryDeleteTempFile(lowerResult.RtLlPath);
+                        }
+
+                        if (lowerResult.Success && !string.IsNullOrWhiteSpace(lowerResult.Diagnostics))
+                            lowerDiag = lowerResult.Diagnostics;
+                    }
+                }
+
+                MiryoProjectTimings? mergedMiryo = null;
+                if (showTimings && compileResult.Profile is not null && compileResult.MiryoTimings is not null)
+                {
+                    mergedMiryo = compileResult.MiryoTimings with
                     {
                         ConfigTicks = configTimer.Elapsed.Ticks,
                         ToolchainTicks = projToolchainTicks,
                         WallTicks = configTimer.Elapsed.Ticks + projToolchainTicks + compileResult.MiryoTimings.WallTicks
                     };
-                collectedProfiles!.Add((compileResult.Profile, mergedMiryo));
-                long printStart = Stopwatch.GetTimestamp();
-                WriteProfileReport(stdout, project.ProjectName, compileResult.Profile, mergedMiryo);
-                printTimingsTicks += Stopwatch.GetElapsedTime(printStart).Ticks;
-            }
-
-            int projErrors = compileResult.ErrorCount + lowerErrorCount;
-            string errorText = projErrors > 0 ? FormatFailed(projErrors.ToString(), useColors) : "0";
-            string warnText = compileResult.WarningCount > 0 ? (useColors ? $"{AnsiYellow}{compileResult.WarningCount}{AnsiReset}" : compileResult.WarningCount.ToString()) : "0";
-            string infoText = compileResult.InfoCount > 0 ? (useColors ? $"{AnsiCyan}{compileResult.InfoCount}{AnsiReset}" : compileResult.InfoCount.ToString()) : "0";
-            stdout.WriteLine($"Errors: {errorText}, Warnings: {warnText}, Info: {infoText}");
-            stdout.WriteLine();
-
-            totalErrors += projErrors;
-            totalWarnings += compileResult.WarningCount;
-            totalInfos += compileResult.InfoCount;
-
-            if (!compileResult.Success || lowerFailed)
-            {
-                failedCount++;
-                RecordWorkspaceStat(project, 0, 0, 1);
-                failedProjects.Add(project);
-            }
-            else
-            {
-                succeededCount++;
-                RecordWorkspaceStat(project, 1, 0, 0);
-                compiledKeysByProjectFile[Path.GetFullPath(project.ProjectFilePath)] =
-                    compileResult.CompilationKey ?? Path.GetFullPath(project.ProjectFilePath);
-            }
-
-            string combinedDiag = string.IsNullOrWhiteSpace(compileResult.Diagnostics)
-                ? (lowerDiag ?? string.Empty)
-                : (string.IsNullOrWhiteSpace(lowerDiag)
-                    ? compileResult.Diagnostics
-                    : compileResult.Diagnostics.TrimEnd() + Environment.NewLine + lowerDiag);
-            if (!string.IsNullOrWhiteSpace(combinedDiag))
-            {
-                projectDiagnostics.Add((project, combinedDiag, projErrors, compileResult.WarningCount, compileResult.InfoCount));
-            }
-        }
-
-        if (projectDiagnostics.Count > 0)
-        {
-            progress?.Clear();
-            stdout.Flush();
-            foreach (var (proj, diags, errCount, warnCount, _) in projectDiagnostics)
-            {
-                stderr.WriteLine();
-                string displayPath = FormatDisplayPath(proj.ProjectFilePath, useRelativePaths);
-                string header = errCount > 0
-                    ? $"compiler errors in '{displayPath}':"
-                    : warnCount > 0
-                        ? $"compiler warnings in '{displayPath}':"
-                        : $"compiler info in '{displayPath}':";
-                stderr.WriteLine(header);
-                stderr.WriteLine(diags.TrimEnd());
-            }
-            stderr.Flush();
-        }
-
-        allSuccess = failedCount == 0;
-
-        if (allSuccess && runNativeLink && emitMetaPath is not null)
-        {
-            bool isLinkStageTty = progress is { IsVerbose: true, IsInteractive: true };
-            int binCount = loweredBins.Count;
-            foreach (var (project, _) in plan)
-            {
-                if (!loweredBins.TryGetValue(project, out var entry))
-                    continue;
-
-                string? rawOpt = explicitOptimize ?? project.Configuration.Optimization;
-                MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out _);
-                string linkActive = binCount > 1 ? $"Linking modules ({project.ProjectName})..." : "Linking modules...";
-                string linkCompleted = binCount > 1 ? $"Linked modules ({project.ProjectName})" : "Linked modules";
-                using var linkStage = BeginPipelineStage(stdout, linkActive, linkCompleted, useColors, isLinkStageTty);
-                var linkResult = MiryoNativeLinker.LinkExecutable(
-                    entry.ModuleLlPath,
-                    entry.RtLlPath,
-                    entry.RootBundle,
-                    emitMetaPath,
-                    entry.FinalOutDir,
-                    project.ProjectName,
-                    project.Configuration.ArtifactName,
-                    project.ProjectDirectory,
-                    project.Configuration.Link,
-                    config,
-                    keepLlFiles: keepLlDir is not null,
-                    cacheDir: entry.CacheDir,
-                    cacheConfigTag: entry.ConfigSubdir,
-                    onComplete: (ok, elapsed, _) => linkStage.Complete(ok, elapsed),
-                    optimizationFlag: optFlag,
-                    defines: project.Defines,
-                    toolchainVersion: entry.ToolchainVersion,
-                    trim: trimExecutable);
-                if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
-                {
-                    progress?.Clear();
-                    stdout.Flush();
-                    stderr.WriteLine(linkResult.Diagnostics);
-                    stderr.Flush();
                 }
-                if (!linkResult.Success)
+
+                int projErrors = compileResult.ErrorCount + lowerErrorCount;
+                string combinedDiag = string.IsNullOrWhiteSpace(compileResult.Diagnostics)
+                    ? (lowerDiag ?? string.Empty)
+                    : (string.IsNullOrWhiteSpace(lowerDiag)
+                        ? compileResult.Diagnostics
+                        : compileResult.Diagnostics.TrimEnd() + Environment.NewLine + lowerDiag);
+
+                return (
+                    compileResult.Success,
+                    lowerFailed,
+                    projErrors,
+                    compileResult.WarningCount,
+                    compileResult.InfoCount,
+                    combinedDiag,
+                    compileResult.CompilationKey,
+                    storeBin,
+                    rootModuleOut,
+                    moduleLlOut,
+                    rtLlOut,
+                    finalOutDirOut,
+                    cacheDirOut,
+                    configSubdir,
+                    projRuntimeVer,
+                    keepLlOut,
+                    showTimings ? compileResult.Profile : null,
+                    mergedMiryo);
+            }
+
+            void ApplyWorkspaceProjectOutcome(
+                MahoProject project,
+                (bool Success, bool LowerFailed, int ErrorCount, int WarningCount, int InfoCount, string CombinedDiag, string? CompilationKey,
+                    bool StoreBin, string? RootModule, string? ModuleLlPath, string? RtLlPath, string FinalOutDir, string? CacheDir, string ConfigSubdir, string ProjRuntimeVer,
+                    bool KeepLl, CompilerProfileReport? Profile, MiryoProjectTimings? MergedMiryo) outcome,
+                TextWriter targetOut)
+            {
+                if (outcome.StoreBin && outcome.RootModule is not null)
                 {
-                    allSuccess = false;
+                    loweredBins[project] = (outcome.RootModule, outcome.ModuleLlPath, outcome.RtLlPath, outcome.FinalOutDir, outcome.CacheDir, outcome.ConfigSubdir, outcome.ProjRuntimeVer);
+                    if (!outcome.KeepLl)
+                    {
+                        if (!string.IsNullOrEmpty(outcome.ModuleLlPath))
+                            tempLlFiles.Add(outcome.ModuleLlPath);
+                        if (!string.IsNullOrEmpty(outcome.RtLlPath))
+                            tempLlFiles.Add(outcome.RtLlPath);
+                    }
+                }
+
+                if (showTimings && outcome.Profile is not null)
+                {
+                    collectedProfiles!.Add((outcome.Profile, outcome.MergedMiryo));
+                    long printStart = Stopwatch.GetTimestamp();
+                    WriteProfileReport(targetOut, project.ProjectName, outcome.Profile, outcome.MergedMiryo);
+                    printTimingsTicks += Stopwatch.GetElapsedTime(printStart).Ticks;
+                }
+
+                string errorText = outcome.ErrorCount > 0 ? FormatFailed(outcome.ErrorCount.ToString(), useColors) : "0";
+                string warnText = outcome.WarningCount > 0 ? (useColors ? $"{AnsiYellow}{outcome.WarningCount}{AnsiReset}" : outcome.WarningCount.ToString()) : "0";
+                string infoText = outcome.InfoCount > 0 ? (useColors ? $"{AnsiCyan}{outcome.InfoCount}{AnsiReset}" : outcome.InfoCount.ToString()) : "0";
+                targetOut.WriteLine($"Errors: {errorText}, Warnings: {warnText}, Info: {infoText}");
+                targetOut.WriteLine();
+
+                totalErrors += outcome.ErrorCount;
+                totalWarnings += outcome.WarningCount;
+                totalInfos += outcome.InfoCount;
+
+                if (!outcome.Success || outcome.LowerFailed)
+                {
                     failedCount++;
-                    totalErrors++;
+                    RecordWorkspaceStat(project, 0, 0, 1);
+                    failedProjects.Add(project);
+                }
+                else
+                {
+                    succeededCount++;
+                    RecordWorkspaceStat(project, 1, 0, 0);
+                    compiledKeysByProjectFile[Path.GetFullPath(project.ProjectFilePath)] =
+                        outcome.CompilationKey ?? Path.GetFullPath(project.ProjectFilePath);
+                }
+
+                if (!string.IsNullOrWhiteSpace(outcome.CombinedDiag))
+                {
+                    projectDiagnostics.Add((project, outcome.CombinedDiag, outcome.ErrorCount, outcome.WarningCount, outcome.InfoCount));
                 }
             }
-        }
+
+            if (projectDiagnostics.Count > 0)
+            {
+                progress?.Clear();
+                stdout.Flush();
+                foreach (var (proj, diags, errCount, warnCount, _) in projectDiagnostics)
+                {
+                    stderr.WriteLine();
+                    string displayPath = FormatDisplayPath(proj.ProjectFilePath, useRelativePaths);
+                    string header = errCount > 0
+                        ? $"compiler errors in '{displayPath}':"
+                        : warnCount > 0
+                            ? $"compiler warnings in '{displayPath}':"
+                            : $"compiler info in '{displayPath}':";
+                    stderr.WriteLine(header);
+                    stderr.WriteLine(diags.TrimEnd());
+                }
+                stderr.Flush();
+            }
+
+            allSuccess = failedCount == 0;
+
+            if (allSuccess && runNativeLink && emitMetaPath is not null)
+            {
+                bool isLinkStageTty = progress is { IsVerbose: true, IsInteractive: true };
+                int binCount = loweredBins.Count;
+                foreach (var (project, _) in plan)
+                {
+                    if (!loweredBins.TryGetValue(project, out var entry))
+                        continue;
+
+                    string? rawOpt = explicitOptimize ?? project.Configuration.Optimization;
+                    MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out _);
+                    string linkActive = binCount > 1 ? $"Linking modules ({project.ProjectName})..." : "Linking modules...";
+                    string linkCompleted = binCount > 1 ? $"Linked modules ({project.ProjectName})" : "Linked modules";
+                    using var linkStage = BeginPipelineStage(stdout, linkActive, linkCompleted, useColors, isLinkStageTty);
+                    var linkResult = MiryoNativeLinker.LinkExecutable(
+                        entry.ModuleLlPath,
+                        entry.RtLlPath,
+                        entry.RootBundle,
+                        emitMetaPath,
+                        entry.FinalOutDir,
+                        project.ProjectName,
+                        project.Configuration.ArtifactName,
+                        project.ProjectDirectory,
+                        project.Configuration.Link,
+                        config,
+                        keepLlFiles: keepLlDir is not null,
+                        cacheDir: entry.CacheDir,
+                        cacheConfigTag: entry.ConfigSubdir,
+                        onComplete: (ok, elapsed, _) => linkStage.Complete(ok, elapsed),
+                        optimizationFlag: optFlag,
+                        defines: project.Defines,
+                        toolchainVersion: entry.ToolchainVersion,
+                        trim: trimExecutable);
+                    if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
+                    {
+                        progress?.Clear();
+                        stdout.Flush();
+                        stderr.WriteLine(linkResult.Diagnostics);
+                        stderr.Flush();
+                    }
+                    if (!linkResult.Success)
+                    {
+                        allSuccess = false;
+                        failedCount++;
+                        totalErrors++;
+                    }
+                }
+            }
         }
         finally
         {

@@ -488,9 +488,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public static TypeRef Function(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes) =>
         new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(returnType, parameterTypes));
 
-    /// <summary>Creates a delegate <see cref="TypeRef"/> with the specified return and parameter types.</summary>
-    public static TypeRef Delegate(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes) =>
-        new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(returnType, parameterTypes, isDelegate: true));
+    /// <summary>Creates a method callable <see cref="TypeRef"/> with the specified return and parameter types.</summary>
+    public static TypeRef Method(TypeRef returnType, IReadOnlyList<TypeRef> parameterTypes) =>
+        new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(returnType, parameterTypes, isMethod: true));
 
     /// <summary>Creates a generic type instantiation <see cref="TypeRef"/> for <paramref name="targetHandle"/>.</summary>
     public static TypeRef Generic(SymbolHandle targetHandle, string targetName, IReadOnlyList<TypeRef> typeArguments) =>
@@ -857,7 +857,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is FunctionSemanticType targetFn && source.SpecialType is FunctionSemanticType srcFn2)
         {
-            if (targetFn.IsDelegate != srcFn2.IsDelegate)
+            if (targetFn.IsMethod != srcFn2.IsMethod)
                 return AreExactCallableSignaturesEqual(targetFn.ReturnType, targetFn.ParameterTypes, srcFn2.ReturnType, srcFn2.ParameterTypes, context);
 
             if (targetFn.ParameterTypes.Count == srcFn2.ParameterTypes.Count &&
@@ -961,9 +961,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 }
             }
             else if (source.SpecialType is FunctionSemanticType srcFunc &&
-                     context.DiscoveredIntrinsics.TryGet(srcFunc.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function, out var fnIntrinsicH))
+                     context.DiscoveredIntrinsics.TryGet(srcFunc.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function, out var fnIntrinsicH))
             {
-                string fnIntrinsicName = srcFunc.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+                string fnIntrinsicName = srcFunc.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function;
                 if (IsSubtypeOf(fnIntrinsicH, unwrappedTargetH, context, superGen: SpecialType as GenericSemanticType))
                     return true;
 
@@ -980,7 +980,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) && genTargetH == fnH &&
                 source.SpecialType is FunctionSemanticType srcFn)
             {
-                if (srcFn.IsDelegate)
+                if (srcFn.IsMethod)
                     return genTarget.TypeArguments.Count >= 1 &&
                         AreExactCallableSignaturesEqual(genTarget.TypeArguments[0], genTarget.TypeArguments.Skip(1).ToList(), srcFn.ReturnType, srcFn.ParameterTypes, context);
 
@@ -1007,7 +1007,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH2) && genSourceH == fnH2 &&
                 SpecialType is FunctionSemanticType targetFn2)
             {
-                if (targetFn2.IsDelegate)
+                if (targetFn2.IsMethod)
                     return genSource.TypeArguments.Count >= 1 &&
                         AreExactCallableSignaturesEqual(targetFn2.ReturnType, targetFn2.ParameterTypes, genSource.TypeArguments[0], genSource.TypeArguments.Skip(1).ToList(), context);
 
@@ -1294,7 +1294,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (target.SpecialType is FunctionSemanticType tFn && source.SpecialType is FunctionSemanticType sFn && tFn.ParameterTypes.Count == sFn.ParameterTypes.Count)
         {
-            bool fnInv = invariant || tFn.IsDelegate || sFn.IsDelegate;
+            bool fnInv = invariant || tFn.IsMethod || sFn.IsMethod;
             if (!AreStructuralLifetimesAssignable(tFn.ReturnType, sFn.ReturnType, fnInv, context))
                 return false;
             for (int i = 0; i < tFn.ParameterTypes.Count; i++)
@@ -1637,7 +1637,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             return new TypeRef(TypeRefKind.Function, null, new FunctionSemanticType(
                 fn.ReturnType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context),
                 [.. fn.ParameterTypes.Select(pt => pt.TransformTypeRef(mapLeaf, tupleFlattenArgs, context))],
-                fn.IsDelegate));
+                fn.IsMethod));
 
         if (SpecialType is ProjectionSemanticType proj)
         {
@@ -1758,7 +1758,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is FunctionSemanticType fn)
         {
-            string intrinsicName = fn.IsDelegate ? KnownIntrinsics.Delegate : KnownIntrinsics.Function;
+            string intrinsicName = fn.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function;
             string qualifiedFnName = (context != null && context.DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH))
                 ? ResolutionContext.GetQualifiedSymbolName(fnH, context, includeModule)
                 : intrinsicName;
@@ -1910,11 +1910,11 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is FunctionSemanticType fn)
         {
-            if (fn.IsDelegate)
+            if (fn.IsMethod)
             {
-                string delLabel = (context != null && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Delegate, out var delH))
+                string delLabel = (context != null && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Method, out var delH))
                     ? ResolutionContext.GetLabelSymbolName(delH, context, scope)
-                    : KnownIntrinsics.Delegate;
+                    : KnownIntrinsics.Method;
                 var retLabel = fn.ReturnType.ToLabelString(context, scope);
                 var paramLabels = fn.ParameterTypes.Count > 0 ? ", " + string.Join(", ", fn.ParameterTypes.Select(p => p.ToLabelString(context, scope))) : "";
                 return $"{delLabel}<{retLabel}{paramLabels}>";
