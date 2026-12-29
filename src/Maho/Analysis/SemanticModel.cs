@@ -1285,6 +1285,7 @@ public sealed partial class SemanticModel
         {
             TopLevelTypeDeclaration topType => FindDeclaredSymbol(topType.Type),
             TopLevelFunctionDeclaration topFn => FindDeclaredSymbol(topFn.Function),
+            TopLevelPropertyDeclaration topProp => FindDeclaredSymbol(topProp.Property),
             TopLevelVariableDeclaration topVar => FindDeclaredSymbol(topVar.Declaration),
             TopLevelConstantDeclaration topConst => FindDeclaredSymbol(topConst.Declaration),
             TopLevelAliasDeclaration topAlias => FindDeclaredSymbol(topAlias.Alias),

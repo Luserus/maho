@@ -6,6 +6,12 @@ public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*
     public address: NUInt;
     public metadata: Metadata<T>;
 
+    public Address: NUInt
+    {
+        get(this) => address;
+        set(this mut*) => address = value;
+    }
+
     [IntrinsicFunction("MutablePointer.Deref()")]
     unsafeonly func Deref.Deref(this&) -> T mut*;
 

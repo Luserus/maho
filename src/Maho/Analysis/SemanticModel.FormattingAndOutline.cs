@@ -25,7 +25,7 @@ public sealed partial class SemanticModel
             NestedTypeSymbol nt => $"{(nt.TypeKind != Resolution.TypeKind.Class && nt.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters, typeArgs)}{FormatWhereClauses(nt.GenericParameters, typeArgs)}",
             GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, ApplyHoverSub(g.Type, typeArgs), ResolutionContext.GetQualifiedSymbolName(g, ctx, includeModule: true))}",
             LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, ApplyHoverSub(lv.Type, typeArgs), lv.Name.Text)}",
-            ConstantSymbol c => $"(constant) {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}: {FormatHoverTypeSub(c.Type, typeArgs)}",
+            ConstantSymbol c => $"(constant) {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}: {FormatHoverTypeSub(c.Type, typeArgs)}{(c.Value.Kind != ConstantValueKind.None ? $" = {c.Value}" : "")}",
             FieldSymbol fld => $"(field) {FormatVariableDeclaration(fld.Flags, ApplyHoverSub(fld.Type, typeArgs), FormatHoverSymbolName(fld, typeArgs))}",
             ParameterSymbol p => $"(parameter) {FormatParameterDeclaration(p, includeReceiverType: true, typeArgs: typeArgs)}",
             PropertySymbol prop => $"(property) {FormatHoverSymbolName(prop, typeArgs)}: {FormatHoverTypeSub(prop.Type, typeArgs)}",
@@ -1132,6 +1132,14 @@ public sealed partial class SemanticModel
                         AddDocumentSymbol(results, GetNameText(fn.Signature.Identifier), "function", span, nameSpan, FormatSyntaxText(fn.Signature.ReturnType));
                         break;
                     }
+                case TopLevelPropertyDeclaration topProp:
+                    {
+                        var pd = topProp.Property;
+                        var span = pd.GetSpan() ?? default;
+                        var nameSpan = pd.Identifier.GetSpan() ?? span;
+                        AddDocumentSymbol(results, GetNameText(pd.Identifier), "property", span, nameSpan, FormatSyntaxText(pd.Type));
+                        break;
+                    }
                 case TopLevelVariableDeclaration topVar:
                     {
                         var varDecl = topVar.Declaration;
@@ -1348,6 +1356,14 @@ public sealed partial class SemanticModel
                             _ => true
                         };
                     }
+                }
+
+                if (node is ArrayTypeModifier arrMod &&
+                    offset >= arrMod.LeftBracket.Span.End &&
+                    (arrMod.RightBracket.Kind == TokenKind.MissingToken || offset <= arrMod.RightBracket.Span.Start))
+                {
+                    inTypePos = false;
+                    break;
                 }
 
                 if (node is TypeSyntax or TypeConstraint && !IsSpeculativeStatementStartType(node, chain, i))

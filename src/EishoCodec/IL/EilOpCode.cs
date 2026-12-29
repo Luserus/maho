@@ -127,6 +127,7 @@ public enum EilOpCode : byte
     ConstEval = 0x78,
     InstMethodSpec = 0x79,
     TargetDefined = 0x7A,
+    AggArrayWith = 0x7B,
 
     // 0xFF — Extended Opcode Escape (followed by uleb128 extOp)
     Extended = 0xFF
@@ -328,6 +329,7 @@ public static class EilOpCodeInfo
         EilOpCode.AggTuple => "agg.tuple",
         EilOpCode.AggArray => "agg.array",
         EilOpCode.AggArrayRepeat => "agg.array_repeat",
+        EilOpCode.AggArrayWith => "agg.array_with",
         EilOpCode.AggSlice => "agg.slice",
         EilOpCode.AggSlicePtr => "agg.slice_ptr",
         EilOpCode.AggSliceLen => "agg.slice_len",

@@ -11,9 +11,15 @@ internal sealed partial class DeclarationResolutionPass
     /// Resets and resolves type and lifetime constraints from <c>where</c> clauses on generic parameters,
     /// recording explicit layout/sizedness flags and validating <c>This</c> generic arguments.
     /// </summary>
-    private void ResolveTypeConstraints(IReadOnlyList<TypeConstraintClause> clauses, IReadOnlyList<SymbolHandle> parameters, Scope scope, List<LifetimeRef>? selfOutlives = null)
+    private void ResolveTypeConstraints(
+        IReadOnlyList<TypeConstraintClause> clauses,
+        IReadOnlyList<SymbolHandle> parameters,
+        Scope scope,
+        List<LifetimeRef>? selfOutlives = null,
+        SymbolHandle ownerHandle = default)
     {
         selfOutlives?.Clear();
+        List<Expression>? valueConstraints = null;
         foreach (var (Kind, ID) in parameters)
         {
             if (Kind is SymbolKind.GenericParameter)
@@ -34,6 +40,23 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var clause in clauses)
         {
+            if (clause.IsValueClause)
+            {
+                valueConstraints ??= [];
+                foreach (var c in clause.Constraints)
+                {
+                    if (c is ValueConstraint vc)
+                    {
+                        ResolveExpression(vc.Expression, scope, ownerHandle);
+                        valueConstraints.Add(vc.Expression);
+                    }
+                }
+                continue;
+            }
+
+            if (clause.GenericParameter is null)
+                continue;
+
             if (selfOutlives is not null &&
                 clause.GenericParameter.Name.MatchingKind is MatchingKeywordKind.Self)
             {
@@ -115,6 +138,9 @@ internal sealed partial class DeclarationResolutionPass
                 }
             }
         }
+
+        if (ownerHandle != default && valueConstraints is { Count: > 0 })
+            context.SetGenericValueConstraints(ownerHandle, valueConstraints);
     }
 
     /// <summary>Finds a generic parameter symbol matching <paramref name="name"/> in <paramref name="handles"/>.</summary>
@@ -525,7 +551,7 @@ internal sealed partial class DeclarationResolutionPass
                 }
                 var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
                 context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt);
+                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt, isRValue: safeMod.IsRValue);
             }
 
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
@@ -540,7 +566,7 @@ internal sealed partial class DeclarationResolutionPass
                     return TypeRef.Error;
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: isDynTargetContext);
                 context.RecordIntrinsicTypeReference(unsafeMod, unsafeMod.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer);
-                return TypeRef.Alias(inner, isMutable: unsafeMod.IsMutable, isUnsafe: true);
+                return TypeRef.Alias(inner, isMutable: unsafeMod.IsMutable, isUnsafe: true, isRValue: unsafeMod.IsRValue);
             }
 
             if (prefixModified.Modifier is UntaggedTypeModifier)
@@ -740,11 +766,22 @@ internal sealed partial class DeclarationResolutionPass
         TypeRef? implicitThisTarget,
         bool isConformanceOrConstraintContext)
     {
-        var typeArgs = new List<TypeRef>(genericArguments.Count);
-        foreach (var arg in genericArguments)
-            typeArgs.Add(ResolveType(arg, scope, reportDiagnostics));
-
         var genericParams = GetGenericParameters(targetH);
+        var typeArgs = new List<TypeRef>(genericArguments.Count);
+        for (int i = 0; i < genericArguments.Count; i++)
+        {
+            var arg = genericArguments[i];
+            var gp = i < genericParams.Count && genericParams[i].Kind is SymbolKind.GenericParameter
+                ? context.GetGenericParameterSymbol(genericParams[i])
+                : (genericParams.Count > 0 && genericParams[^1].Kind is SymbolKind.GenericParameter && context.GetGenericParameterSymbol(genericParams[^1]) is { IsVariadic: true } vp
+                    ? vp
+                    : null);
+
+            if (gp is not null && gp.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.Lifetime))
+                typeArgs.Add(ResolveNonTypeGenericArgument(arg, gp, scope, targetName, reportDiagnostics));
+            else
+                typeArgs.Add(ResolveType(arg, scope, reportDiagnostics));
+        }
         if (typeArgs.Count < genericParams.Count)
         {
             Dictionary<SymbolHandle, TypeRef>? defaultSubs = null;
@@ -1440,11 +1477,271 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         foreach (var s in arrayMod.Sizes)
+        {
             ResolveExpression(s, scope, default);
+            if (reportDiagnostics)
+                ValidateArraySizeExpression(s, scope, modified.GetSource());
+        }
 
         context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrayHandle);
         context.RecordIntrinsicTypeReference(arrayMod, KnownIntrinsics.Array);
         return TypeRef.Array(innerType, arrayMod.Sizes.ToList(), arrayHandle != default ? arrayHandle : null);
+    }
+
+    private readonly HashSet<SyntaxNode> reportedArraySizeNodes = [];
+
+    private TypeRef ResolveNonTypeGenericArgument(
+        TypeSyntax arg,
+        GenericParameterSymbol gp,
+        Scope scope,
+        string targetName,
+        bool reportDiagnostics)
+    {
+        string expectedKind = gp.ParameterKind switch
+        {
+            GenericParameterKind.Integer => "integer",
+            GenericParameterKind.Float => "float",
+            GenericParameterKind.Str => "string",
+            GenericParameterKind.Char => "char",
+            _ => "constant"
+        };
+        bool isUntypedLiteralParam = gp.ParameterKind is GenericParameterKind.Integer or GenericParameterKind.Float or GenericParameterKind.Str or GenericParameterKind.Char;
+
+        if (arg is LiteralGenericArgument or ConstGenericArgument)
+        {
+            if (arg is ConstGenericArgument cga)
+            {
+                var folded = Passes.ConstantFoldingPass.EvaluateWithoutTypes(cga.Expression, scope, context);
+                if (folded.Kind != ConstantValueKind.None)
+                    return ConstantValueToLiteralTypeRef(folded);
+                return TypeRef.Inferred;
+            }
+            if (arg is LiteralGenericArgument litArg && isUntypedLiteralParam && litArg.Expression.HasSuffix)
+            {
+                if (reportDiagnostics)
+                {
+                    context.Diagnostics.ReportInvalidLiteralGenericArgument(
+                        arg.GetSpan() ?? default,
+                        targetName,
+                        gp.Name.Text,
+                        expectedKind,
+                        litArg.Expression.Literal.Value,
+                        arg.GetSource());
+                }
+                return TypeRef.Error;
+            }
+            return ResolveType(arg, scope, reportDiagnostics);
+        }
+
+        if (arg is NamedExpressionGenericArgument namedArg)
+        {
+            var expr = namedArg.Expression;
+            SymbolHandle h = default;
+            if (!context.ResolvedTree.TryGetReference(expr, out h))
+            {
+                var part = new SymbolPart(expr.Identifier, 0, context.GetSyntaxContext(expr));
+                if (ResolveSingle(scope, new SymbolName(part)) is { } resolved)
+                {
+                    h = ResolutionContext.GetHandle(resolved);
+                    context.ResolvedTree.AddReference(expr, h);
+                }
+                else
+                {
+                    if (reportDiagnostics)
+                        context.Diagnostics.ReportNameNotFound(expr.Identifier.Span, expr.Identifier.Value, expr.GetSource());
+                    return TypeRef.Error;
+                }
+            }
+
+            if (h.Kind == SymbolKind.GenericParameter)
+                return TypeRef.Resolved(h);
+
+            if (h.Kind == SymbolKind.Constant)
+            {
+                var constSym = context.GetConstantSymbol(h);
+                if (isUntypedLiteralParam && constSym?.Syntax?.Type is not null)
+                {
+                    if (reportDiagnostics)
+                    {
+                        context.Diagnostics.ReportInvalidLiteralGenericArgument(
+                            arg.GetSpan() ?? expr.Identifier.Span,
+                            targetName,
+                            gp.Name.Text,
+                            expectedKind,
+                            constSym.Type.IsResolved ? constSym.Type.ToDisplayString(context) : expr.Identifier.Value,
+                            arg.GetSource());
+                    }
+                    return TypeRef.Error;
+                }
+
+                var val = constSym?.Value ?? ConstantValue.None;
+                if (val.Kind == ConstantValueKind.None && constSym?.Syntax?.Value is { } cvExpr)
+                {
+                    var cvScope = context.GetSyntaxScope(constSym.Syntax, constSym.EnclosingScope);
+                    val = Passes.ConstantFoldingPass.EvaluateWithoutTypes(cvExpr, cvScope, context);
+                    if (val.Kind != ConstantValueKind.None)
+                        constSym.Value = val;
+                }
+
+                if (val.Kind != ConstantValueKind.None)
+                    return ConstantValueToLiteralTypeRef(val);
+
+                return TypeRef.Inferred;
+            }
+
+            if (reportDiagnostics)
+            {
+                context.Diagnostics.ReportInvalidLiteralGenericArgument(
+                    arg.GetSpan() ?? expr.Identifier.Span,
+                    targetName,
+                    gp.Name.Text,
+                    expectedKind,
+                    expr.Identifier.Value,
+                    arg.GetSource());
+            }
+            return TypeRef.Error;
+        }
+
+        var fallbackType = ResolveType(arg, scope, reportDiagnostics: false);
+        if (reportDiagnostics)
+        {
+            context.Diagnostics.ReportInvalidLiteralGenericArgument(
+                arg.GetSpan() ?? default,
+                targetName,
+                gp.Name.Text,
+                expectedKind,
+                fallbackType.IsResolved ? fallbackType.ToDisplayString(context) : (arg.ToString() ?? ""),
+                arg.GetSource());
+        }
+        return TypeRef.Error;
+    }
+
+    private static TypeRef ConstantValueToLiteralTypeRef(ConstantValue val) => val.Kind switch
+    {
+        ConstantValueKind.Int => TypeRef.Literal(CompileTimeLiteralKind.Int, val.AsInt.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        ConstantValueKind.Float => TypeRef.Literal(CompileTimeLiteralKind.Float, val.AsFloat.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        ConstantValueKind.Str => TypeRef.Literal(CompileTimeLiteralKind.Str, val.AsStr),
+        ConstantValueKind.Char => TypeRef.Literal(CompileTimeLiteralKind.Char, ((char)val.AsChar).ToString()),
+        ConstantValueKind.Bool => TypeRef.Literal(CompileTimeLiteralKind.Bool, val.AsBool ? "true" : "false"),
+        _ => TypeRef.Inferred
+    };
+
+    private void ValidateArraySizeExpression(Expression sizeExpr, Scope scope, Maho.Text.SourceText? source)
+    {
+        string arrayName = KnownIntrinsics.Array;
+        string sizeParamName = "N";
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH) &&
+            context.GetTypeSymbol(arrH) is { GenericParameters.Count: >= 2 } arrTs &&
+            context.GetGenericParameterSymbol(arrTs.GenericParameters[1]) is { } nGp)
+        {
+            sizeParamName = nGp.Name.Text;
+        }
+
+        if (sizeExpr is LiteralExpression lit)
+        {
+            if (lit.Literal.Kind != TokenKind.Integer || lit.HasSuffix)
+            {
+                if (reportedArraySizeNodes.Add(sizeExpr))
+                    context.Diagnostics.ReportInvalidLiteralGenericArgument(sizeExpr.GetSpan() ?? default, arrayName, sizeParamName, "integer", lit.Literal.Value, source);
+                return;
+            }
+            if (System.Numerics.BigInteger.TryParse(lit.Literal.ValueWithoutSuffix, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+                ValidateArrayLengthAgainstConstraints(sizeExpr, parsed, scope);
+            return;
+        }
+
+        if (sizeExpr is NamedExpression named)
+        {
+            if (!context.ResolvedTree.TryGetReference(named, out var h))
+            {
+                var name = new SymbolPart(named.Identifier, named is GenericNameExpression g ? g.GenericArguments.Count : 0, context.GetSyntaxContext(named));
+                if (ResolveSingle(scope, new SymbolName(name)) is { } resolved)
+                {
+                    h = ResolutionContext.GetHandle(resolved);
+                    context.ResolvedTree.AddReference(named, h);
+                }
+                else
+                {
+                    if (reportedArraySizeNodes.Add(sizeExpr))
+                        context.Diagnostics.ReportNameNotFound(named.Identifier.Span, named.Identifier.Value, source);
+                    return;
+                }
+            }
+
+            if (h.Kind == SymbolKind.GenericParameter)
+            {
+                var gp = context.GetGenericParameterSymbol(h);
+                if (gp is not null && gp.ParameterKind is not (GenericParameterKind.Integer or GenericParameterKind.Constant or GenericParameterKind.Any))
+                {
+                    if (reportedArraySizeNodes.Add(sizeExpr))
+                        context.Diagnostics.ReportInvalidLiteralGenericArgument(sizeExpr.GetSpan() ?? default, arrayName, sizeParamName, "integer", named.Identifier.Value, source);
+                }
+                return;
+            }
+
+            if (h.Kind == SymbolKind.Constant)
+            {
+                var constSym = context.GetConstantSymbol(h);
+                if (constSym?.Syntax?.Type is not null)
+                {
+                    if (reportedArraySizeNodes.Add(sizeExpr))
+                        context.Diagnostics.ReportInvalidLiteralGenericArgument(
+                            sizeExpr.GetSpan() ?? default,
+                            arrayName,
+                            sizeParamName,
+                            "integer",
+                            constSym.Type.IsResolved ? constSym.Type.ToDisplayString(context) : named.Identifier.Value,
+                            source);
+                    return;
+                }
+
+                var folded = Passes.ConstantFoldingPass.EvaluateWithoutTypes(sizeExpr, scope, context);
+                if (folded.Kind == ConstantValueKind.Int)
+                    ValidateArrayLengthAgainstConstraints(sizeExpr, folded.AsInt, scope);
+                else if (folded.Kind is not (ConstantValueKind.None or ConstantValueKind.Int))
+                {
+                    if (reportedArraySizeNodes.Add(sizeExpr))
+                        context.Diagnostics.ReportInvalidLiteralGenericArgument(sizeExpr.GetSpan() ?? default, arrayName, sizeParamName, "integer", named.Identifier.Value, source);
+                }
+                return;
+            }
+
+            if (reportedArraySizeNodes.Add(sizeExpr))
+                context.Diagnostics.ReportInvalidLiteralGenericArgument(sizeExpr.GetSpan() ?? default, arrayName, sizeParamName, "integer", named.Identifier.Value, source);
+            return;
+        }
+
+        var eval = Passes.ConstantFoldingPass.EvaluateWithoutTypes(sizeExpr, scope, context);
+        if (eval.Kind == ConstantValueKind.Int)
+        {
+            ValidateArrayLengthAgainstConstraints(sizeExpr, eval.AsInt, scope);
+            return;
+        }
+        if (reportedArraySizeNodes.Add(sizeExpr))
+            context.Diagnostics.ReportInvalidLiteralGenericArgument(sizeExpr.GetSpan() ?? default, arrayName, sizeParamName, "integer", sizeExpr.ToString() ?? "", source);
+    }
+
+    private void ValidateArrayLengthAgainstConstraints(Expression sizeExpr, System.Numerics.BigInteger value, Scope scope)
+    {
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var arrH))
+        {
+            var constraints = context.GetGenericValueConstraints(arrH);
+            if (constraints.Count > 0 &&
+                context.GetTypeSymbol(arrH) is { GenericParameters.Count: >= 2 } arrTs)
+            {
+                var paramValues = new Dictionary<SymbolHandle, ConstantValue>
+                {
+                    [arrTs.GenericParameters[1]] = ConstantValue.FromInt(value)
+                };
+                if (arrTs.GenericParameters.Count >= 3)
+                    paramValues[arrTs.GenericParameters[2]] = ConstantValue.FromInt(1);
+                if (reportedArraySizeNodes.Add(sizeExpr))
+                    context.ValidateValueConstraintsAgainstMap(arrH, constraints, paramValues, scope, [], sizeExpr);
+                return;
+            }
+        }
+        if (value < 0 && reportedArraySizeNodes.Add(sizeExpr))
+            context.Diagnostics.ReportInvalidArraySize(sizeExpr.GetSpan() ?? default, $"length '{value}' cannot be negative", sizeExpr.GetSource());
     }
 
     /// <summary>Verifies required intrinsic types exist for inferred collection or unsuffixed literal initializers.</summary>

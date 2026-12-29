@@ -1,6 +1,6 @@
 using Std.Collections;
 
-namespace Std.Text;
+namespace Std.Text.HexEncoding;
 
 func HexDigitChar(nibble: UInt8, upper: Bool) -> UInt8
 {
@@ -23,51 +23,47 @@ func HexNibbleValue(b: UInt8) -> Optional<UInt8>
 }
 
 /// <summary>Hexadecimal encoding and decoding utilities.</summary>
-public struct HexEncoding
+public func Encode(bytes: UInt8[]&, upper: Bool) -> String
 {
-    public func Encode(bytes: UInt8[]&, upper: Bool) -> String
+    let len: NUInt = bytes->Length;
+    let mut out: String = new String();
+    out.Reserve(len * 2);
+    let mut i: NUInt = 0;
+    while (i < len)
     {
-        let len: NUInt = bytes->Length;
-        let mut out: String = new String();
-        out.Reserve(len * 2);
-        let mut i: NUInt = 0;
-        while (i < len)
-        {
-            let b: UInt8 = bytes[i];
-            out.PushByte(HexDigitChar(b >> 4, upper));
-            out.PushByte(HexDigitChar(b & 0x0F, upper));
-            i = i + 1;
-        }
-        return out;
+        let b: UInt8 = bytes[i];
+        out.PushByte(HexDigitChar(b >> 4, upper));
+        out.PushByte(HexDigitChar(b & 0x0F, upper));
+        i = i + 1;
     }
-
-    public func Decode(text: Str&) -> Result<List<UInt8>, ParseError>
-    {
-        let bytes: UInt8[]& = text as UInt8[]&;
-        let len: NUInt = bytes->Length;
-        if ((len & 1) != 0)
-            return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidFormat);
-
-        let mut out: List<UInt8> = List<UInt8>.WithCapacity(len / 2);
-        let mut i: NUInt = 0;
-        while (i < len)
-        {
-            let hiOpt: Optional<UInt8> = HexNibbleValue(bytes[i]);
-            let loOpt: Optional<UInt8> = HexNibbleValue(bytes[i + 1]);
-            let hi: UInt8 = match (hiOpt)
-            {
-                Some(v) => v,
-                None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
-            };
-            let lo: UInt8 = match (loOpt)
-            {
-                Some(v) => v,
-                None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
-            };
-            out.Add((hi << 4) | lo);
-            i = i + 2;
-        }
-        return Result<List<UInt8>, ParseError>.Ok(out);
-    }
+    return out;
 }
 
+public func Decode(text: Str&) -> Result<List<UInt8>, ParseError>
+{
+    let bytes: UInt8[]& = text as UInt8[]&;
+    let len: NUInt = bytes->Length;
+    if ((len & 1) != 0)
+        return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidFormat);
+
+    let mut out: List<UInt8> = List<UInt8>.WithCapacity(len / 2);
+    let mut i: NUInt = 0;
+    while (i < len)
+    {
+        let hiOpt: Optional<UInt8> = HexNibbleValue(bytes[i]);
+        let loOpt: Optional<UInt8> = HexNibbleValue(bytes[i + 1]);
+        let hi: UInt8 = match (hiOpt)
+        {
+            Some(v) => v,
+            None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+        };
+        let lo: UInt8 = match (loOpt)
+        {
+            Some(v) => v,
+            None => { return Result<List<UInt8>, ParseError>.Err(ParseError.InvalidDigit); }
+        };
+        out.Add((hi << 4) | lo);
+        i = i + 2;
+    }
+    return Result<List<UInt8>, ParseError>.Ok(out);
+}

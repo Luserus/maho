@@ -149,6 +149,8 @@ public static class EilTextFormatter
                 => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {tok(inst.Token)} ({FormatOps(inst.Operands, tok, ustr, slot)})",
             EilOpCode.AggArrayRepeat or EilOpCode.AggSlice
                 => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {tok(inst.Token)}, {FormatOp(inst.Operands[0], tok, ustr, slot)}, {FormatOp(inst.Operands[1], tok, ustr, slot)}",
+            EilOpCode.AggArrayWith
+                => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {tok(inst.Token)} fill({FormatOp(inst.Operands[0], tok, ustr, slot)}), count({FormatOp(inst.Operands[1], tok, ustr, slot)}) [{FormatOps(inst.Operands[2..], tok, ustr, slot)}]",
             EilOpCode.AggUntagged or EilOpCode.AllocStack or EilOpCode.AllocGcArray
                 => $"{FormatPlace(inst.Dst, tok, ustr, slot)} = {mn} {tok(inst.Token)}, {FormatOp(inst.Operands[0], tok, ustr, slot)}",
             EilOpCode.PackLen or EilOpCode.PackExpand

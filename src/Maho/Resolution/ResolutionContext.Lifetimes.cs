@@ -272,7 +272,7 @@ internal sealed partial class ResolutionContext
                 lt = LifetimeRef.Elided(nextSlot++);
             collected.Add(lt);
             var target = AssignElidedLifetimes(al.TargetType, ref nextSlot, collected);
-            return TypeRef.Alias(target, al.IsMutable, al.IsUnsafe, lt);
+            return TypeRef.Alias(target, al.IsMutable, al.IsUnsafe, lt, al.IsRValue);
         }
 
         if (type.SpecialType is OptionalSemanticType opt)
@@ -355,7 +355,7 @@ internal sealed partial class ResolutionContext
         if (type.SpecialType is AliasSemanticType al && !al.IsUnsafe)
         {
             var lt = al.Lifetime.Kind is LifetimeKind.None or LifetimeKind.Inferred ? chosen : al.Lifetime;
-            return TypeRef.Alias(FillElidedOutputLifetimes(al.TargetType, chosen), al.IsMutable, al.IsUnsafe, lt);
+            return TypeRef.Alias(FillElidedOutputLifetimes(al.TargetType, chosen), al.IsMutable, al.IsUnsafe, lt, al.IsRValue);
         }
 
         if (type.SpecialType is OptionalSemanticType opt)

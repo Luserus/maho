@@ -5,7 +5,6 @@ namespace Std.IO;
 public struct StreamWriter : Writer, Seeker, Destructor
 {
     internal handle: NUInt;
-    internal stdKind: StreamKind;
     internal isOpen: Bool;
     internal ownsHandle: Bool;
 
@@ -18,143 +17,101 @@ public struct StreamWriter : Writer, Seeker, Destructor
         this->isOpen = false;
     }
 
-    internal func EnsureHandle(this mut&) -> Result<NUInt, IoError>
+    public func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
     {
-        if (this->isOpen)
-            return Result<NUInt, IoError>.Ok(this->handle);
+        if (!this->isOpen)
+            return Result<NUInt, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
 
         unsafe
         {
-            let mut h: NUInt = 0;
-            let err: SysError = SysStdHandle(this->stdKind, (&h) as NUInt mut*);
+            let mut count: NUInt = 0;
+            let rawPtr: UInt8* = data as UInt8*;
+            let err: SysError = SysWrite(this->handle, rawPtr as Struct*, data->Length, (&count) as NUInt mut*);
             return match (err)
             {
-                Ok =>
-                {
-                    this->handle = h;
-                    this->isOpen = true;
-                    Result<NUInt, IoError>.Ok(h)
-                },
+                Ok => Result<NUInt, IoError>.Ok(count),
                 _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
             };
         }
     }
 
-    public func Write(this mut&, data: UInt8[]&) -> Result<NUInt, IoError>
-    {
-        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
-        return match (hRes)
-        {
-            Ok(h) =>
-            {
-                unsafe
-                {
-                    let mut count: NUInt = 0;
-                    let rawPtr: UInt8* = data as UInt8*;
-                    let err: SysError = SysWrite(h, rawPtr as Struct*, data->Length, (&count) as NUInt mut*);
-                    match (err)
-                    {
-                        Ok => Result<NUInt, IoError>.Ok(count),
-                        _ => Result<NUInt, IoError>.Err(new IoError { kind = err })
-                    }
-                }
-            },
-            Err(e) => Result<NUInt, IoError>.Err(e)
-        };
-    }
-
     public func WriteAll(this mut&, data: UInt8[]&) -> Result<(), IoError>
     {
-        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
-        return match (hRes)
+        if (!this->isOpen)
+            return Result<(), IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        let mut total: NUInt = 0;
+        let mut done: Bool = false;
+        let mut writeErr: SysError = SysError.Ok;
+        unsafe
         {
-            Ok(h) =>
+            let basePtr: Struct* = (data as UInt8*) as Struct*;
+            while (total < data->Length && !done)
             {
-                let mut total: NUInt = 0;
-                let mut done: Bool = false;
-                let mut writeErr: SysError = SysError.Ok;
-                unsafe
+                let mut stepWritten: NUInt = 0;
+                let curPtr: Struct* = PtrByteOffset(basePtr, total);
+                let remaining: NUInt = data->Length - total;
+                let err: SysError = SysWrite(this->handle, curPtr, remaining, (&stepWritten) as NUInt mut*);
+                match (err)
                 {
-                    let basePtr: Struct* = (data as UInt8*) as Struct*;
-                    while (total < data->Length && !done)
+                    Ok =>
                     {
-                        let mut stepWritten: NUInt = 0;
-                        let curPtr: Struct* = PtrByteOffset(basePtr, total);
-                        let remaining: NUInt = data->Length - total;
-                        let err: SysError = SysWrite(h, curPtr, remaining, (&stepWritten) as NUInt mut*);
-                        match (err)
+                        if (stepWritten == 0)
                         {
-                            Ok =>
-                            {
-                                if (stepWritten == 0)
-                                {
-                                    writeErr = SysError.IoError;
-                                    done = true;
-                                }
-                                else
-                                {
-                                    total = total + stepWritten;
-                                }
-                            },
-                            _ =>
-                            {
-                                writeErr = err;
-                                done = true;
-                            }
-                        };
+                            writeErr = SysError.IoError;
+                            done = true;
+                        }
+                        else
+                        {
+                            total = total + stepWritten;
+                        }
+                    },
+                    _ =>
+                    {
+                        writeErr = err;
+                        done = true;
                     }
-                }
-                match (writeErr)
-                {
-                    Ok => Result<(), IoError>.Ok(()),
-                    _ => Result<(), IoError>.Err(new IoError { kind = writeErr })
-                }
-            },
-            Err(e) => Result<(), IoError>.Err(e)
+                };
+            }
+        }
+        return match (writeErr)
+        {
+            Ok => Result<(), IoError>.Ok(()),
+            _ => Result<(), IoError>.Err(new IoError { kind = writeErr })
         };
     }
 
     public func Flush(this mut&) -> Result<(), IoError>
     {
-        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
-        return match (hRes)
+        if (!this->isOpen)
+            return Result<(), IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
         {
-            Ok(h) =>
+            let err: SysError = SysFlush(this->handle);
+            return match (err)
             {
-                unsafe
-                {
-                    let err: SysError = SysFlush(h);
-                    match (err)
-                    {
-                        Ok => Result<(), IoError>.Ok(()),
-                        _ => Result<(), IoError>.Err(new IoError { kind = err })
-                    }
-                }
-            },
-            Err(e) => Result<(), IoError>.Err(e)
-        };
+                Ok => Result<(), IoError>.Ok(()),
+                _ => Result<(), IoError>.Err(new IoError { kind = err })
+            };
+        }
     }
 
     public func Seek(this mut&, offset: Int64, whence: SeekWhence) -> Result<UInt64, IoError>
     {
-        let hRes: Result<NUInt, IoError> = this->EnsureHandle();
-        return match (hRes)
+        if (!this->isOpen)
+            return Result<UInt64, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
         {
-            Ok(h) =>
+            let mut pos: UInt64 = 0;
+            let err: SysError = SysSeek(this->handle, offset, whence, (&pos) as UInt64 mut*);
+            return match (err)
             {
-                unsafe
-                {
-                    let mut pos: UInt64 = 0;
-                    let err: SysError = SysSeek(h, offset, whence, (&pos) as UInt64 mut*);
-                    match (err)
-                    {
-                        Ok => Result<UInt64, IoError>.Ok(pos),
-                        _ => Result<UInt64, IoError>.Err(new IoError { kind = err })
-                    }
-                }
-            },
-            Err(e) => Result<UInt64, IoError>.Err(e)
-        };
+                Ok => Result<UInt64, IoError>.Ok(pos),
+                _ => Result<UInt64, IoError>.Err(new IoError { kind = err })
+            };
+        }
     }
 
     public func Stat(this&) -> Result<SysFileInfo, IoError>

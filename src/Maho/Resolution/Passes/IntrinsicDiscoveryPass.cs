@@ -32,6 +32,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         // 1. Linked metadata inspection
         ImportReferencedIntrinsics();
 
+        // 1.5. Pre-evaluate pure constant symbols so intrinsic attributes and generic arguments can reference consts
+        Passes.ConstantFoldingPass.PreEvaluateConstantSymbols(context);
+
         // 2. Discover & retroactively verify IntrinsicType attribute
         var candidateAttr = DiscoverAndValidateIntrinsicAttribute();
 
@@ -48,6 +51,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         DiscoverAndValidateIntrinsicProperties();
         DiscoverAndValidateIntrinsicConstProperties();
         DiscoverAndValidateIntrinsicMacros();
+        DiscoverReflectionEffectAttributes();
     }
 
     /// <summary>
@@ -261,6 +265,12 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             if (context.DiscoveredOperators.ImportAttribute is null && project.DiscoveredOperators.ImportAttribute is not null)
                 context.DiscoveredOperators.ImportAttribute = project.DiscoveredOperators.ImportAttribute;
 
+            if (context.DiscoveredOperators.ReflectsReadonlyAttribute is null && project.DiscoveredOperators.ReflectsReadonlyAttribute is not null)
+                context.DiscoveredOperators.ReflectsReadonlyAttribute = project.DiscoveredOperators.ReflectsReadonlyAttribute;
+
+            if (context.DiscoveredOperators.ReflectsEmitAttribute is null && project.DiscoveredOperators.ReflectsEmitAttribute is not null)
+                context.DiscoveredOperators.ReflectsEmitAttribute = project.DiscoveredOperators.ReflectsEmitAttribute;
+
             foreach (var fn in project.FunctionSymbols)
             {
                 if (fn.IntrinsicConstSignature is { } sig)
@@ -341,7 +351,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 attr.Name.Text != KnownIntrinsics.IntrinsicConstPropertyAttribute &&
                 attr.Name.Text != KnownIntrinsics.CallingConventionAttribute &&
                 attr.Name.Text != KnownIntrinsics.ExportAttribute &&
-                attr.Name.Text != KnownIntrinsics.ImportAttribute)
+                attr.Name.Text != KnownIntrinsics.ImportAttribute &&
+                attr.Name.Text != KnownIntrinsics.ReflectsReadonlyAttribute &&
+                attr.Name.Text != KnownIntrinsics.ReflectsEmitAttribute)
             {
                 var span = attr.Syntax?.Name.GetSpan() ?? default;
                 context.Diagnostics.ReportUnknownIntrinsicAttribute(span, attr.Name.Text, attr.Syntax?.GetSource());
@@ -409,6 +421,40 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             {
                 if (HasSingleAttributeParameter(attr, KnownIntrinsics.ExportAttribute, isMarkedIntrinsic))
                     context.DiscoveredOperators.ExportAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.ReflectsReadonlyAttribute)
+            {
+                int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
+                if (paramCount > 0 && isMarkedIntrinsic)
+                {
+                    var span = attr.Syntax?.GetSpan() ?? default;
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        span,
+                        "must not declare parameters",
+                        attr.Syntax?.GetSource(),
+                        KnownIntrinsics.ReflectsReadonlyAttribute);
+                }
+                else
+                {
+                    context.DiscoveredOperators.ReflectsReadonlyAttribute = attr;
+                }
+            }
+            else if (attr.Name.Text == KnownIntrinsics.ReflectsEmitAttribute)
+            {
+                int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
+                if (paramCount > 0 && isMarkedIntrinsic)
+                {
+                    var span = attr.Syntax?.GetSpan() ?? default;
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        span,
+                        "must not declare parameters",
+                        attr.Syntax?.GetSource(),
+                        KnownIntrinsics.ReflectsEmitAttribute);
+                }
+                else
+                {
+                    context.DiscoveredOperators.ReflectsEmitAttribute = attr;
+                }
             }
             else if (attr.Name.Text == KnownIntrinsics.ImportAttribute)
             {

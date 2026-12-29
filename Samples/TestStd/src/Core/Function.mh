@@ -14,11 +14,10 @@ public struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, Callabl
     [IntrinsicFunction("Function.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
-    public Address: NUInt => address;
-
-    public unsafeonly func SetAddress(this mut&, address: NUInt) -> ()
+    public Address: NUInt
     {
-        this->address = address;
+        get(this) => address;
+        unsafeonly set(this mut&) => this->address = value;
     }
 }
 
@@ -36,10 +35,9 @@ public struct Method<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableM
     [IntrinsicFunction("Method.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
-    public Address: NUInt => address;
-
-    public unsafeonly func SetAddress(this mut&, address: NUInt) -> ()
+    public Address: NUInt
     {
-        this->address = address;
+        get(this) => address;
+        unsafeonly set(this mut&) => this->address = value;
     }
 }

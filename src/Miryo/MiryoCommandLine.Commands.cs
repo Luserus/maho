@@ -651,6 +651,7 @@ public static partial class MiryoCommandLine
 
         bool stdio = false;
         bool jsonOutput = false;
+        bool applyEdits = false;
         bool showHelp = false;
         var positional = new List<string>();
 
@@ -664,6 +665,9 @@ public static partial class MiryoCommandLine
                     break;
                 case "--json":
                     jsonOutput = true;
+                    break;
+                case "--apply":
+                    applyEdits = true;
                     break;
                 case "-h" or "--help" or "help":
                     showHelp = true;
@@ -703,7 +707,16 @@ public static partial class MiryoCommandLine
             return 0;
         }
 
-        return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, useColors, stdout, stderr);
+        string first = positional[0].ToLowerInvariant();
+        if (first is "shutdown" or "restart")
+        {
+            string? ver = positional.Count >= 2 ? positional[1] : null;
+            return ExecuteServerLifecycle(first, ver, colorMode, stdout, stderr, toolchain);
+        }
+        if (first == "stdio")
+            return RunLspStdioSession(invocation.TargetVersion, mahoHome);
+
+        return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, applyEdits, useColors, stdout, stderr);
     }
 
     /// <summary> Resolves a source file's project context and prints compact JSON to stdout for <c>server-manager lsp</c>. </summary>
@@ -765,6 +778,7 @@ public static partial class MiryoCommandLine
         string mahoHome,
         List<string> positional,
         bool jsonOutput,
+        bool applyEdits,
         bool useColors,
         TextWriter stdout,
         TextWriter stderr)
@@ -776,7 +790,10 @@ public static partial class MiryoCommandLine
             "hover" => "textDocument/hover",
             "definition" or "def" => "textDocument/definition",
             "references" or "refs" => "textDocument/references",
+            "prepare-rename" => "textDocument/prepareRename",
+            "rename" => "textDocument/rename",
             "symbols" or "document-symbols" => "textDocument/documentSymbol",
+            "codelens" or "code-lens" => "textDocument/codeLens",
             "completion" or "completions" => "textDocument/completion",
             "signature" or "signature-help" => "textDocument/signatureHelp",
             "diagnostics" or "check" => "tooling/analyze",
@@ -890,6 +907,62 @@ public static partial class MiryoCommandLine
         if (lspMethod == "tooling/analyze")
         {
             stdout.WriteLine(JsonSerializer.Serialize(response.Files ?? [], Miryo.Toolchain.MiryoJsonContext.Default.CompilerServerFileResultArray));
+            return 0;
+        }
+
+        if (lspMethod == "textDocument/rename")
+        {
+            if (positional.Count < 5 || string.IsNullOrWhiteSpace(positional[4]))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: 'rename' requires <file> <line> <col> <newName> [--apply].");
+                return 1;
+            }
+            string newName = positional[4];
+            if (response.Result is not { ValueKind: JsonValueKind.Array } arr || arr.GetArrayLength() == 0)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: no symbol found to rename at {filePath}:{line}:{col}.");
+                return 1;
+            }
+
+            var editsByFile = new Dictionary<string, List<(int Start, int Length)>>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<(string File, int Start, int Length)>();
+            int totalEdits = 0;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (!item.TryGetProperty("filePath", out var fp) || fp.GetString() is not { } fpStr || !item.TryGetProperty("span", out var span))
+                    continue;
+                string full = Path.GetFullPath(fpStr);
+                int start = span.TryGetProperty("start", out var sp) ? sp.GetInt32() : -1;
+                int length = span.TryGetProperty("length", out var lp) ? lp.GetInt32() : -1;
+                if (start < 0 || length < 0 || !seen.Add((full, start, length)))
+                    continue;
+                if (!editsByFile.TryGetValue(full, out var list))
+                {
+                    list = [];
+                    editsByFile[full] = list;
+                }
+                list.Add((start, length));
+                totalEdits++;
+            }
+
+            if (applyEdits)
+            {
+                foreach (var (editFile, edits) in editsByFile)
+                {
+                    string text = File.ReadAllText(editFile);
+                    edits.Sort(static (a, b) => b.Start.CompareTo(a.Start));
+                    foreach (var (start, length) in edits)
+                    {
+                        if (start >= 0 && start + length <= text.Length)
+                            text = string.Concat(text.AsSpan(0, start), newName, text.AsSpan(start + length));
+                    }
+                    File.WriteAllText(editFile, text);
+                }
+                stdout.WriteLine($"renamed {totalEdits} occurrence(s) across {editsByFile.Count} file(s) to '{newName}'.");
+                return 0;
+            }
+
+            stdout.WriteLine(JsonSerializer.Serialize(response.Result.Value, Miryo.Toolchain.MiryoJsonContext.Default.JsonElement));
             return 0;
         }
 
@@ -1129,23 +1202,31 @@ public static partial class MiryoCommandLine
     /// <summary> Writes CLI usage information for <c>miryo ls</c> to <paramref name="writer"/>. </summary>
     private static void PrintLsUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: miryo ls [--stdio | <query> <file> [line column]] [options]");
+        writer.WriteLine("Usage: miryo ls [--stdio | stdio | shutdown | restart | <query> <file> [line col [args]]] [options]");
         writer.WriteLine();
-        writer.WriteLine("Modes:");
-        writer.WriteLine("  --stdio                          Run LSP 3.17 JSON-RPC 2.0 server over stdin/stdout (routed through maho-server)");
-        writer.WriteLine("  semantic-tokens <file>           Emit semantic highlighting tokens for <file>");
-        writer.WriteLine("  hover <file> <line> <col>        Inspect symbol hover details at 1-based position");
-        writer.WriteLine("  definition <file> <line> <col>   Resolve go-to-definition location");
-        writer.WriteLine("  references <file> <line> <col>   Find all symbol references across the project");
-        writer.WriteLine("  symbols <file>                   List hierarchical document outline symbols");
-        writer.WriteLine("  completion <file> <line> <col>   List completions at position");
-        writer.WriteLine("  signature <file> <line> <col>    Inspect call signature help at position");
-        writer.WriteLine("  diagnostics <file>               Emit project diagnostics as JSON");
+        writer.WriteLine("Server lifecycle:");
+        writer.WriteLine("  --stdio, stdio                        Run LSP 3.17 JSON-RPC 2.0 server over stdin/stdout");
+        writer.WriteLine("  shutdown [version]                    Stop all language/compiler daemons owned by this user");
+        writer.WriteLine("  restart [version]                     Restart language/compiler daemon(s) from the current executable");
+        writer.WriteLine();
+        writer.WriteLine("Queries & refactoring:");
+        writer.WriteLine("  semantic-tokens <file>                Emit semantic highlighting tokens for <file>");
+        writer.WriteLine("  hover <file> <line> <col>             Inspect symbol hover details at 1-based position");
+        writer.WriteLine("  definition|def <file> <line> <col>    Resolve go-to-definition location");
+        writer.WriteLine("  references|refs <file> <line> <col>   Find all symbol references across the project");
+        writer.WriteLine("  symbols <file>                        List hierarchical document outline symbols");
+        writer.WriteLine("  codelens <file>                       List CodeLens reference summaries for <file>");
+        writer.WriteLine("  completion <file> <line> <col>        List completions at position");
+        writer.WriteLine("  signature <file> <line> <col>         Inspect call signature help at position");
+        writer.WriteLine("  prepare-rename <file> <line> <col>    Check if symbol at position is renameable and return its span");
+        writer.WriteLine("  rename <file> <line> <col> <newName>  Preview rename edits (pass --apply to write changes to disk)");
+        writer.WriteLine("  diagnostics|check <file>              Emit project diagnostics as JSON");
         writer.WriteLine();
         writer.WriteLine("Options:");
-        writer.WriteLine("  --json                           Force JSON formatted output");
-        writer.WriteLine("  --color[=<mode>]                 Control ANSI colored output (auto, always, never)");
-        writer.WriteLine("  -h, --help                       Show this help text");
+        writer.WriteLine("  --apply                               Apply edits for 'rename' directly to disk");
+        writer.WriteLine("  --json                                Force JSON formatted output");
+        writer.WriteLine("  --color[=<mode>]                      Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -h, --help                            Show this help text");
     }
 
     /// <summary>

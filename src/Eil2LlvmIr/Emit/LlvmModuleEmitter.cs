@@ -41,7 +41,9 @@ public sealed class LlvmModuleEmitter
         Dictionary<string, TimeSpan>? moduleTimings = null,
         HashSet<string>? activeDefines = null,
         bool isLibraryBuild = false,
-        bool internalize = false)
+        bool internalize = false,
+        bool emitReflection = false,
+        bool noReflection = false)
     {
         activeDefines ??= target.BuildDefaultDefines(sysMode);
         var layout = new TargetLayoutEngine(target, module, graph);
@@ -74,6 +76,10 @@ public sealed class LlvmModuleEmitter
 
         var vtables = new LlvmVTableEmitter(target, graph, neededDeclares, EnqueueFunc);
         vtables.CollectAll(module);
+
+        bool usesReflection = false;
+        var warnedReflectStripped = new HashSet<string>(StringComparer.Ordinal);
+        var warnedReflectEmit = new HashSet<string>(StringComparer.Ordinal);
 
         // Resolve [RegisterGlobalAllocator] and __eisho_* allocator hook overrides across the entire ModuleGraph.
         var skippedWeakHookKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -307,7 +313,24 @@ public sealed class LlvmModuleEmitter
                 ? layout
                 : new TargetLayoutEngine(target, rf.Module, graph);
             var fnEmitter = new LlvmFunctionEmitter(
-                rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env, activeDefines);
+                rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env, activeDefines,
+                onReflectionReferenced: () => usesReflection = true);
+            if (noReflection && rf.Row.Flags.HasFlag(FuncFlags.ReflectsReadonly) && warnedReflectStripped.Add(emitName))
+            {
+                diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                    DiagnosticCodes.ReflectionMetadataStripped,
+                    DiagnosticSeverity.Warning,
+                    $"Function '{rf.Module.GetString(rf.Row.NameStr)}' requires read-only reflection metadata, which is stripped by --no-reflection.",
+                    emitName));
+            }
+            if (rf.Row.Flags.HasFlag(FuncFlags.ReflectsEmit) && warnedReflectEmit.Add(emitName))
+            {
+                diagnostics.Add(new Eil2LlvmIrDiagnostic(
+                    DiagnosticCodes.ReflectionEmitUnavailable,
+                    DiagnosticSeverity.Warning,
+                    $"Function '{rf.Module.GetString(rf.Row.NameStr)}' uses runtime reflection emit, which is unavailable in AOT/freestanding builds.",
+                    emitName));
+            }
             selectedHookLinkageOverrides.TryGetValue((rf.Module, rf.FuncRow), out string? linkageOverride);
             if (internalize && linkageOverride is null &&
                 rf.Row.SpecialKind != SpecialFunctionKind.ModuleInit &&
@@ -332,6 +355,24 @@ public sealed class LlvmModuleEmitter
 
         vtables.Emit(outIr, emitRttiSideTables: true);
 
+        // Emit self-contained reflection side-tables (auto-emit on reference unless --no-reflection).
+        if (!noReflection && (usesReflection || emitReflection))
+        {
+            var emittedGlobalsSet = new HashSet<string>(neededStaticGlobals.Keys, StringComparer.Ordinal);
+            if (module.Meta.HasTable(TableId.GlobalDef))
+            {
+                foreach (var g in module.Meta.GlobalDefs)
+                    emittedGlobalsSet.Add(LlvmIrBuilder.SanitizeId($"{module.ModuleName}.{module.GetString(g.NameStr)}"));
+            }
+            var reflEmitter = new LlvmReflectionEmitter(target, graph, vtables, InternString, emittedFuncs, emittedGlobalsSet);
+            reflEmitter.Emit(outIr, module);
+        }
+        else if (noReflection && usesReflection)
+        {
+            var reflEmitter = new LlvmReflectionEmitter(target, graph, vtables, InternString, emittedFuncs, []);
+            reflEmitter.EmitStrippedStubs(outIr);
+        }
+
         if (strOrder.Count > 0)
         {
             foreach (var (name, bytes) in strOrder)
@@ -342,6 +383,7 @@ public sealed class LlvmModuleEmitter
             outIr.BlankLine();
         }
 
+        var emittedLlvmGlobalNames = new HashSet<string>(StringComparer.Ordinal);
         if (module.Meta.HasTable(TableId.GlobalDef))
         {
             var globals = module.Meta.GlobalDefs;
@@ -351,7 +393,8 @@ public sealed class LlvmModuleEmitter
                 string gName = LlvmIrBuilder.SanitizeId($"{module.ModuleName}.{module.GetString(g.NameStr)}");
                 var gTy = layout.ResolveBlobType(g.TypeBlob);
                 if (gTy.IsZst) continue;
-                string init = gTy.IsPointerLike ? "null" : (gTy.IsFloat ? "0.0" : (gTy.LlvmType.StartsWith('i') ? "0" : "zeroinitializer"));
+                emittedLlvmGlobalNames.Add(gName);
+                string init = gTy.IsPointerLike ? "null" : (gTy.IsFloat ? (gTy.LlvmType == "fp128" ? "0xL00000000000000000000000000000000" : "0.0") : (gTy.LlvmType.StartsWith('i') ? "0" : "zeroinitializer"));
                 outIr.Line($"{LlvmIrBuilder.Global(gName)} = internal global {gTy.LlvmType} {init}");
             }
             if (globals.Length > 0)
@@ -364,8 +407,10 @@ public sealed class LlvmModuleEmitter
             gKeys.Sort(StringComparer.Ordinal);
             foreach (string gKey in gKeys)
             {
+                if (!emittedLlvmGlobalNames.Add(gKey))
+                    continue;
                 var gTy = neededStaticGlobals[gKey];
-                string init = gTy.IsPointerLike ? "null" : (gTy.IsFloat ? "0.0" : (gTy.LlvmType.StartsWith('i') ? "0" : "zeroinitializer"));
+                string init = gTy.IsPointerLike ? "null" : (gTy.IsFloat ? (gTy.LlvmType == "fp128" ? "0xL00000000000000000000000000000000" : "0.0") : (gTy.LlvmType.StartsWith('i') ? "0" : "zeroinitializer"));
                 outIr.Line($"{LlvmIrBuilder.Global(gKey)} = internal global {gTy.LlvmType} {init}");
             }
             outIr.BlankLine();
@@ -606,6 +651,17 @@ public sealed class LlvmModuleEmitter
     internal static bool IsNonTargetPlatformFunc(LoadedModule mod, int funcRow, TargetSpec target)
     {
         var fd = mod.Meta.FuncDefs[funcRow];
+        if (fd.Owner.Table == TableId.Namespace)
+        {
+            string fullNs = mod.GetNamespacePath(fd.Owner);
+            const string prefix = "Std.Runtime.Platform.";
+            if (fullNs.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                string osName = fullNs[prefix.Length..];
+                return target.IsNonTargetPlatformStruct("Std.Runtime.Platform", osName);
+            }
+            return false;
+        }
         if (fd.Owner.Table != TableId.TypeDef || fd.Owner.Row >= mod.Meta.TypeDefs.Length)
             return false;
         var td = mod.Meta.TypeDefs[(int)fd.Owner.Row];

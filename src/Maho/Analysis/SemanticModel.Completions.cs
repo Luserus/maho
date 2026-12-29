@@ -699,7 +699,8 @@ public sealed partial class SemanticModel
             return;
         }
 
-        if (isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol or AliasSymbol)
+        if ((isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol or AliasSymbol) ||
+            (!isStaticAccess && sym is ConstantSymbol))
         {
             if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                 return;

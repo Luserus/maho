@@ -89,6 +89,16 @@ internal sealed partial class ExpressionResolutionPass
             return thenType;
         }
 
+        // If the enclosing context expects a specific type (e.g. `-> TResult` on mixed-width `Min`/`Max`),
+        // allow branches of distinct types when both implicitly convert (via `ImplicitCast<TResult>`) to it.
+        if (expectedExpressionTypes.TryGetValue(conditional, out var expectedIfType) &&
+            !expectedIfType.IsError && !expectedIfType.IsUnresolved && !expectedIfType.IsInferred &&
+            IsAssignableOrImplicitCast(expectedIfType, thenType, conditional.ThenExpression) &&
+            IsAssignableOrImplicitCast(expectedIfType, elseType, conditional.ElseExpression.Expression))
+        {
+            return expectedIfType;
+        }
+
         // Branches mismatch! Do not widen to common base / Object!
         context.Diagnostics.ReportAmbiguousConditionalBranches(
             conditional.GetSpan() ?? default,
@@ -276,7 +286,11 @@ internal sealed partial class ExpressionResolutionPass
 
         TypeRef result = voidType;
         if (block.FinalExpression is { } finalExpr)
+        {
+            if (expectedExpressionTypes.TryGetValue(block, out var blockExpected))
+                expectedExpressionTypes[finalExpr] = blockExpected;
             result = ResolveExpression(finalExpr, blockScope, containingFunction);
+        }
 
         CollapseRemainingLocals(blockScope, containingFunction);
 
@@ -309,11 +323,12 @@ internal sealed partial class ExpressionResolutionPass
 
             var paramPart = ResolutionContext.GetSymbolName(pSyntax.Identifier).Last;
             bool isAliasParam = false;
+            bool isRValueAliasParam = false;
 
             if (pSyntax.Type is not null)
             {
                 var resolvedParamType = ResolveTypeSyntax(pSyntax.Type, scope, allowAlias: AliasAllowance.SafeOnly);
-                (pType, isAliasParam) = ParameterSymbol.NormalizeAliasParameterType(resolvedParamType);
+                (pType, isAliasParam, isRValueAliasParam) = ParameterSymbol.NormalizeAliasParameterTypeEx(resolvedParamType);
             }
             else if (contextualParamTypes is not null && i < contextualParamTypes.Count)
             {
@@ -331,6 +346,7 @@ internal sealed partial class ExpressionResolutionPass
                 ?? context.CreateParameterSymbol(lambdaScope, paramPart, containingFunction, null);
             paramSymbol.Type = pType;
             paramSymbol.IsAlias = isAliasParam;
+            paramSymbol.IsRValueAlias = isRValueAliasParam;
         }
 
         TypeRef? explicitReturnType = null;
@@ -2866,7 +2882,7 @@ internal sealed partial class ExpressionResolutionPass
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
                 var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
                 context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt);
+                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt, isRValue: safeMod.IsRValue);
             }
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
             {
@@ -2880,7 +2896,7 @@ internal sealed partial class ExpressionResolutionPass
                     return TypeRef.Error;
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
                 context.RecordIntrinsicTypeReference(unsafeMod, unsafeMod.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer);
-                return TypeRef.Alias(inner, isMutable: unsafeMod.IsMutable, isUnsafe: true);
+                return TypeRef.Alias(inner, isMutable: unsafeMod.IsMutable, isUnsafe: true, isRValue: unsafeMod.IsRValue);
             }
             return TypeRef.Error;
         }

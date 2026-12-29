@@ -218,6 +218,7 @@ public static class EilReader
             case EilOpCode.AggStruct:
             case EilOpCode.AggTuple:
             case EilOpCode.AggArray:
+            case EilOpCode.AggArrayWith:
             case EilOpCode.AggVariant:
             case EilOpCode.PackMake:
                 return new EilInstruction

@@ -1207,6 +1207,12 @@ internal sealed partial class ResolutionContext
             return DiscoveredIntrinsics.TryGet(intrinsicName, out var fnH) ? fnH : null;
         }
 
+        if (typeRef.SpecialType is ArraySemanticType && typeRef.Handle is null)
+            return DiscoveredIntrinsics.TryGet(KnownIntrinsics.Array, out var arrH) ? arrH : null;
+
+        if (typeRef.SpecialType is SliceSemanticType && typeRef.Handle is null)
+            return DiscoveredIntrinsics.TryGet(KnownIntrinsics.Slice, out var sliceH) ? sliceH : null;
+
         if (!typeRef.IsResolved || typeRef.Handle is not { } handle)
             return null;
 

@@ -208,9 +208,6 @@ public static partial class MiryoCommandLine
             case "clean":
                 return ExecuteClean(invocation.Arguments, stdout, stderr, invocation);
 
-            case "compiler-server":
-                return ExecuteCompilerServer(invocation.Arguments, stdout, stderr, invocation, toolchain);
-
             case "resolve-context":
                 return ExecuteResolveContext(invocation.Arguments, invocation.TargetVersion, stdout);
 
@@ -836,36 +833,19 @@ public static partial class MiryoCommandLine
     }
 
 
-    /// <summary> Executes the <c>miryo compiler-server</c> command by delegating to <c>server-manager</c>. </summary>
-    private static int ExecuteCompilerServer(
-        string[] args,
+    /// <summary> Executes a server lifecycle action (<c>shutdown</c> or <c>restart</c>) via <c>server-manager</c>. </summary>
+    private static int ExecuteServerLifecycle(
+        string sub,
+        string? targetVersion,
+        string? colorMode,
         TextWriter stdout,
         TextWriter stderr,
-        MiryoInvocation? invocation = null,
         IToolchainManager? toolchain = null)
     {
-        string? colorMode = invocation?.ColorMode;
-        string? sub = null;
-        string? targetVersion = null;
-
-        for (int i = 0; i < args.Length; i++)
-        {
-            string arg = args[i];
-            if (arg == "--color")
-                colorMode = "always";
-            else if (arg.StartsWith("--color=", StringComparison.OrdinalIgnoreCase))
-                colorMode = arg[(arg.IndexOf('=') + 1)..].ToLowerInvariant();
-            else if (!arg.StartsWith('-') && sub is null)
-                sub = arg.ToLowerInvariant();
-            else if (!arg.StartsWith('-') && targetVersion is null)
-                targetVersion = arg;
-        }
-
         bool useColors = ShouldUseColors(colorMode);
-
         if (sub is not ("shutdown" or "restart"))
         {
-            stderr.WriteLine($"{FormatError("error", useColors)}: invalid arguments for compiler-server. Usage: miryo compiler-server <shutdown|restart> [version] [--color[=<mode>]]");
+            stderr.WriteLine($"{FormatError("error", useColors)}: invalid server command '{sub}'. Usage: miryo ls <shutdown|restart> [version] [--color[=<mode>]]");
             return 1;
         }
 
@@ -888,7 +868,6 @@ public static partial class MiryoCommandLine
         startInfo.RedirectStandardError = true;
 
         using Process? process = Process.Start(startInfo);
-
         if (process is null)
         {
             stderr.WriteLine($"{FormatError("error", useColors)}: failed to execute server-manager.");
@@ -1071,15 +1050,13 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  compile [flags]          Directly invoke the compiler (mahoc)");
         writer.WriteLine("  run [path]               Build and execute the program");
         writer.WriteLine("  test [path]              Run test suite for project or directory");
-        writer.WriteLine("  ls [options]             Start LSP (--stdio) or query language server via maho-server");
+        writer.WriteLine("  ls [subcommand|options]  Unified language/compiler server (stdio, shutdown, restart, query, rename)");
         writer.WriteLine("  init [options]           Initialize Miryo (move binary, fetch config, install updater, set PATH)");
         writer.WriteLine("  sdk [sub]                Manage Maho SDK installation (install, list, update, uninstall, use, doctor)");
         writer.WriteLine("  config <subcommand>      Manage Miryo configuration (refresh, channel)");
         writer.WriteLine("  update [options]         Self-update miryo toolchain manager");
         writer.WriteLine("  uninstall [options]      Uninstall miryo (optionally purge SDK and PATH entries)");
         writer.WriteLine("  clean [path]             Remove build artifact directories (target/, bin/, obj/)");
-        writer.WriteLine("  compiler-server shutdown Stop all compiler daemons owned by this user");
-        writer.WriteLine("  compiler-server restart  Restart compiler daemon(s) from the current executable");
         writer.WriteLine();
         writer.WriteLine("Properties:");
         writer.WriteLine("  [v: <version>]           Specify target major.minor toolchain version (e.g. [v: 0.2])");

@@ -55,6 +55,7 @@ internal sealed partial class IlLowerer
                     var val = LowerExpr(s, ref bb, re);
                     if (!s.Body.IsBlockTerminated(bb))
                     {
+                        val = ApplySecondaryImplicitCast(s, ref bb, re, val);
                         s.EmitScopeExit(bb, s.Scopes.Count, excludeVar: GetMovedVar(val));
                         s.Body.EmitRet(bb, val);
                     }
@@ -199,6 +200,7 @@ internal sealed partial class IlLowerer
                     var val = LowerExpr(s, ref bb, retExpr);
                     if (!s.Body.IsBlockTerminated(bb))
                     {
+                        val = ApplySecondaryImplicitCast(s, ref bb, retExpr, val);
                         uint? origMoved = GetMovedVar(val);
                         var retExprType = s.Ctx.Resolution.GetExpressionType(retExpr) ?? TypeRef.Unresolved;
                         if (s.CurrentReturnType.IsResolved && retExprType.IsResolved)
@@ -652,8 +654,27 @@ internal sealed partial class IlLowerer
         if (s.Body.IsBlockTerminated(bb))
             return cond;
 
-        uint resultVar = s.AllocTemp(bb);
+        bool isUnitIf = s.Ctx.Resolution.GetExpressionType(ifExpr) is { IsEmptyTuple: true } ||
+                        (ifExpr.ElseExpression is null &&
+                         (s.Ctx.Resolution.GetExpressionType(ifExpr) is null or { IsUnresolved: true }));
         uint thenBb = s.Body.DefineBlock();
+
+        if (ifExpr.ElseExpression is null)
+        {
+            uint joinBb = s.Body.DefineBlock();
+            s.Body.EmitBrIf(bb, cond, thenBb, joinBb);
+
+            uint curThenOnly = thenBb;
+            EmitConditionIsBindings(s, ref curThenOnly, ifExpr.Condition);
+            _ = LowerExpr(s, ref curThenOnly, ifExpr.ThenExpression);
+            if (!s.Body.IsBlockTerminated(curThenOnly))
+                s.Body.EmitBr(curThenOnly, joinBb);
+
+            bb = joinBb;
+            return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+        }
+
+        uint resultVar = isUnitIf ? 0 : s.AllocTemp(bb);
         uint elseBb = s.Body.DefineBlock();
         s.Body.EmitBrIf(bb, cond, thenBb, elseBb);
 
@@ -661,24 +682,27 @@ internal sealed partial class IlLowerer
         EmitConditionIsBindings(s, ref curThen, ifExpr.Condition);
         var thenVal = LowerExpr(s, ref curThen, ifExpr.ThenExpression);
         bool thenTerminated = s.Body.IsBlockTerminated(curThen);
+        if (!thenTerminated && !isUnitIf)
+            thenVal = ApplySecondaryImplicitCast(s, ref curThen, ifExpr.ThenExpression, thenVal);
 
         uint curElse = elseBb;
-        EilOperand? elseVal = null;
-        if (ifExpr.ElseExpression is { } elseExpr)
-            elseVal = LowerExpr(s, ref curElse, elseExpr.Expression);
+        var elseVal = LowerExpr(s, ref curElse, ifExpr.ElseExpression.Expression);
         bool elseTerminated = s.Body.IsBlockTerminated(curElse);
+        if (!elseTerminated && !isUnitIf)
+            elseVal = ApplySecondaryImplicitCast(s, ref curElse, ifExpr.ElseExpression.Expression, elseVal);
 
         if (!thenTerminated || !elseTerminated)
         {
             uint joinBb = s.Body.DefineBlock();
             if (!thenTerminated)
             {
-                s.Body.EmitAssignInit(curThen, EilPlace.Var(resultVar), thenVal);
+                if (!isUnitIf)
+                    s.Body.EmitAssignInit(curThen, EilPlace.Var(resultVar), thenVal);
                 s.Body.EmitBr(curThen, joinBb);
             }
             if (!elseTerminated)
             {
-                if (elseVal is not null)
+                if (!isUnitIf)
                     s.Body.EmitAssignInit(curElse, EilPlace.Var(resultVar), elseVal);
                 s.Body.EmitBr(curElse, joinBb);
             }
@@ -688,7 +712,9 @@ internal sealed partial class IlLowerer
         {
             bb = curElse;
         }
-        return EilOperand.MoveVar(resultVar);
+        return isUnitIf
+            ? EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)))
+            : EilOperand.MoveVar(resultVar);
     }
 
     private static EilOperand LowerWhileExpr(LowerState s, ref uint bb, WhileExpression whileExpr)
@@ -990,16 +1016,19 @@ internal sealed partial class IlLowerer
         {
             var arm = matchExpr.Arms[i];
             bool isLast = i == matchExpr.Arms.Count - 1;
-            uint armBb = s.Body.DefineBlock();
-            uint nextBb = isLast ? armBb : s.Body.DefineBlock();
+            bool isFallbackArm = isLast || arm.Pattern is WildcardPattern or VariablePattern;
+            uint armBb;
+            uint nextBb;
 
-            if (arm.Pattern is WildcardPattern or VariablePattern || isLast)
+            if (isFallbackArm)
             {
-                if (!s.Body.IsBlockTerminated(curTestBb))
-                    s.Body.EmitBr(curTestBb, armBb);
+                armBb = !s.Body.IsBlockTerminated(curTestBb) ? curTestBb : s.Body.DefineBlock();
+                nextBb = armBb;
             }
             else if (arm.Pattern is EnumVariantPattern evp && res.ResolvedTree.TryGetReference(evp, out var vHandle))
             {
+                armBb = s.Body.DefineBlock();
+                nextBb = s.Body.DefineBlock();
                 uint discVar = s.AllocTemp(curTestBb);
                 s.Body.EmitAggDiscriminant(curTestBb, EilPlace.Var(discVar), EilPlace.Var(scrutVar));
                 long discVal = res.GetEnumVariantSymbol(vHandle)?.DiscriminantValue ?? 0;
@@ -1007,6 +1036,8 @@ internal sealed partial class IlLowerer
             }
             else if (arm.Pattern is LiteralPattern lp)
             {
+                armBb = s.Body.DefineBlock();
+                nextBb = s.Body.DefineBlock();
                 var litOp = EmitLiteralValue(s.Ctx, lp.Literal);
                 uint cmpVar = s.AllocTemp(curTestBb);
                 if (s.Ctx.IntrinsicFuncsByOpId.TryGetValue(EilIntrinsicOps.IEq, out var eqTok))
@@ -1017,6 +1048,8 @@ internal sealed partial class IlLowerer
             }
             else if (arm.Pattern is TypePattern tp)
             {
+                armBb = s.Body.DefineBlock();
+                nextBb = s.Body.DefineBlock();
                 var targetTok = ResolveTypeToken(s.Ctx, tp.Type, s.IsOpenGeneric);
                 uint isVar = s.AllocTemp(curTestBb);
                 s.Body.EmitCast(curTestBb, EilOpCode.CastIsType, EilPlace.Var(isVar), EilOperand.CopyVar(scrutVar), targetTok);
@@ -1024,7 +1057,8 @@ internal sealed partial class IlLowerer
             }
             else
             {
-                s.Body.EmitBr(curTestBb, armBb);
+                armBb = !s.Body.IsBlockTerminated(curTestBb) ? curTestBb : s.Body.DefineBlock();
+                nextBb = s.Body.DefineBlock();
             }
 
             uint curArm = armBb;

@@ -741,13 +741,13 @@ internal sealed partial class DeclarationResolutionPass
         if (IsTypeEquivalent(actualParam, expectedParam))
             return true;
 
-        if (actualParam.SpecialType is ReferenceSemanticType actualRef &&
-            expectedParam.SpecialType is ReferenceSemanticType expectedRef)
+        if (TryUnwrapSafeRefOrAlias(actualParam, out var actualRefElem, out bool actualRefMut) &&
+            TryUnwrapSafeRefOrAlias(expectedParam, out var expectedRefElem, out bool expectedRefMut))
         {
-            if (actualRef.IsMutable && !expectedRef.IsMutable)
+            if (actualRefMut && !expectedRefMut)
                 return false;
 
-            return IsDerivedInputParamCompatible(actualRef.ElementType, expectedRef.ElementType, ancestorType, derivedSelfType, addsInstanceFields: false);
+            return IsDerivedInputParamCompatible(actualRefElem, expectedRefElem, ancestorType, derivedSelfType, addsInstanceFields: false);
         }
 
         if (actualParam.SpecialType is PointerSemanticType actualPtr &&
@@ -769,6 +769,25 @@ internal sealed partial class DeclarationResolutionPass
     /// Recursively checks whether <paramref name="actualType"/> matches <paramref name="expectedType"/>
     /// when replacing occurrences of <paramref name="ancestorType"/> with <paramref name="derivedSelfType"/>.
     /// </summary>
+    private static bool TryUnwrapSafeRefOrAlias(TypeRef type, out TypeRef elementType, out bool isMutable)
+    {
+        switch (type.SpecialType)
+        {
+            case ReferenceSemanticType r:
+                elementType = r.ElementType;
+                isMutable = r.IsMutable;
+                return true;
+            case AliasSemanticType { IsUnsafe: false } a:
+                elementType = a.TargetType;
+                isMutable = a.IsMutable;
+                return true;
+            default:
+                elementType = default;
+                isMutable = false;
+                return false;
+        }
+    }
+
     private bool MatchesWithAncestorToDerivedReplacement(
         TypeRef actualType,
         TypeRef expectedType,
@@ -783,8 +802,9 @@ internal sealed partial class DeclarationResolutionPass
             IsTypeEquivalent(unwrappedExpected, derivedSelfType))
             return true;
 
-        if (unwrappedActual.SpecialType is ReferenceSemanticType ar && unwrappedExpected.SpecialType is ReferenceSemanticType er)
-            return ar.IsMutable == er.IsMutable && MatchesWithAncestorToDerivedReplacement(ar.ElementType, er.ElementType, unwrappedAncestor, derivedSelfType);
+        if (TryUnwrapSafeRefOrAlias(unwrappedActual, out var arElem, out bool arMut) &&
+            TryUnwrapSafeRefOrAlias(unwrappedExpected, out var erElem, out bool erMut))
+            return arMut == erMut && MatchesWithAncestorToDerivedReplacement(arElem, erElem, unwrappedAncestor, derivedSelfType);
 
         if (unwrappedActual.SpecialType is PointerSemanticType ap && unwrappedExpected.SpecialType is PointerSemanticType ep)
             return ap.IsMutable == ep.IsMutable && MatchesWithAncestorToDerivedReplacement(ap.ElementType, ep.ElementType, unwrappedAncestor, derivedSelfType);

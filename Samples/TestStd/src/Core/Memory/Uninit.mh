@@ -1,0 +1,7 @@
+namespace Std.Memory;
+
+// Returns an uninitialized value of type TVal without emitting any zero-initialization stores.
+// Reading from uninitialized memory before writing to it is undefined behavior.
+[IntrinsicFunction("Memory.Uninit")]
+public unsafeonly func Uninit<TVal>() -> TVal;
+

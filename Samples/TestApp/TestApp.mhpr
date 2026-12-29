@@ -7,6 +7,7 @@ References: [
     "../TestStd/src/Meta",
     "../TestStd/src/Runtime/Platform",
     "../TestStd/src/Runtime",
+    "../TestStd/src/Runtime/Reflection",
     "../TestStd/src/Memory",
     "../TestStd/src/Collections",
     "../TestStd/src/Text",

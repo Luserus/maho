@@ -1007,7 +1007,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             FunctionSymbol fn => GetFunctionAccessibility(fn.Flags, isTopLevel: true),
             MethodSymbol m => GetFunctionAccessibility(m.Flags, isTopLevel: false),
             FieldSymbol f => GetVariableAccessibility(f.Flags),
-            PropertySymbol p => GetFunctionAccessibility(p.Flags, isTopLevel: false),
+            PropertySymbol p => GetFunctionAccessibility(p.Flags, isTopLevel: p.Parent is null),
             TypeSymbol t => GetTypeAccessibility(t.Flags, isTopLevel: true),
             NestedTypeSymbol nt => GetTypeAccessibility(nt.Flags, isTopLevel: false),
             GlobalVariableSymbol g => GetVariableAccessibility(g.Flags, isTopLevel: true),

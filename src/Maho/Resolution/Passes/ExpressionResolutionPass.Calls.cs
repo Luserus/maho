@@ -26,7 +26,17 @@ internal sealed partial class ExpressionResolutionPass
         MemberAccessExpression? preResolvedLiteralCheckAccess = null;
         if (call.Callee is MemberAccessExpression access)
         {
-            var recvType = ResolveExpression(access.Expression, scope, containingFunction);
+            bool addedRecv = memberAccessReceivers.Add(access.Expression);
+            TypeRef recvType;
+            try
+            {
+                recvType = ResolveExpression(access.Expression, scope, containingFunction);
+            }
+            finally
+            {
+                if (addedRecv)
+                    memberAccessReceivers.Remove(access.Expression);
+            }
             if (recvType.IsLiteral)
             {
                 if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
@@ -190,8 +200,28 @@ internal sealed partial class ExpressionResolutionPass
             }
             else
             {
+                IReadOnlyList<SymbolHandle>? nonGenParams = resolvedCalleeSym switch
+                {
+                    FunctionSymbol fs => fs.Parameters,
+                    MethodSymbol ms => ms.Parameters,
+                    _ => null
+                };
                 for (int i = 0; i < call.Arguments.Count && i < effectiveParamTypes.Count; i++)
-                    expectedExpressionTypes[call.Arguments[i]] = effectiveParamTypes[i];
+                {
+                    var expArgType = effectiveParamTypes[i];
+                    var unwrappedExp = TypeRef.UnwrapDyn(expArgType);
+                    if (unwrappedExp.SpecialType is AliasSemanticType { IsUnsafe: false, IsRValue: true } rAliasExp)
+                    {
+                        expArgType = rAliasExp.TargetType;
+                    }
+                    else if (nonGenParams is not null && i + recvSkip < nonGenParams.Count &&
+                        context.GetParameterSymbol(nonGenParams[i + recvSkip]) is { IsRValueAlias: true } &&
+                        unwrappedExp.SpecialType is ReferenceSemanticType rRefExp)
+                    {
+                        expArgType = rRefExp.ElementType;
+                    }
+                    expectedExpressionTypes[call.Arguments[i]] = expArgType;
+                }
 
                 argTypes = new List<TypeRef>(call.Arguments.Count);
                 for (int i = 0; i < call.Arguments.Count; i++)
@@ -257,7 +287,14 @@ internal sealed partial class ExpressionResolutionPass
                 ? KnownIntrinsics.Method
                 : KnownIntrinsics.Function;
             RecordCallableIntrinsicInvokeReference(call, invokeIntrinsic);
-            return TypeCheckFunctionTypeCall(call, effectiveParamTypes, effectiveReturnType, argTypes, scope, containingFunction);
+            IReadOnlyList<SymbolHandle>? calleeParamHandles = resolvedCalleeSym switch
+            {
+                FunctionSymbol fs => fs.Parameters,
+                MethodSymbol ms => ms.Parameters,
+                _ => null
+            };
+            int callRecvSkip = (isBoundMethodCall || (fnCallee.IsMethod && !isUnboundStaticTypeInstanceCall)) && fnCallee.ParameterTypes.Count > 0 ? 1 : 0;
+            return TypeCheckFunctionTypeCall(call, effectiveParamTypes, effectiveReturnType, argTypes, scope, containingFunction, calleeParamHandles, callRecvSkip);
         }
 
         // Instances and closures invoking Callable / CallableMut / CallableOnce operators
@@ -565,10 +602,22 @@ internal sealed partial class ExpressionResolutionPass
             TryBindLifetimeForInference(pr.Lifetime, ar.Lifetime, subs);
             UnifyTypeForCallInference(pr.ElementType, ar.ElementType, subs);
         }
-        else if (pattern.SpecialType is AliasSemanticType pal && unwrappedActual.SpecialType is AliasSemanticType aal && !pal.IsUnsafe && !aal.IsUnsafe)
+        else if (pattern.SpecialType is AliasSemanticType pal && !pal.IsUnsafe)
         {
-            TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
-            UnifyTypeForCallInference(pal.TargetType, aal.TargetType, subs);
+            if (unwrappedActual.SpecialType is AliasSemanticType aal && !aal.IsUnsafe)
+            {
+                TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
+                UnifyTypeForCallInference(pal.TargetType, aal.TargetType, subs);
+            }
+            else if (unwrappedActual.SpecialType is ReferenceSemanticType arAsAlias)
+            {
+                TryBindLifetimeForInference(pal.Lifetime, arAsAlias.Lifetime, subs);
+                UnifyTypeForCallInference(pal.TargetType, arAsAlias.ElementType, subs);
+            }
+            else
+            {
+                UnifyTypeForCallInference(pal.TargetType, unwrappedActual, subs);
+            }
         }
         else if (pattern.SpecialType is PointerSemanticType pp && unwrappedActual.SpecialType is PointerSemanticType ap)
         {
@@ -1015,10 +1064,50 @@ internal sealed partial class ExpressionResolutionPass
         for (int i = 0; i < argTypes.Count && i < expectedParams.Count; i++)
         {
             var param = expectedParams[i];
+            var targetParamType = param.Type;
+            var unwrappedParam = TypeRef.UnwrapDyn(param.Type);
+            if (unwrappedParam.SpecialType is AliasSemanticType { IsUnsafe: false } aliasParam)
+            {
+                if (aliasParam.IsRValue)
+                {
+                    if (!IsRValueExpression(call.Arguments[i]))
+                    {
+                        context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                            call.Arguments[i].GetSpan() ?? default,
+                            aliasParam.ToDisplayString(context),
+                            call.GetSource());
+                        continue;
+                    }
+                    targetParamType = aliasParam.TargetType;
+                }
+                else if (aliasParam.IsMutable &&
+                         TypeRef.UnwrapDyn(argTypes[i]).SpecialType is not (ReferenceSemanticType or AliasSemanticType or ManagedReferenceSemanticType or PointerSemanticType) &&
+                         !EvaluatePlaceWritability(call.Arguments[i], argTypes[i], scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false))
+                {
+                    context.Diagnostics.ReportCannotMutateImmutable(
+                        call.Arguments[i].GetSpan() ?? default,
+                        "alias target",
+                        "mutable alias requires a 'mut' target",
+                        call.GetSource());
+                    continue;
+                }
+            }
+            else if (param.IsRValueAlias && unwrappedParam.SpecialType is ReferenceSemanticType rRef)
+            {
+                if (!IsRValueExpression(call.Arguments[i]))
+                {
+                    context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                        call.Arguments[i].GetSpan() ?? default,
+                        $"&&{rRef.ElementType.ToDisplayString(context)}",
+                        call.GetSource());
+                    continue;
+                }
+                targetParamType = rRef.ElementType;
+            }
             if (ContainsUncollapsedLiteral(argTypes[i]))
             {
-                var collapsed = CollapseExpression(call.Arguments[i], param.Type, scope, containingFunction);
-                if (collapsed.IsError || !IsAssignableOrImplicitCast(param.Type, collapsed, call.Arguments[i]))
+                var collapsed = CollapseExpression(call.Arguments[i], targetParamType, scope, containingFunction);
+                if (collapsed.IsError || !IsAssignableOrImplicitCast(targetParamType, collapsed, call.Arguments[i]))
                 {
                     var displayArg = CollapseLiteralToDefault(argTypes[i]);
                     if (!displayArg.IsInferred && !displayArg.IsUnresolved && !displayArg.IsError)
@@ -1030,9 +1119,9 @@ internal sealed partial class ExpressionResolutionPass
                         call.Arguments[i].GetSpan() ?? default,
                         i + 1,
                         argTypes[i].ToQualifiedString(context),
-                        param.Type.ToQualifiedString(context),
+                        targetParamType.ToQualifiedString(context),
                         argLabel: argTypes[i].ToLabelString(context, scope),
-                        paramLabel: param.Type.ToLabelString(context, scope),
+                        paramLabel: targetParamType.ToLabelString(context, scope),
                         source: call.GetSource());
                 }
                 else
@@ -1040,11 +1129,11 @@ internal sealed partial class ExpressionResolutionPass
                     argTypes[i] = collapsed;
                 }
             }
-            else if (!IsAssignableOrImplicitCast(param.Type, argTypes[i], call.Arguments[i]) &&
+            else if (!IsAssignableOrImplicitCast(targetParamType, argTypes[i], call.Arguments[i]) &&
                 !argTypes[i].IsError && !argTypes[i].IsUnresolved && !argTypes[i].IsInferred &&
-                !param.Type.IsError && !param.Type.IsUnresolved && !param.Type.IsInferred)
+                !targetParamType.IsError && !targetParamType.IsUnresolved && !targetParamType.IsInferred)
             {
-                if (TypeRef.IsNonContiguousSplitBase(param.Type, argTypes[i], context, out var splitBaseName))
+                if (TypeRef.IsNonContiguousSplitBase(targetParamType, argTypes[i], context, out var splitBaseName))
                 {
                     context.Diagnostics.ReportNonContiguousBaseConversion(
                         call.Arguments[i].GetSpan() ?? default,
@@ -1057,16 +1146,16 @@ internal sealed partial class ExpressionResolutionPass
                         call.Arguments[i].GetSpan() ?? default,
                         i + 1,
                         argTypes[i].ToQualifiedString(context),
-                        param.Type.ToQualifiedString(context),
+                        targetParamType.ToQualifiedString(context),
                         argLabel: argTypes[i].ToLabelString(context, scope),
-                        paramLabel: param.Type.ToLabelString(context, scope),
+                        paramLabel: targetParamType.ToLabelString(context, scope),
                         source: call.GetSource());
                 }
             }
             else if (!argTypes[i].IsError && !argTypes[i].IsUnresolved && !argTypes[i].IsInferred &&
-                     !param.Type.IsError && !param.Type.IsUnresolved && !param.Type.IsInferred)
+                     !targetParamType.IsError && !targetParamType.IsUnresolved && !targetParamType.IsInferred)
             {
-                ValidateConformanceConversion(argTypes[i], param.Type, call.Arguments[i], scope, containingFunction);
+                ValidateConformanceConversion(argTypes[i], targetParamType, call.Arguments[i], scope, containingFunction);
             }
         }
 
@@ -1142,7 +1231,7 @@ internal sealed partial class ExpressionResolutionPass
     /// Type-checks a call against resolved function or method parameter types, verifying argument count,
     /// collapsing literal arguments, and validating assignability, implicit casts, and conformance conversions.
     /// </summary>
-    private TypeRef TypeCheckFunctionTypeCall(CallExpression call, IReadOnlyList<TypeRef> expectedParamTypes, TypeRef returnType, List<TypeRef> argTypes, Scope scope, SymbolHandle containingFunction)
+    private TypeRef TypeCheckFunctionTypeCall(CallExpression call, IReadOnlyList<TypeRef> expectedParamTypes, TypeRef returnType, List<TypeRef> argTypes, Scope scope, SymbolHandle containingFunction, IReadOnlyList<SymbolHandle>? paramHandles = null, int recvSkip = 0)
     {
         if (argTypes.Count != expectedParamTypes.Count)
         {
@@ -1156,6 +1245,47 @@ internal sealed partial class ExpressionResolutionPass
         for (int i = 0; i < argTypes.Count && i < expectedParamTypes.Count; i++)
         {
             var expectedType = expectedParamTypes[i];
+            var unwrappedExpected = TypeRef.UnwrapDyn(expectedType);
+            if (unwrappedExpected.SpecialType is AliasSemanticType { IsUnsafe: false } aliasParam)
+            {
+                if (aliasParam.IsRValue)
+                {
+                    if (!IsRValueExpression(call.Arguments[i]))
+                    {
+                        context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                            call.Arguments[i].GetSpan() ?? default,
+                            aliasParam.ToDisplayString(context),
+                            call.GetSource());
+                        continue;
+                    }
+                    expectedType = aliasParam.TargetType;
+                }
+                else if (aliasParam.IsMutable &&
+                         TypeRef.UnwrapDyn(argTypes[i]).SpecialType is not (ReferenceSemanticType or AliasSemanticType or ManagedReferenceSemanticType or PointerSemanticType) &&
+                         !EvaluatePlaceWritability(call.Arguments[i], argTypes[i], scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false))
+                {
+                    context.Diagnostics.ReportCannotMutateImmutable(
+                        call.Arguments[i].GetSpan() ?? default,
+                        "alias target",
+                        "mutable alias requires a 'mut' target",
+                        call.GetSource());
+                    continue;
+                }
+            }
+            else if (paramHandles is not null && i + recvSkip < paramHandles.Count &&
+                context.GetParameterSymbol(paramHandles[i + recvSkip]) is { IsRValueAlias: true } &&
+                unwrappedExpected.SpecialType is ReferenceSemanticType rRefParam)
+            {
+                if (!IsRValueExpression(call.Arguments[i]))
+                {
+                    context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                        call.Arguments[i].GetSpan() ?? default,
+                        $"&&{rRefParam.ElementType.ToDisplayString(context)}",
+                        call.GetSource());
+                    continue;
+                }
+                expectedType = rRefParam.ElementType;
+            }
             if (ContainsUncollapsedLiteral(argTypes[i]))
             {
                 var collapsed = CollapseExpression(call.Arguments[i], expectedType, scope, containingFunction);

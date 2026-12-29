@@ -60,6 +60,12 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[Import]</c> intrinsic attribute.</summary>
     public AttributeSymbol? ImportAttribute { get; internal set; }
 
+    /// <summary>The symbol handle of the <c>[ReflectsReadonly]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ReflectsReadonlyAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[ReflectsEmit]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ReflectsEmitAttribute { get; internal set; }
+
     private readonly Dictionary<SymbolHandle, string> constFunctions = [];
     private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
     private readonly Dictionary<SymbolHandle, IntrinsicPropertyKind> intrinsicProperties = [];
@@ -211,7 +217,9 @@ internal sealed class DiscoveredOperators
             IntrinsicConstPropertyAttribute = IntrinsicConstPropertyAttribute,
             CallingConventionAttribute = CallingConventionAttribute,
             ExportAttribute = ExportAttribute,
-            ImportAttribute = ImportAttribute
+            ImportAttribute = ImportAttribute,
+            ReflectsReadonlyAttribute = ReflectsReadonlyAttribute,
+            ReflectsEmitAttribute = ReflectsEmitAttribute
         };
 
         foreach (var (key, value) in operatorsByKind)

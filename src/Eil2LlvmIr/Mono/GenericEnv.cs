@@ -183,6 +183,17 @@ public sealed class GenericEnv
                     resolved = ResolvedTypeArg.Reference(elem, isMutable: (flags & 1) != 0);
                     return true;
                 }
+            case TypeSigTag.StorageAlias:
+                {
+                    byte flags = sig[pos++];
+                    if ((flags & 2) != 0) SkipTypeSig(sig, ref pos);
+                    if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
+                        return false;
+                    resolved = (flags & 4) != 0
+                        ? ResolvedTypeArg.Pointer(elem, isMutable: (flags & 1) != 0)
+                        : ResolvedTypeArg.Reference(elem, isMutable: (flags & 1) != 0);
+                    return true;
+                }
             case TypeSigTag.Slice:
                 {
                     if (!TryDecodeOne(module, graph, sig, ref pos, parentEnv, out var elem))
@@ -278,6 +289,21 @@ public sealed class GenericEnv
             case TypeSigTag.Alias:
                 _ = VarInt.ReadUInt32(sig, ref pos);
                 return TryDecodeOne(module, graph, sig, ref pos, parentEnv, out resolved);
+            case TypeSigTag.LifetimeVar:
+                {
+                    var lk = (LifetimeKind)sig[pos++];
+                    if (lk is LifetimeKind.Param or LifetimeKind.Elided)
+                        _ = VarInt.ReadUInt32(sig, ref pos);
+                    // Lifetimes are erased/zero-sized at LLVM lowering time; preserve slot so enclosing generic args still decode.
+                    resolved = ResolvedTypeArg.Tuple([]);
+                    return true;
+                }
+            case TypeSigTag.ConstExprRef:
+                {
+                    uint row = VarInt.ReadUInt32(sig, ref pos);
+                    resolved = ResolvedTypeArg.Literal(0, row.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    return true;
+                }
             case TypeSigTag.Literal:
                 {
                     byte litKind = sig[pos++];
@@ -322,6 +348,7 @@ public sealed class GenericEnv
                 SkipTypeSig(sig, ref pos);
                 break;
             case TypeSigTag.Reference:
+            case TypeSigTag.StorageAlias:
                 {
                     byte flags = sig[pos++];
                     if ((flags & 2) != 0) SkipTypeSig(sig, ref pos);
@@ -615,6 +642,13 @@ public sealed class GenericEnv
                         ok = false;
                 }
                 return ok;
+            }
+            case TypeSigTag.LifetimeVar:
+            {
+                var lk = (LifetimeKind)sig[pos++];
+                if (lk is LifetimeKind.Param or LifetimeKind.Elided)
+                    _ = VarInt.ReadUInt32(sig, ref pos);
+                return true;
             }
             case TypeSigTag.Literal:
             {

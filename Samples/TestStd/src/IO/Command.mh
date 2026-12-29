@@ -334,9 +334,9 @@ public struct Command
             {
                 handle = pid,
                 hasExited = false,
-                stdinPipe = new StreamWriter { handle = parentStdinWrite, stdKind = StreamKind.Stdin, isOpen = hasStdinPipe, ownsHandle = hasStdinPipe },
-                stdoutPipe = new StreamReader { handle = parentStdoutRead, stdKind = StreamKind.Stdout, isOpen = hasStdoutPipe, ownsHandle = hasStdoutPipe },
-                stderrPipe = new StreamReader { handle = parentStderrRead, stdKind = StreamKind.Stderr, isOpen = hasStderrPipe, ownsHandle = hasStderrPipe }
+                stdinPipe = new StreamWriter { handle = parentStdinWrite, isOpen = hasStdinPipe, ownsHandle = hasStdinPipe },
+                stdoutPipe = new StreamReader { handle = parentStdoutRead, isOpen = hasStdoutPipe, ownsHandle = hasStdoutPipe },
+                stderrPipe = new StreamReader { handle = parentStderrRead, isOpen = hasStderrPipe, ownsHandle = hasStderrPipe }
             }),
             Err(e) =>
             {

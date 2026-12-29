@@ -47,6 +47,66 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="syntax">The syntax node at which to record resolved references.</param>
     /// <param name="resultType">Receives the instantiated operator return type if matched.</param>
     /// <returns><see langword="true"/> if a matching constraint operator was found; otherwise <see langword="false"/>.</returns>
+    /// <summary>
+    /// Expands generic parameter constraints transitively across trait <c>BaseTypes</c>, substituting <c>self</c> with <paramref name="selfType"/>.
+    /// </summary>
+    private List<TypeRef> ExpandTraitConstraints(IReadOnlyList<TypeRef> constraints, TypeRef selfType)
+    {
+        var result = new List<TypeRef>(constraints.Count);
+        var queue = new Queue<TypeRef>();
+        var visited = new HashSet<TypeRef>();
+
+        for (int i = 0; i < constraints.Count; i++)
+        {
+            if (visited.Add(constraints[i]))
+                queue.Enqueue(constraints[i]);
+        }
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            result.Add(cur);
+
+            if (cur.Handle is not { } ch)
+                continue;
+            var uCh = context.UnwrapAlias(ch);
+            if (context.GetTypeSymbol(uCh) is not { TypeKind: TypeKind.Trait } traitSym)
+                continue;
+
+            var traitSubs = BuildTraitSubstitutionMap(traitSym, cur);
+            foreach (var baseRef in traitSym.BaseTypes)
+            {
+                var expanded = SubstituteConstraintType(baseRef, traitSubs, selfType);
+                if (visited.Add(expanded))
+                    queue.Enqueue(expanded);
+            }
+        }
+
+        return result;
+    }
+
+    private TypeRef SubstituteConstraintType(TypeRef type, IReadOnlyDictionary<SymbolHandle, TypeRef> subs, TypeRef selfType)
+    {
+        if (type.SpecialType is SelfSemanticType)
+            return selfType;
+        if (type.Handle is { Kind: SymbolKind.GenericParameter } gpH && subs.TryGetValue(gpH, out var mapped))
+            return mapped;
+        if (type.SpecialType is GenericSemanticType gen)
+        {
+            var newArgs = new List<TypeRef>(gen.TypeArguments.Count);
+            bool changed = false;
+            foreach (var a in gen.TypeArguments)
+            {
+                var sa = SubstituteConstraintType(a, subs, selfType);
+                if (!sa.Equals(a))
+                    changed = true;
+                newArgs.Add(sa);
+            }
+            return changed ? TypeRef.Generic(gen.TargetHandle, gen.TargetName, newArgs) : type;
+        }
+        return type;
+    }
+
     private bool TryMatchBinaryConstraints(
         IReadOnlyList<DiscoveredOperatorMethod> candidates,
         IReadOnlyList<TypeRef> constraints,
@@ -56,6 +116,7 @@ internal sealed partial class ExpressionResolutionPass
         SyntaxNode syntax,
         out TypeRef resultType)
     {
+        var expandedConstraints = ExpandTraitConstraints(constraints, selfType);
         foreach (var candidate in candidates)
         {
             if (context.GetMethodSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
@@ -66,7 +127,7 @@ internal sealed partial class ExpressionResolutionPass
             if (ifaceSym is null)
                 continue;
 
-            foreach (var constraint in constraints)
+            foreach (var constraint in expandedConstraints)
             {
                 if (constraint.Handle is not { } cH || context.UnwrapAlias(cH) != candidate.TraitHandle)
                     continue;
@@ -290,6 +351,7 @@ internal sealed partial class ExpressionResolutionPass
             strippedOperand = al.TargetType;
         strippedOperand = TypeRef.UnwrapDyn(strippedOperand);
 
+        var expandedConstraints = ExpandTraitConstraints(constraints, strippedOperand);
         foreach (var candidate in candidates)
         {
             if (context.GetMethodSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
@@ -300,7 +362,7 @@ internal sealed partial class ExpressionResolutionPass
             if (ifaceSym is null)
                 continue;
 
-            foreach (var constraint in constraints)
+            foreach (var constraint in expandedConstraints)
             {
                 if (constraint.Handle is not { } cH)
                     continue;
@@ -481,7 +543,7 @@ internal sealed partial class ExpressionResolutionPass
             if (current.SpecialType is DynSemanticType d)
                 return TypeRef.Dyn(Replace(d.TargetType), d.IsExplicitDyn);
             if (current.SpecialType is AliasSemanticType a)
-                return TypeRef.Alias(Replace(a.TargetType), a.IsMutable, lifetime: a.Lifetime, isUnsafe: a.IsUnsafe);
+                return TypeRef.Alias(Replace(a.TargetType), a.IsMutable, lifetime: a.Lifetime, isUnsafe: a.IsUnsafe, isRValue: a.IsRValue);
 
             if (targetH is not null && current.Handle is { } ch && context.UnwrapAlias(ch) == targetH)
                 return concreteType;
@@ -539,6 +601,8 @@ internal sealed partial class ExpressionResolutionPass
                 return false;
 
             returnType = typeArgs.Count > 0 ? ifaceMethod.ReturnType.Substitute(typeArgs) : ifaceMethod.ReturnType;
+            if (selfType is { } retSelf)
+                returnType = returnType.SubstituteSelf(retSelf, context);
             return true;
         }
 

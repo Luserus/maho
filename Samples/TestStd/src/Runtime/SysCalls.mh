@@ -1999,3 +1999,71 @@ public unsafeonly func SysHeapRealloc(ptr: Struct mut*, oldSize: NUInt, newSize:
         return PtrFromAddressMut::<Struct>(0);
     #endif
 }
+
+public unsafeonly func SysDynLibOpen(pathCStr: UInt8*, outHandle: NUInt mut*) -> SysError
+{
+    #if LINUX
+        let h: Struct mut* = Linux.dlopen(pathCStr, Linux.RTLD_NOW | Linux.RTLD_LOCAL);
+        if (h.address == 0)
+        {
+            *outHandle = 0;
+            return SysError.IoError;
+        }
+        *outHandle = h.address;
+        return SysError.Ok;
+    #elif MACOS
+        let h: Struct mut* = MacOs.dlopen(pathCStr, MacOs.RTLD_NOW | MacOs.RTLD_LOCAL);
+        if (h.address == 0)
+        {
+            *outHandle = 0;
+            return SysError.IoError;
+        }
+        *outHandle = h.address;
+        return SysError.Ok;
+    #elif WINDOWS
+        let h: NUInt = Windows.LoadLibraryA(pathCStr);
+        if (h == 0)
+        {
+            *outHandle = 0;
+            return SysError.IoError;
+        }
+        *outHandle = h;
+        return SysError.Ok;
+    #else
+        *outHandle = 0;
+        return SysError.NotSupported;
+    #endif
+}
+
+public unsafeonly func SysDynLibSym(handle: NUInt, symbolCStr: UInt8*) -> NUInt
+{
+    if (handle == 0)
+        return 0;
+    #if LINUX
+        let p: Struct mut* = Linux.dlsym(PtrFromAddressMut::<Struct>(handle), symbolCStr);
+        return p.address;
+    #elif MACOS
+        let p: Struct mut* = MacOs.dlsym(PtrFromAddressMut::<Struct>(handle), symbolCStr);
+        return p.address;
+    #elif WINDOWS
+        let p: Struct mut* = Windows.GetProcAddress(handle, symbolCStr);
+        return p.address;
+    #else
+        return 0;
+    #endif
+}
+
+public unsafeonly func SysDynLibClose(handle: NUInt) -> ()
+{
+    if (handle == 0)
+        return;
+    #if LINUX
+        let _r: Int32 = Linux.dlclose(PtrFromAddressMut::<Struct>(handle));
+    #elif MACOS
+        let _r: Int32 = MacOs.dlclose(PtrFromAddressMut::<Struct>(handle));
+    #elif WINDOWS
+        let _r: Int32 = Windows.FreeLibrary(handle);
+    #else
+        return;
+    #endif
+}

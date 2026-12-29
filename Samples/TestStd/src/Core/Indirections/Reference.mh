@@ -6,17 +6,16 @@ public struct Reference<out T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, Ex
     address: NUInt;
     metadata: Metadata<T>;
 
-    public Address: NUInt => address;
-    public Metadata: Metadata<T> => metadata;
-
-    public unsafeonly func SetAddress(this mut&, address: NUInt) -> ()
+    public Address: NUInt
     {
-        this->address = address;
+        get(this) => address;
+        unsafeonly set(this mut*) => address = value;
     }
 
-    public unsafeonly func SetMetadata(this mut&, metadata: Metadata<T>) -> ()
+    public Metadata: Metadata<T>
     {
-        this->metadata = metadata;
+        get(this) => metadata;
+        unsafeonly set(this mut*) => metadata = value;
     }
 
     [IntrinsicFunction("Reference.Deref()")]

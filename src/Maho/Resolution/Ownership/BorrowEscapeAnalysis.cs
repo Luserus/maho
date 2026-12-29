@@ -50,6 +50,10 @@ internal sealed class BorrowEscapeAnalysis
 
             if (statement.LoanOwner is LocalVariableSymbol localOwner && statement.Place.Root is TemporaryStorageSymbol)
             {
+                // Safe rvalue references (&&T / mut &&T) extend the temporary's lifetime to the local variable scope.
+                if (TypeRef.UnwrapDyn(localOwner.Type).SpecialType is AliasSemanticType { IsRValue: true, IsUnsafe: false })
+                    continue;
+
                 context.Diagnostics.ReportBorrowEscapesTemporary(
                     statement.Span,
                     $"local variable '{localOwner.Name.Text}'",

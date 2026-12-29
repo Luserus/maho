@@ -24,6 +24,14 @@ public struct AsyncRefCount<T, A = GlobalAllocator> : Destructor, Clone, Deref<T
         }
     }
 
+    public func EmptyIn(alloc: A) -> AsyncRefCount<T, A>
+    {
+        unsafe
+        {
+            return new AsyncRefCount<T, A> { boxPtr = PtrFromAddressMut::<AsyncRefCountBox<T>>(0), alloc = alloc };
+        }
+    }
+
     public func NewIn(val: T, alloc: A) -> AsyncRefCount<T, A>
     {
         let size: NUInt = Metadata<AsyncRefCountBox<T>>.SizeOf();

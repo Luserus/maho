@@ -354,6 +354,38 @@ internal sealed partial class DiagnosticsManager
             .WithHelp($"implement a matching 'Constructor<...>' trait on '{typeName}' or pass arguments matching an existing constructor")
             .Report();
 
+    /// <summary> Reports that a collection initializer's element count does not match a fixed-size array's declared length. </summary>
+    public void ReportArrayLengthMismatch(TextSpan span, int expectedLength, int actualLength, string targetTypeName, SourceText? source = null) =>
+        BuildError("MH2050", $"array initializer has {actualLength} element(s), but '{targetTypeName}' expects {expectedLength}", span, source)
+            .WithPrimaryLabel(span, $"expected {expectedLength} element(s), found {actualLength}", source)
+            .WithHelp($"provide exactly {expectedLength} element(s) or use a slice/dynamic collection")
+            .Report();
+
+    /// <summary> Reports that a compile-time generic argument violated a <c>where</c> value constraint (e.g. <c>where N >= 0</c>). </summary>
+    public void ReportGenericValueConstraintViolated(
+        TextSpan span,
+        string targetName,
+        string constraintText,
+        string foundValue,
+        SourceText? source = null) =>
+        BuildError("MH2052", $"generic argument '{foundValue}' violates constraint '{constraintText}' on '{targetName}'", span, source)
+            .WithPrimaryLabel(span, $"constraint '{constraintText}' is not satisfied by '{foundValue}'", source)
+            .Report();
+
+    /// <summary> Reports a hint when a fixed-size array initializer already fills every slot so <c>with(...)</c> has no effect. </summary>
+    public void ReportRedundantArrayWith(TextSpan span, int length, string targetTypeName, SourceText? source = null) =>
+        BuildHint("MH4005", $"'with(...)' has no effect because all {length} element(s) of '{targetTypeName}' are already initialized", span, source)
+            .WithPrimaryLabel(span, "all slots are already initialized", source)
+            .WithHelp("remove the redundant 'with(...)' clause")
+            .Report();
+
+    /// <summary> Reports that a fixed-size array length expression is not a non-negative compile-time integer constant. </summary>
+    public void ReportInvalidArraySize(TextSpan span, string detail, SourceText? source = null) =>
+        BuildError("MH2051", $"invalid array length: {detail}", span, source)
+            .WithPrimaryLabel(span, detail, source)
+            .WithHelp("array lengths must be non-negative compile-time integer constants or integer generic parameters")
+            .Report();
+
     /// <summary> Reports an attempt to invoke a method or operator expecting &amp;this on an r-value. </summary>
     public void ReportInvalidReceiverForByRefThis(TextSpan span, string calleeDesc, string receiverKind, SourceText? source = null) =>
         BuildError("MH2027", $"receiver expression for '{calleeDesc}' must be an addressable l-value when receiver is passed by reference ('{receiverKind}')", span, source)
@@ -878,6 +910,13 @@ internal sealed partial class DiagnosticsManager
             .WithHelp("extend 'T' or its reference type 'T&' / 'T mut&' instead")
             .Report();
 
+    /// <summary> Reports an attempt to bind an lvalue expression directly to an rvalue reference (<c>&amp;&amp;T</c> or <c>**T</c>). </summary>
+    public void ReportRValueReferenceRequiresRValue(TextSpan span, string targetTypeDisplay, SourceText? source = null) =>
+        BuildError("MH0595", $"cannot bind rvalue reference '{targetTypeDisplay}' to an lvalue expression", span, source)
+            .WithPrimaryLabel(span, "expected an rvalue or temporary expression", source)
+            .WithHelp("pass a temporary/rvalue expression, or use an lvalue alias ('&T' / '*T') instead")
+            .Report();
+
     /// <summary>
     /// Reports a field-adding derived type attempting to inherit a <c>Self</c>-returning method
     /// from a <c>derive</c> base trait without overriding it.
@@ -1068,7 +1107,7 @@ internal sealed partial class DiagnosticsManager
         builder.Report();
     }
 
-    /// <summary> Reports an explicit generic argument whose kind or value does not satisfy a literal generic parameter. </summary>
+    /// <summary> Reports an explicit generic argument whose kind or value does not satisfy a literal/constant generic parameter. </summary>
     public void ReportInvalidLiteralGenericArgument(
         TextSpan span,
         string targetName,
@@ -1077,9 +1116,9 @@ internal sealed partial class DiagnosticsManager
         string foundName,
         SourceText? source = null)
     {
-        string msg = $"generic argument '{foundName}' for literal parameter '{paramName}' of '{targetName}' must be a {expectedLiteralKind} literal";
+        string msg = $"generic argument '{foundName}' for parameter '{paramName}' of '{targetName}' must be a compile-time {expectedLiteralKind} constant";
         BuildError("MH2042", msg, span, source)
-            .WithPrimaryLabel(span, $"expected {expectedLiteralKind} literal for '{paramName}'", source)
+            .WithPrimaryLabel(span, $"expected compile-time {expectedLiteralKind} constant for '{paramName}'", source)
             .Report();
     }
 

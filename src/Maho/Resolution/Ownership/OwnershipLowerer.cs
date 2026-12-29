@@ -535,6 +535,15 @@ internal sealed class OwnershipLowerer
             Emit(OwnershipStatementKind.Assign, borrowed, tempSpan, tempSource, origin: sourceExpr);
             TryCollectSafeBorrowReferents(addrUnary.Operand, scope, innerRefs);
         }
+        else if (borrowed.Root is TemporaryStorageSymbol)
+        {
+            var tempSpan = sourceExpr.GetSpan() ?? default;
+            var tempSource = sourceExpr.GetSource();
+            Emit(OwnershipStatementKind.StorageLive, borrowed, tempSpan, tempSource, origin: sourceExpr);
+            LowerValue(sourceExpr, scope);
+            Emit(OwnershipStatementKind.Assign, borrowed, tempSpan, tempSource, origin: sourceExpr);
+            TryCollectSafeBorrowReferents(sourceExpr, scope, innerRefs);
+        }
 
         if (emitAssignBeforeBorrow)
             Emit(OwnershipStatementKind.Assign, new Place(loanOwner), assignSpan, assignSource, origin: sourceExpr);

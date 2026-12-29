@@ -3,5 +3,11 @@ namespace Std;
 [IntrinsicType("MutableManagedReference")]
 public managed struct MutManagedReference<T> where T : Object
 {
-    public address: NUInt;
+    address: NUInt;
+
+    public Address: NUInt
+    {
+        get(this) => address;
+        unsafeonly set(this mut*) => address = value;
+    }
 }

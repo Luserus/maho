@@ -876,6 +876,16 @@ internal sealed partial class Parser
         if (IsLiteralTokenKind(CurrentToken.Kind) || CurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
             return new LiteralGenericArgument(new LiteralExpression(Consume()));
 
+        if (CurrentToken.Kind is TokenKind.Minus &&
+            Peek().Kind is TokenKind.Integer or TokenKind.Float or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat)
+        {
+            var minusTok = Consume();
+            var litTok = Consume();
+            var combinedSpan = new TextSpan(minusTok.Span.Start, litTok.Span.End - minusTok.Span.Start);
+            var negTok = new Token(litTok.Source, combinedSpan, litTok.Kind, minusTok.LeadingTrivia, litTok.TrailingTrivia, litTok.MatchingKind, "-" + litTok.Value, litTok.IsEscapedIdentifier);
+            return new LiteralGenericArgument(new LiteralExpression(negTok));
+        }
+
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
             return new ConstGenericArgument(ParseConstExpression());
 

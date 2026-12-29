@@ -8,7 +8,7 @@ namespace EishoCodec;
 /// </summary>
 public static class EishoFormat
 {
-    public const ushort MajorVersion = 1;
+    public const ushort MajorVersion = 2;
     public const ushort MinorVersion = 0;
 
     // File extensions
@@ -169,6 +169,25 @@ public static class EishoFormat
         ulong hi = ComputeHash64(data, 0x9E37_79B9_7F4A_7C15UL ^ (ulong)data.Length);
         BinaryPrimitives.WriteUInt64LittleEndian(destination[..8], lo);
         BinaryPrimitives.WriteUInt64LittleEndian(destination[8..16], hi);
+    }
+
+    /// <summary>
+    /// Computes the deterministic 128-bit module global identity hash from its canonical identity tuple
+    /// (<c>originScope</c>, <c>moduleName</c>, <c>moduleVersion</c>, <c>abiVersion</c>, <c>disambiguator</c>).
+    /// Never incorporates content hashes.
+    /// </summary>
+    public static (ulong Lo, ulong Hi) ComputeModuleGlobalId128(
+        string originScope,
+        string moduleName,
+        string moduleVersion,
+        uint abiVersion,
+        string disambiguator = "")
+    {
+        string canonical = $"{originScope}|{moduleName}|{moduleVersion}|{abiVersion}|{disambiguator}";
+        byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(canonical);
+        ulong lo = ComputeHash64(utf8, 0xCBF2_9CE4_8422_2325UL);
+        ulong hi = ComputeHash64(utf8, 0x517C_C1B7_2722_0A95UL ^ (ulong)abiVersion);
+        return (lo, hi);
     }
 }
 

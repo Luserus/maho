@@ -554,15 +554,15 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_CompilerServer_RespectsColorNever()
+    public void MiryoCommandLine_LsInvalidSubcommand_RespectsColorNever()
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["compiler-server", "invalid", "--color=never"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["ls", "invalid", "--color=never"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
-        Assert.StartsWith("error: invalid arguments for compiler-server.", errOutput);
+        Assert.StartsWith("error: unknown ls subcommand 'invalid'.", errOutput);
         Assert.DoesNotContain("\u001b[", errOutput, StringComparison.Ordinal);
     }
 

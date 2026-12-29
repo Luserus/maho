@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary>
-/// Prefix modifier for safe storage aliases (<c>&amp;Type</c> or <c>mut &amp;Type</c>).
+/// Prefix modifier for safe storage aliases (<c>&amp;Type</c>, <c>mut &amp;Type</c>) and rvalue references (<c>&amp;&amp;Type</c>, <c>mut &amp;&amp;Type</c>).
 /// </summary>
 internal sealed class SafeAliasTypeModifier : PrefixTypeModifier
 {
@@ -9,13 +9,15 @@ internal sealed class SafeAliasTypeModifier : PrefixTypeModifier
     public Token? MutToken { get; }
     public Token? Lifetime { get; }
     public bool IsMutable => MutToken is not null;
+    public bool IsRValue { get; }
 
-    /// <summary> Initializes a new safe storage alias prefix modifier. </summary>
-    public SafeAliasTypeModifier(Token ampersandToken, Token? mutToken = null, Token? lifetime = null) : base(PrefixTypeModifierKind.SafeAlias)
+    /// <summary> Initializes a new safe storage alias or rvalue reference prefix modifier. </summary>
+    public SafeAliasTypeModifier(Token ampersandToken, Token? mutToken = null, Token? lifetime = null, bool isRValue = false) : base(PrefixTypeModifierKind.SafeAlias)
     {
         AmpersandToken = ampersandToken;
         MutToken = mutToken;
         Lifetime = lifetime;
+        IsRValue = isRValue;
     }
 }
 

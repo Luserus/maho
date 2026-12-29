@@ -460,14 +460,171 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         return BigInteger.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out val);
     }
 
-    /// <summary>Evaluates unary negation, unary plus, logical NOT, and bitwise NOT on constant operands.</summary>
-    private static ConstantValue EvaluateUnary(UnaryExpression unary, ResolutionContext context)
+    /// <summary>
+    /// Pre-evaluates simple compile-time <see cref="ConstantSymbol"/> declarations (literals, unary/binary
+    /// expressions, <c>nameof</c>, and references to other constants) before intrinsic discovery and
+    /// declaration resolution so attributes and generic constant arguments can use <c>const</c> identifiers.
+    /// </summary>
+    internal static void PreEvaluateConstantSymbols(ResolutionContext context)
     {
-        var operand = Evaluate(unary.Operand, context);
+        var prevTreePath = context.CurrentTreeFilePath;
+        var visiting = new HashSet<ConstantSymbol>();
+        try
+        {
+            foreach (var constant in context.ConstantSymbols)
+            {
+                if (constant.Value.Kind != ConstantValueKind.None || constant.Syntax?.Value is not { } valExpr)
+                    continue;
+
+                context.CurrentTreeFilePath = constant.Syntax.GetSource()?.FilePath;
+                var scope = context.GetSyntaxScope(constant.Syntax, constant.EnclosingScope);
+                visiting.Clear();
+                visiting.Add(constant);
+                var folded = EvaluateWithoutTypes(valExpr, scope, context, visiting);
+                if (folded.Kind != ConstantValueKind.None)
+                    constant.Value = folded;
+            }
+        }
+        finally
+        {
+            context.CurrentTreeFilePath = prevTreePath;
+        }
+    }
+
+    /// <summary>
+    /// Evaluates a pure constant expression without requiring <c>ExpressionTypes</c> to be populated yet
+    /// (used during intrinsic discovery, attribute evaluation, and generic/array size resolution).
+    /// </summary>
+    internal static ConstantValue EvaluateWithoutTypes(
+        Expression expr,
+        Scope scope,
+        ResolutionContext context,
+        HashSet<ConstantSymbol>? visiting = null,
+        IReadOnlyDictionary<SymbolHandle, ConstantValue>? paramValues = null)
+    {
+        switch (expr)
+        {
+            case LiteralExpression lit:
+                return EvaluateLiteral(lit);
+
+            case ParenthesizedExpression paren:
+                return EvaluateWithoutTypes(paren.Expression, scope, context, visiting, paramValues);
+
+            case NameofExpression nameofExpr when nameofExpr.Argument is NamedExpression ne:
+                return ConstantValue.FromStr(ne.Identifier.Value);
+
+            case UnaryExpression unary:
+                var operand = EvaluateWithoutTypes(unary.Operand, scope, context, visiting, paramValues);
+                return EvaluateUnaryOp(unary.OperatorToken.Kind, operand);
+
+            case BinaryExpression binary:
+                var opKind = binary.OperatorToken.Kind;
+                if (opKind == TokenKind.AmpersandAmpersand)
+                {
+                    var left = EvaluateWithoutTypes(binary.LeftExpression, scope, context, visiting, paramValues);
+                    if (left.IsFalse) return ConstantValue.FromBool(false);
+                    if (left.IsTrue)
+                    {
+                        var right = EvaluateWithoutTypes(binary.RightExpression, scope, context, visiting, paramValues);
+                        return right.Kind == ConstantValueKind.Bool ? right : ConstantValue.None;
+                    }
+                    return ConstantValue.None;
+                }
+                if (opKind == TokenKind.VerticalBarVerticalBar)
+                {
+                    var left = EvaluateWithoutTypes(binary.LeftExpression, scope, context, visiting, paramValues);
+                    if (left.IsTrue) return ConstantValue.FromBool(true);
+                    if (left.IsFalse)
+                    {
+                        var right = EvaluateWithoutTypes(binary.RightExpression, scope, context, visiting, paramValues);
+                        return right.Kind == ConstantValueKind.Bool ? right : ConstantValue.None;
+                    }
+                    return ConstantValue.None;
+                }
+                var l = EvaluateWithoutTypes(binary.LeftExpression, scope, context, visiting, paramValues);
+                var r = EvaluateWithoutTypes(binary.RightExpression, scope, context, visiting, paramValues);
+                return EvaluateBinaryOp(opKind, l, r, out _);
+
+            case NamedExpression named:
+                if (named.Identifier.MatchingKind is MatchingKeywordKind.True)
+                    return ConstantValue.FromBool(true);
+                if (named.Identifier.MatchingKind is MatchingKeywordKind.False)
+                    return ConstantValue.FromBool(false);
+
+                ConstantSymbol? constSym = null;
+                if (context.ResolvedTree.TryGetReference(named, out var existingH))
+                {
+                    if (paramValues is not null && paramValues.TryGetValue(existingH, out var pv))
+                        return pv;
+                    constSym = context.GetSymbol(existingH) as ConstantSymbol;
+                }
+                else
+                {
+                    var part = new SymbolPart(named.Identifier, named is GenericNameExpression g ? g.GenericArguments.Count : 0, context.GetSyntaxContext(named));
+                    var matches = scope[new SymbolName(part)];
+                    if (matches.Count == 1)
+                    {
+                        if (matches[0] is GenericParameterSymbol gpMatch && paramValues is not null &&
+                            paramValues.TryGetValue(ResolutionContext.GetHandle(gpMatch), out var gpVal))
+                        {
+                            return gpVal;
+                        }
+                        if (matches[0] is ConstantSymbol resolvedConst)
+                        {
+                            constSym = resolvedConst;
+                            context.ResolvedTree.AddReference(named, ResolutionContext.GetHandle(resolvedConst));
+                        }
+                    }
+                    else if (paramValues is not null)
+                    {
+                        foreach (var kv in paramValues)
+                        {
+                            if (context.GetGenericParameterSymbol(kv.Key) is { } gpByName &&
+                                gpByName.Name.Text == named.Identifier.Value)
+                            {
+                                return kv.Value;
+                            }
+                        }
+                    }
+                }
+
+                if (constSym is null)
+                    return ConstantValue.None;
+                if (constSym.Value.Kind != ConstantValueKind.None)
+                    return constSym.Value;
+                if (constSym.Syntax?.Value is not { } innerVal)
+                    return ConstantValue.None;
+
+                visiting ??= [];
+                if (!visiting.Add(constSym))
+                    return ConstantValue.None;
+                try
+                {
+                    var innerScope = context.GetSyntaxScope(constSym.Syntax, constSym.EnclosingScope);
+                    var evaluated = EvaluateWithoutTypes(innerVal, innerScope, context, visiting, paramValues);
+                    if (evaluated.Kind != ConstantValueKind.None)
+                        constSym.Value = evaluated;
+                    return evaluated;
+                }
+                finally
+                {
+                    visiting.Remove(constSym);
+                }
+
+            default:
+                return ConstantValue.None;
+        }
+    }
+
+    /// <summary>Evaluates unary negation, unary plus, logical NOT, and bitwise NOT on constant operands.</summary>
+    private static ConstantValue EvaluateUnary(UnaryExpression unary, ResolutionContext context) =>
+        EvaluateUnaryOp(unary.OperatorToken.Kind, Evaluate(unary.Operand, context));
+
+    private static ConstantValue EvaluateUnaryOp(TokenKind opKind, ConstantValue operand)
+    {
         if (operand.Kind == ConstantValueKind.None)
             return ConstantValue.None;
 
-        var opKind = unary.OperatorToken.Kind;
         if (opKind == TokenKind.Minus)
         {
             if (operand.Kind == ConstantValueKind.Int)
@@ -532,6 +689,24 @@ internal sealed class ConstantFoldingPass : ResolutionPass
         var l = Evaluate(binary.LeftExpression, context);
         var r = Evaluate(binary.RightExpression, context);
 
+        var evaluated = EvaluateBinaryOp(opKind, l, r, out bool divByZero);
+        if (divByZero)
+        {
+            if (constContextDepth > 0)
+            {
+                context.Diagnostics.ReportConstDivisionByZero(binary.OperatorToken.Span, binary.GetSource());
+            }
+            else if (reportedWarnings?.Add(binary) != false)
+            {
+                context.Diagnostics.ReportDivisionByZeroWarning(binary.OperatorToken.Span, binary.GetSource());
+            }
+        }
+        return evaluated;
+    }
+
+    private static ConstantValue EvaluateBinaryOp(TokenKind opKind, ConstantValue l, ConstantValue r, out bool divByZero)
+    {
+        divByZero = false;
         if (l.Kind == ConstantValueKind.None || r.Kind == ConstantValueKind.None)
             return ConstantValue.None;
 
@@ -542,15 +717,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
 
             if ((opKind is TokenKind.ForwardSlash or TokenKind.Percentage) && ri == 0)
             {
-                if (constContextDepth > 0)
-                {
-                    context.Diagnostics.ReportConstDivisionByZero(binary.OperatorToken.Span, binary.GetSource());
-                }
-                else
-                {
-                    if (reportedWarnings?.Add(binary) != false)
-                        context.Diagnostics.ReportDivisionByZeroWarning(binary.OperatorToken.Span, binary.GetSource());
-                }
+                divByZero = true;
                 return ConstantValue.None;
             }
 
@@ -583,15 +750,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
 
             if ((opKind is TokenKind.ForwardSlash or TokenKind.Percentage) && rf == 0.0)
             {
-                if (constContextDepth > 0)
-                {
-                    context.Diagnostics.ReportConstDivisionByZero(binary.OperatorToken.Span, binary.GetSource());
-                }
-                else
-                {
-                    if (reportedWarnings?.Add(binary) != false)
-                        context.Diagnostics.ReportDivisionByZeroWarning(binary.OperatorToken.Span, binary.GetSource());
-                }
+                divByZero = true;
                 return ConstantValue.None;
             }
 

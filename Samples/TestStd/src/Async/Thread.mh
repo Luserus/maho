@@ -1,6 +1,6 @@
 using Std.Runtime;
 
-namespace Std.Async;
+namespace Std.Async.Thread;
 
 // Handle representing a spawned OS thread that can be joined.
 public struct JoinHandle : Destructor
@@ -38,26 +38,23 @@ public struct JoinHandle : Destructor
 }
 
 // Low-level thread spawning, scheduling, and yielding helpers.
-public struct Thread
+public func Yield() -> ()
 {
-    public func Yield() -> ()
-    {
-        unsafe { SysThreadYield(); }
-    }
+    unsafe { SysThreadYield(); }
+}
 
-    public func Sleep(duration: Duration) -> Result<(), SysError>
-    {
-        return Sleep(duration);
-    }
+public func Sleep(duration: Duration) -> Result<(), SysError>
+{
+    return Std.Runtime.Sleep(duration);
+}
 
-    public unsafeonly func SpawnRaw(entry: Function<Struct mut*, Struct mut*>, arg: Struct mut*) -> Result<JoinHandle, SysError>
+public unsafeonly func SpawnRaw(entry: Function<Struct mut*, Struct mut*>, arg: Struct mut*) -> Result<JoinHandle, SysError>
+{
+    let mut handle: NUInt = 0;
+    let err: SysError = SysThreadSpawn(entry, arg, (&handle) as NUInt mut*);
+    return match (err)
     {
-        let mut handle: NUInt = 0;
-        let err: SysError = SysThreadSpawn(entry, arg, (&handle) as NUInt mut*);
-        return match (err)
-        {
-            Ok => Result<JoinHandle, SysError>.Ok(new JoinHandle { handle = handle, joined = false }),
-            _ => Result<JoinHandle, SysError>.Err(err)
-        };
-    }
+        Ok => Result<JoinHandle, SysError>.Ok(new JoinHandle { handle = handle, joined = false }),
+        _ => Result<JoinHandle, SysError>.Err(err)
+    };
 }

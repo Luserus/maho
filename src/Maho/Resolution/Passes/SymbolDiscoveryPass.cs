@@ -232,6 +232,12 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
             case TopLevelConstantDeclaration declaration:
                 ResolveTopLevelConstantDeclaration(declaration.Declaration, scope, containingNamespace);
                 return containingNamespace;
+            case TopLevelPropertyDeclaration declaration:
+            {
+                Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : scope;
+                ResolvePropertyDeclaration(declaration.Property, ownerScope, containingType: null, containingNamespace: containingNamespace);
+                return containingNamespace;
+            }
             case TopLevelVariableDeclaration declaration:
                 ResolveTopLevelVariableDeclaration(declaration.Declaration, scope, containingNamespace, topLevelMain, topLevelMainScope);
                 return containingNamespace;
@@ -399,6 +405,7 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
                                                     FunctionSymbol? topLevelMain, Scope topLevelMainScope)
     {
         var flags = ResolveVariableFlags(declaration.Modifiers);
+        context.RegisterSyntaxScope(declaration, topLevelMain is null ? scope : topLevelMainScope);
         Scope ownerScope = containingNamespace == context.GlobalNamespace ? context.GlobalScope : scope;
 
         if (topLevelMain is null)

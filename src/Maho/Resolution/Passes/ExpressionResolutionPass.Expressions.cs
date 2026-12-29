@@ -989,6 +989,10 @@ internal sealed partial class ExpressionResolutionPass
             {
                 resType = ApplyExtensionTargetMemberSubstitutions(sym, resType, containingFunction, enclosingExtForTarget);
             }
+            else if (sym is PropertySymbol propWithLts && propWithLts.GenericParameters.Count > 0 && named is not GenericNameExpression)
+            {
+                resType = SubstitutePropertyReceiverLifetimes(propWithLts, resType, containingFunction, targetType: null);
+            }
             if (named is GenericNameExpression genericExpr)
             {
                 var resolvedArgs = new List<TypeRef>(genericExpr.GenericArguments.Count);
@@ -1179,12 +1183,66 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        return false;
+        // Also check sibling extensions whose target unifies with this extension's target type
+        // (mirrors qualified `this.Member()` resolution in TryResolveExtensionMember).
+        bool containingIsStatic = containingSym switch
+        {
+            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.Static),
+            PropertySymbol p => p.Flags.HasFlag(FunctionFlags.Static),
+            _ => false
+        };
+        foreach (var candExt in GetAllVisibleExtensions())
+        {
+            if (ReferenceEquals(candExt, ext))
+                continue;
+            if (candExt.Accessibility == Accessibility.Internal &&
+                !context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(candExt)))
+                continue;
+
+            Dictionary<SymbolHandle, TypeRef> typeArgs = [];
+            if (!TryUnifyExtensionTarget(candExt.TargetTypeRef, ext.TargetTypeRef, candExt.GenericParameters, typeArgs))
+                continue;
+
+            foreach (var mH in candExt.Methods)
+            {
+                if (context.GetMethodSymbol(mH) is not { } m || m.Name.Text != part.Text)
+                    continue;
+                if (m.Flags.HasFlag(FunctionFlags.TraitScoped))
+                    continue;
+                if (!includeAnyArityCallables && m.GenericParameters.Count != part.Arity)
+                    continue;
+
+                bool hasReceiver = m.Parameters.Count > 0 &&
+                    context.GetParameterSymbol(m.Parameters[0])?.IsReceiver == true &&
+                    !m.Flags.HasFlag(FunctionFlags.Static);
+                if (containingIsStatic == hasReceiver)
+                    continue;
+
+                results.Add(m);
+            }
+
+            if (part.Arity == 0)
+            {
+                foreach (var pH in candExt.Properties)
+                {
+                    if (context.GetPropertySymbol(pH) is not { } p || p.Name.Text != part.Text)
+                        continue;
+                    if (p.Flags.HasFlag(FunctionFlags.TraitScoped))
+                        continue;
+                    if (containingIsStatic != p.Flags.HasFlag(FunctionFlags.Static))
+                        continue;
+
+                    results.Add(p);
+                }
+            }
+        }
+
+        return results.Count > 0;
     }
 
     /// <summary>
     /// Applies target-type generic arguments and property lifetime substitutions for an unqualified member
-    /// resolved from an enclosing extension's target type.
+    /// resolved from an enclosing extension's target type (or a sibling extension on the same target).
     /// </summary>
     private TypeRef ApplyExtensionTargetMemberSubstitutions(
         Symbol member,
@@ -1193,8 +1251,21 @@ internal sealed partial class ExpressionResolutionPass
         ExtensionSymbol ext)
     {
         var targetType = ext.TargetTypeRef;
-        var rawTargetH = ext.TargetTypeHandle ?? targetType.Handle;
-        if (rawTargetH is { } th &&
+        SymbolHandle? memberParent = member switch
+        {
+            MethodSymbol ms => ms.Parent,
+            PropertySymbol ps => ps.Parent,
+            _ => null
+        };
+        if (memberParent is { Kind: SymbolKind.Extension } ownerExtH &&
+            context.GetSymbol(ownerExtH) is ExtensionSymbol ownerExt &&
+            !ReferenceEquals(ownerExt, ext))
+        {
+            Dictionary<SymbolHandle, TypeRef> extArgs = [];
+            if (TryUnifyExtensionTarget(ownerExt.TargetTypeRef, targetType, ownerExt.GenericParameters, extArgs) && extArgs.Count > 0)
+                memberType = memberType.Substitute(extArgs, targetType, context);
+        }
+        else if ((ext.TargetTypeHandle ?? targetType.Handle) is { } th &&
             context.GetTypeSymbol(context.UnwrapAlias(th)) is { } targetTs &&
             BuildReceiverTypeSubstitutions(targetType, targetTs) is { Count: > 0 } recvSubst)
         {
@@ -1206,31 +1277,43 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (member is PropertySymbol propWithLts && propWithLts.GenericParameters.Count > 0)
-        {
-            LifetimeRef ltRef = LifetimeRef.Inferred;
-            var containingSym = context.GetSymbol(containingFunction);
-            ParameterSymbol? recvParam = containingSym switch
-            {
-                MethodSymbol m when m.Parameters.Count > 0 => context.GetParameterSymbol(m.Parameters[0]),
-                PropertySymbol p => (currentAccessorKind == PropertyAccessorKind.Set ? p.SetterReceiver : p.GetterReceiver) is { } rh
-                    ? context.GetParameterSymbol(rh)
-                    : null,
-                _ => null
-            };
-            if (recvParam?.Type.SpecialType is ReferenceSemanticType rRef && rRef.Lifetime.Kind != LifetimeKind.None)
-                ltRef = rRef.Lifetime;
-
-            var propLtSubst = new Dictionary<SymbolHandle, TypeRef>(propWithLts.GenericParameters.Count);
-            foreach (var gpH in propWithLts.GenericParameters)
-            {
-                if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Lifetime })
-                    propLtSubst[gpH] = TypeRef.Lifetime(ltRef);
-            }
-            if (propLtSubst.Count > 0)
-                memberType = memberType.Substitute(propLtSubst, targetType, context);
-        }
+            memberType = SubstitutePropertyReceiverLifetimes(propWithLts, memberType, containingFunction, targetType);
 
         return memberType;
+    }
+
+    /// <summary>
+    /// Substitutes lifetime generic parameters declared on a property with the enclosing callable's receiver lifetime
+    /// (falling back to <see cref="LifetimeRef.Inferred"/> when the receiver carries no explicit lifetime).
+    /// </summary>
+    private TypeRef SubstitutePropertyReceiverLifetimes(
+        PropertySymbol propWithLts,
+        TypeRef memberType,
+        SymbolHandle containingFunction,
+        TypeRef? targetType)
+    {
+        LifetimeRef ltRef = LifetimeRef.Inferred;
+        var containingSym = context.GetSymbol(containingFunction);
+        ParameterSymbol? recvParam = containingSym switch
+        {
+            MethodSymbol m when m.Parameters.Count > 0 => context.GetParameterSymbol(m.Parameters[0]),
+            PropertySymbol p => (currentAccessorKind == PropertyAccessorKind.Set ? p.SetterReceiver : p.GetterReceiver) is { } rh
+                ? context.GetParameterSymbol(rh)
+                : null,
+            _ => null
+        };
+        if (recvParam?.Type.SpecialType is ReferenceSemanticType rRef && rRef.Lifetime.Kind != LifetimeKind.None)
+            ltRef = rRef.Lifetime;
+
+        var propLtSubst = new Dictionary<SymbolHandle, TypeRef>(propWithLts.GenericParameters.Count);
+        foreach (var gpH in propWithLts.GenericParameters)
+        {
+            if (context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Lifetime })
+                propLtSubst[gpH] = TypeRef.Lifetime(ltRef);
+        }
+        return propLtSubst.Count > 0
+            ? memberType.Substitute(propLtSubst, targetType, context)
+            : memberType;
     }
 
     /// <summary>
@@ -1670,27 +1753,6 @@ internal sealed partial class ExpressionResolutionPass
                         argNode.GetSource());
                     continue;
                 }
-
-                if (GetExpectedLiteralKindName(gp.ParameterKind) is { } expectedKindText)
-                {
-                    var argType = resolvedArgs[i];
-                    if (argType.IsLiteral && argType.AsLiteral is { } lit && MatchesLiteralParameterKind(gp.ParameterKind, lit.LiteralKind))
-                        continue;
-
-                    if (!argType.IsError && !argType.IsUnresolved)
-                    {
-                        var argNode = argSyntaxes[i];
-                        context.Diagnostics.ReportInvalidLiteralGenericArgument(
-                            argNode.GetSpan() ?? default,
-                            sym.Name.Text,
-                            gp.Name.Text,
-                            expectedKindText,
-                            argType.IsLiteral && argType.AsLiteral is { } wrongLit
-                                ? wrongLit.RawText ?? argType.ToDisplayString(context)
-                                : argType.ToDisplayString(context),
-                            argNode.GetSource());
-                    }
-                }
             }
         }
     }
@@ -1751,7 +1813,7 @@ internal sealed partial class ExpressionResolutionPass
             var unwrapped = TypeRef.UnwrapDyn(aliasParam.Type);
             if (unwrapped.SpecialType is ReferenceSemanticType refSem)
             {
-                var aliasType = TypeRef.Alias(refSem.ElementType, isMutable: refSem.IsMutable, lifetime: refSem.Lifetime);
+                var aliasType = TypeRef.Alias(refSem.ElementType, isMutable: refSem.IsMutable, lifetime: refSem.Lifetime, isRValue: aliasParam.IsRValueAlias);
                 return isDyn ? TypeRef.Dyn(aliasType, isExplicitDyn: isExplicitDyn) : aliasType;
             }
         }

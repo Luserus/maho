@@ -8,6 +8,7 @@ using EishoCodec.IL;
 using EishoCodec.Tables;
 using Eil2LlvmIr.Graph;
 using Eil2LlvmIr.Layout;
+using Eil2LlvmIr.Mono;
 using Eil2LlvmIr.Target;
 
 namespace Eil2LlvmIr.Emit;
@@ -28,6 +29,7 @@ public sealed class LlvmVTableEmitter
     private readonly HashSet<string> neededDeclares;
 
     private readonly Dictionary<(LoadedModule Mod, int TypeRow), TypeInfoRecord> typeInfos = new();
+    private readonly Dictionary<string, (ulong TypeId, int Size, int Align)> syntheticTypeInfos = new(StringComparer.Ordinal);
     private readonly Dictionary<(ulong TypeId, ulong TraitId), VTableRecord> traitVTables = new();
     private readonly Dictionary<(ulong TypeId, ulong BaseId), long> baseOffsets = new();
     private readonly Dictionary<(LoadedModule Mod, int TypeRow), string> classVTableSymbols = new();
@@ -81,6 +83,81 @@ public sealed class LlvmVTableEmitter
         return EilMangler.ComputeInstHash(EilMangler.Mangle(BuildModuleSegments(mod, name)));
     }
 
+    /// <summary>Computes a stable 64-bit type identifier for any lossless concrete <see cref="ResolvedTypeArg"/>.</summary>
+    public ulong GetTypeArgId(ResolvedTypeArg arg)
+    {
+        switch (arg.Kind)
+        {
+            case ResolvedTypeArgKind.Nominal:
+                return GetTypeId(arg.NominalType.Module, arg.NominalType.Token);
+            case ResolvedTypeArgKind.Generic:
+            {
+                if (arg.NominalType.Module.GetTypeName(arg.NominalType.Token) is "Function" or "Std::Function" && arg.Children.Length >= 1)
+                {
+                    ulong retId = GetTypeArgId(arg.Children[0]);
+                    ulong[] pIds = new ulong[arg.Children.Length - 1];
+                    for (int i = 0; i < pIds.Length; i++)
+                        pIds[i] = GetTypeArgId(arg.Children[i + 1]);
+                    return LlvmReflectionEmitter.ComputeFunctionSignatureId(CallingConventionKind.Default, retId, pIds);
+                }
+                ulong baseId = GetTypeId(arg.NominalType.Module, arg.NominalType.Token);
+                ulong[] childIds = new ulong[arg.Children.Length];
+                for (int i = 0; i < childIds.Length; i++)
+                    childIds[i] = GetTypeArgId(arg.Children[i]);
+                return LlvmReflectionEmitter.ComputeStructuralTypeId((byte)arg.Kind, arg.IsMutable ? 1u : 0u, baseId, childIds);
+            }
+            case ResolvedTypeArgKind.Function:
+            {
+                ulong retId = arg.Element is not null ? GetTypeArgId(arg.Element) : 0;
+                ulong[] pIds = new ulong[arg.Children.Length];
+                for (int i = 0; i < pIds.Length; i++)
+                    pIds[i] = GetTypeArgId(arg.Children[i]);
+                return LlvmReflectionEmitter.ComputeFunctionSignatureId(arg.CallingConvention, retId, pIds);
+            }
+            case ResolvedTypeArgKind.Pointer:
+            case ResolvedTypeArgKind.Reference:
+            case ResolvedTypeArgKind.ManagedReference:
+            case ResolvedTypeArgKind.Slice:
+            case ResolvedTypeArgKind.Optional:
+            {
+                ulong elemId = arg.Element is not null ? GetTypeArgId(arg.Element) : 0;
+                return LlvmReflectionEmitter.ComputeStructuralTypeId((byte)arg.Kind, arg.IsMutable ? 1u : 0u, elemId, []);
+            }
+            case ResolvedTypeArgKind.Array:
+            {
+                ulong elemId = arg.Element is not null ? GetTypeArgId(arg.Element) : 0;
+                return LlvmReflectionEmitter.ComputeStructuralTypeId((byte)arg.Kind, arg.ArrayLength, elemId, []);
+            }
+            case ResolvedTypeArgKind.Tuple:
+            case ResolvedTypeArgKind.Union:
+            case ResolvedTypeArgKind.Dyn:
+            {
+                ulong[] childIds = new ulong[arg.Children.Length];
+                for (int i = 0; i < childIds.Length; i++)
+                    childIds[i] = GetTypeArgId(arg.Children[i]);
+                return LlvmReflectionEmitter.ComputeStructuralTypeId((byte)arg.Kind, arg.IsExplicit ? 1u : 0u, 0, childIds);
+            }
+            default:
+                return 0;
+        }
+    }
+
+    /// <summary>Registers (and returns the LLVM symbol for) a synthetic <c>%__eisho_TypeInfo</c> for non-nominal types such as function pointers.</summary>
+    public string GetOrCreateSyntheticTypeInfo(ResolvedTypeArg arg)
+    {
+        ulong id = GetTypeArgId(arg);
+        string sym = $"@__eisho_ti_syn_{id:x16}";
+        if (!syntheticTypeInfos.ContainsKey(sym))
+        {
+            int size = arg.Kind is ResolvedTypeArgKind.Function or ResolvedTypeArgKind.Pointer or ResolvedTypeArgKind.Reference or ResolvedTypeArgKind.ManagedReference
+                ? target.PointerBytes
+                : 0;
+            int align = size > 0 ? target.PointerBytes : 1;
+            syntheticTypeInfos[sym] = (id, size, align);
+        }
+        return sym;
+    }
+
     /// <summary>Returns the collision-free LLVM global symbol name for a type's <c>TypeInfo</c> descriptor.</summary>
     public string GetTypeInfoSymbol(LoadedModule mod, MetaToken typeTok)
     {
@@ -98,7 +175,15 @@ public sealed class LlvmVTableEmitter
             ulong trid = ComputeTypeId(tr.Module, tr.TypeRow);
             if (traitVTables.TryGetValue((tid, trid), out var existing))
                 return existing.Symbol;
-            return "@__eisho_vt_" + FormatTraitVTableMangle(ct.Module, ct.TypeRow, tr.Module, tr.TypeRow);
+            string vtSym = "@__eisho_vt_" + FormatTraitVTableMangle(ct.Module, ct.TypeRow, tr.Module, tr.TypeRow);
+            if (!emittedVTables.ContainsKey(vtSym))
+            {
+                var ti = GetOrCreateTypeInfo(ct.Module, ct.TypeRow);
+                var rec = new VTableRecord(vtSym, ti.Symbol, ti.DropFnSymbol, 0, tid, trid, []);
+                emittedVTables[vtSym] = rec;
+                traitVTables[(tid, trid)] = rec;
+            }
+            return vtSym;
         }
         return "@__eisho_vt_" + EilMangler.Mangle(
             BuildModuleSegments(mod, mod.GetTypeName(concreteType)),
@@ -230,9 +315,13 @@ public sealed class LlvmVTableEmitter
         }
     }
 
-    public bool HasAnyMetadata => typeInfos.Count > 0 || traitVTables.Count > 0 || emittedVTables.Count > 0;
+    public bool HasAnyMetadata => typeInfos.Count > 0 || syntheticTypeInfos.Count > 0 || traitVTables.Count > 0 || emittedVTables.Count > 0;
     public bool HasTraitMap => traitVTables.Count > 0;
     public bool HasBaseMap => baseOffsets.Count > 0;
+    public IReadOnlyCollection<TypeInfoRecord> TypeInfos => typeInfos.Values;
+
+    public bool TryGetTypeInfo(LoadedModule mod, int typeRow, out TypeInfoRecord rec) =>
+        typeInfos.TryGetValue((mod, typeRow), out rec!);
 
     /// <summary>Emits <c>%__eisho_TypeInfo</c>, all TypeInfo constants, vtables, and (optionally) sorted RTTI side-tables + lookup helpers.</summary>
     public void Emit(LlvmIrBuilder ir, bool emitRttiSideTables = true)
@@ -252,7 +341,17 @@ public sealed class LlvmVTableEmitter
             string dropVal = ti.DropFnSymbol is null ? "null" : LlvmIrBuilder.Global(ti.DropFnSymbol);
             ir.Line($"{ti.Symbol} = internal constant %__eisho_TypeInfo {{ i64 {unchecked((long)ti.TypeId)}, i64 {ti.Size}, i64 {ti.Align}, ptr {dropVal} }}");
         }
-        if (sortedTis.Count > 0)
+        if (syntheticTypeInfos.Count > 0)
+        {
+            var synKeys = new List<string>(syntheticTypeInfos.Keys);
+            synKeys.Sort(StringComparer.Ordinal);
+            foreach (string sk in synKeys)
+            {
+                var (sid, ssize, salign) = syntheticTypeInfos[sk];
+                ir.Line($"{sk} = internal constant %__eisho_TypeInfo {{ i64 {unchecked((long)sid)}, i64 {ssize}, i64 {salign}, ptr null }}");
+            }
+        }
+        if (sortedTis.Count > 0 || syntheticTypeInfos.Count > 0)
             ir.BlankLine();
 
         // Emit vtables in deterministic symbol order.

@@ -254,6 +254,7 @@ public sealed class LspStdioHost
                         ["hoverProvider"] = true,
                         ["definitionProvider"] = true,
                         ["referencesProvider"] = true,
+                        ["renameProvider"] = new JsonObject { ["prepareProvider"] = true },
                         ["documentSymbolProvider"] = true,
                         ["codeLensProvider"] = new JsonObject { ["resolveProvider"] = false },
                         ["completionProvider"] = new JsonObject { ["triggerCharacters"] = ToJsonStringArray([".", ":", ">", "$"]) },
@@ -318,6 +319,27 @@ public sealed class LspStdioHost
                         return new JsonArray();
                     var resp = await ExecuteToolingAsync("textDocument/references", path!, line, col, ct).ConfigureAwait(false);
                     return ConvertReferences(resp?.Result);
+                }
+
+            case "textDocument/prepareRename":
+                {
+                    if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
+                        return null;
+                    var resp = await ExecuteToolingAsync("textDocument/prepareRename", path!, line, col, ct).ConfigureAwait(false);
+                    if (resp?.Result is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("span", out var span))
+                        return ToLspRange(span);
+                    return null;
+                }
+
+            case "textDocument/rename":
+                {
+                    if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
+                        return null;
+                    string? newName = @params.TryGetProperty("newName", out var nnProp) ? nnProp.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(newName))
+                        return null;
+                    var resp = await ExecuteToolingAsync("textDocument/rename", path!, line, col, ct).ConfigureAwait(false);
+                    return ConvertRenameToWorkspaceEdit(resp?.Result, newName);
                 }
 
             case "textDocument/documentSymbol":
@@ -1101,6 +1123,39 @@ public sealed class LspStdioHost
                 list.Add((JsonNode)new JsonObject { ["uri"] = PathToUri(path), ["range"] = ToLspRange(span) });
         }
         return list;
+    }
+
+    /// <summary>Converts a compiler references JSON array into an LSP <c>WorkspaceEdit</c> replacing each unique span with <paramref name="newName"/>.</summary>
+    private static JsonObject ConvertRenameToWorkspaceEdit(JsonElement? elem, string newName)
+    {
+        var changes = new JsonObject();
+        if (elem is not { ValueKind: JsonValueKind.Array } arr)
+            return new JsonObject { ["changes"] = changes };
+
+        var seen = new HashSet<(string Uri, int Start, int Length)>();
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (!item.TryGetProperty("filePath", out var fp) || fp.GetString() is not { } path || !item.TryGetProperty("span", out var span))
+                continue;
+            string uri = PathToUri(path);
+            int start = span.TryGetProperty("start", out var sp) ? sp.GetInt32() : -1;
+            int length = span.TryGetProperty("length", out var lp) ? lp.GetInt32() : -1;
+            if (!seen.Add((uri, start, length)))
+                continue;
+
+            if (changes[uri] is not JsonArray edits)
+            {
+                edits = new JsonArray();
+                changes[uri] = edits;
+            }
+            edits.Add((JsonNode)new JsonObject
+            {
+                ["range"] = ToLspRange(span),
+                ["newText"] = newName
+            });
+        }
+
+        return new JsonObject { ["changes"] = changes };
     }
 
     /// <summary>Converts a compiler CodeLens JSON array into LSP <c>CodeLens</c> items bound to <c>maho.showReferences</c>.</summary>

@@ -66,7 +66,6 @@ internal static partial class SyntaxSpan
                 visitor.Visit("Type", n.Type);
                 visitor.Visit("LeftBracket", n.LeftBracket);
                 VisitSeparated("Sizes", n.Sizes, ref visitor);
-                if (n.Size is not null) visitor.Visit("Size", n.Size);
                 visitor.Visit("RightBracket", n.RightBracket);
                 if (n.Initializer is not null) visitor.Visit("Initializer", n.Initializer);
                 if (n.WithClause is not null) visitor.Visit("WithClause", n.WithClause);
@@ -74,7 +73,6 @@ internal static partial class SyntaxSpan
             case ArrayTypeModifier n:
                 visitor.Visit("LeftBracket", n.LeftBracket);
                 VisitSeparated("Sizes", n.Sizes, ref visitor);
-                visitor.Visit("Size", n.Size);
                 visitor.Visit("RightBracket", n.RightBracket);
                 break;
             case AsExpression n:
@@ -953,6 +951,9 @@ internal static partial class SyntaxSpan
             case TopLevelReturnStatement n:
                 visitor.Visit("Statement", n.Statement);
                 break;
+            case TopLevelPropertyDeclaration n:
+                visitor.Visit("Property", n.Property);
+                break;
             case TopLevelThrowStatement n:
                 visitor.Visit("Statement", n.Statement);
                 break;
@@ -1011,8 +1012,8 @@ internal static partial class SyntaxSpan
                 break;
             case TypeConstraintClause n:
                 visitor.Visit("Keyword", n.Keyword);
-                visitor.Visit("GenericParameter", n.GenericParameter);
-                visitor.Visit("Colon", n.Colon);
+                if (n.GenericParameter is not null) visitor.Visit("GenericParameter", n.GenericParameter);
+                if (n.Colon is not null) visitor.Visit("Colon", n.Colon);
                 VisitSeparated("Constraints", n.Constraints, ref visitor);
                 break;
             case TypeDeclaration n:
@@ -1053,6 +1054,9 @@ internal static partial class SyntaxSpan
             case TypeTypeConstraint n:
                 visitor.Visit("Type", n.Type);
                 break;
+            case ValueConstraint n:
+                visitor.Visit("Expression", n.Expression);
+                break;
             case TypeUnionBody n:
                 visitor.Visit("OpenBrace", n.OpenBrace);
                 VisitList("Variants", n.Variants, ref visitor);
@@ -1079,6 +1083,7 @@ internal static partial class SyntaxSpan
                 break;
             case UnsafeAliasTypeModifier n:
                 visitor.Visit("AsteriskToken", n.AsteriskToken);
+                if (n.SecondAsteriskToken is not null) visitor.Visit("SecondAsteriskToken", n.SecondAsteriskToken);
                 if (n.MutToken is not null) visitor.Visit("MutToken", n.MutToken);
                 break;
             case UntaggedTypeModifier n:

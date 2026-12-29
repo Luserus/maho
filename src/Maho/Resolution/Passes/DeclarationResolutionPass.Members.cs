@@ -58,7 +58,7 @@ internal sealed partial class DeclarationResolutionPass
         var scope = GetOwnedScope(symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
-        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope);
+        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, ownerHandle: ResolutionContext.GetHandle(symbol));
         ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
         RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
@@ -180,7 +180,7 @@ internal sealed partial class DeclarationResolutionPass
         var scope = GetOwnedScope(symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
-        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes);
+        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes, ownerHandle: ResolutionContext.GetHandle(symbol));
         ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
         RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
@@ -332,9 +332,10 @@ internal sealed partial class DeclarationResolutionPass
         CheckNoAnyGenericParameterInType(paramType, symbol.Syntax.Declarator.Type, "as a parameter type");
         if (isUntagged)
             paramType = TypeRef.Untagged(paramType);
-        var (normalizedParamType, isAlias) = ParameterSymbol.NormalizeAliasParameterType(paramType, hasMutModifier);
+        var (normalizedParamType, isAlias, isRValueAlias) = ParameterSymbol.NormalizeAliasParameterTypeEx(paramType, hasMutModifier);
         symbol.Type = normalizedParamType;
         symbol.IsAlias = isAlias;
+        symbol.IsRValueAlias = isRValueAlias;
 
         ResolveExpression(symbol.Syntax.Initializer?.Initializer, symbol.EnclosingScope, symbol.ContainingSymbol ?? default);
     }
@@ -513,11 +514,12 @@ internal sealed partial class DeclarationResolutionPass
             return;
 
         currentTypeSymbol = (symbol as FieldSymbol)?.Parent is { } ph ? context.GetSymbol(ph) : null;
+        var varScope = context.GetSyntaxScope(syntax, symbol.EnclosingScope);
 
-        if (!resolvedVariableAttributes.TryGetValue((syntax, symbol.EnclosingScope), out var attributeHandles))
+        if (!resolvedVariableAttributes.TryGetValue((syntax, varScope), out var attributeHandles))
         {
-            attributeHandles = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
-            resolvedVariableAttributes[(syntax, symbol.EnclosingScope)] = attributeHandles;
+            attributeHandles = ResolveAttributes(syntax.Attributes, varScope);
+            resolvedVariableAttributes[(syntax, varScope)] = attributeHandles;
         }
         setAttributes(attributeHandles);
 
@@ -545,7 +547,7 @@ internal sealed partial class DeclarationResolutionPass
 
             if (matchedElement != null)
             {
-                resolvedType = ResolveType(matchedElement.Type, symbol.EnclosingScope, allowInference: false, isUntaggedContext: isUntagged);
+                resolvedType = ResolveType(matchedElement.Type, varScope, allowInference: false, isUntaggedContext: isUntagged);
                 CheckNoAnyGenericParameterInType(
                     resolvedType.Value,
                     matchedElement.Type,
@@ -567,7 +569,7 @@ internal sealed partial class DeclarationResolutionPass
         }
         else
         {
-            actualType = ResolveType(syntax.Type, symbol.EnclosingScope, allowInference: allowInference, isUntaggedContext: isUntagged, allowAlias: allowLocalAlias);
+            actualType = ResolveType(syntax.Type, varScope, allowInference: allowInference, isUntaggedContext: isUntagged, allowAlias: allowLocalAlias);
             CheckNoAnyGenericParameterInType(
                 actualType,
                 syntax.Type,
@@ -584,7 +586,7 @@ internal sealed partial class DeclarationResolutionPass
         {
             if (syntax.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Mut))
             {
-                actualType = TypeRef.Alias(aliasSym.TargetType, isMutable: true, lifetime: aliasSym.Lifetime, isUnsafe: aliasSym.IsUnsafe);
+                actualType = TypeRef.Alias(aliasSym.TargetType, isMutable: true, lifetime: aliasSym.Lifetime, isUnsafe: aliasSym.IsUnsafe, isRValue: aliasSym.IsRValue);
                 setType(actualType);
             }
 

@@ -307,7 +307,7 @@ internal sealed partial class ExpressionResolutionPass
         bool expectMutBorrowForGenericIndex =
             unary.OperatorToken.Kind == TokenKind.Ampersand &&
             expectedExpressionTypes.TryGetValue(unary, out var expMutCheck) &&
-            TypeRef.UnwrapDyn(expMutCheck).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true };
+            TypeRef.UnwrapDyn(expMutCheck).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true } or AliasSemanticType { IsMutable: true, IsUnsafe: false };
 
         if (unary.OperatorToken.Kind == TokenKind.Ampersand &&
             expectedExpressionTypes.TryGetValue(unary, out var expectedUnaryType))
@@ -316,6 +316,10 @@ internal sealed partial class ExpressionResolutionPass
             if (unwrappedExpected.SpecialType is ReferenceSemanticType expectedRef)
             {
                 expectedExpressionTypes[unary.Operand] = expectedRef.ElementType;
+            }
+            else if (unwrappedExpected.SpecialType is AliasSemanticType { IsUnsafe: false } expectedAlias)
+            {
+                expectedExpressionTypes[unary.Operand] = expectedAlias.TargetType;
             }
         }
 
@@ -437,7 +441,7 @@ internal sealed partial class ExpressionResolutionPass
             bool isMutableBorrow = !isOperandReadOnlyAlias &&
                 !IsImmutableBorrowOperand(unary.Operand, scope, containingFunction) &&
                 expectedExpressionTypes.TryGetValue(unary, out var expectedAddrType) &&
-                TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true };
+                TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true } or AliasSemanticType { IsMutable: true, IsUnsafe: false };
 
             if (isMutableBorrow && TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, out var mutAddrResult))
                 return wasDyn ? TypeRef.Dyn(mutAddrResult, isExplicitDyn: true) : mutAddrResult;

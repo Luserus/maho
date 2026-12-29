@@ -1459,6 +1459,9 @@ internal sealed class MacroExpander
             case TopLevelFunctionDeclaration f when !HasPrivateModifier(f.Function.Signature.Modifiers):
                 ExposeNamedSyntaxToken(f.Function.Signature.Identifier);
                 break;
+            case TopLevelPropertyDeclaration p when !HasPrivateModifier(p.Property.Modifiers):
+                ExposeNamedSyntaxToken(p.Property.Identifier);
+                break;
             case TopLevelVariableDeclaration v when !HasPrivateModifier(v.Declaration.Modifiers):
                 ExposeNamedSyntaxToken(v.Declaration.Declarator.Identifier);
                 break;

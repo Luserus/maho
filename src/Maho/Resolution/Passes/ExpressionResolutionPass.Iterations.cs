@@ -62,10 +62,14 @@ internal sealed partial class ExpressionResolutionPass
             if (unwrappedCol.SpecialType is ArraySemanticType arr && typeSymbol.GenericParameters.Count >= 1)
             {
                 typeArgs[typeSymbol.GenericParameters[0]] = arr.ElementType;
+                if (typeSymbol.GenericParameters.Count >= 2)
+                    typeArgs[typeSymbol.GenericParameters[1]] = TypeRef.Literal(CompileTimeLiteralKind.Int, arr.Sizes.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             else if (unwrappedCol.SpecialType is SliceSemanticType slice && typeSymbol.GenericParameters.Count >= 1)
             {
                 typeArgs[typeSymbol.GenericParameters[0]] = slice.ElementType;
+                if (typeSymbol.GenericParameters.Count >= 2)
+                    typeArgs[typeSymbol.GenericParameters[1]] = TypeRef.Literal(CompileTimeLiteralKind.Int, slice.Dimension.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             else if (unwrappedCol.SpecialType is GenericSemanticType gstCol)
             {

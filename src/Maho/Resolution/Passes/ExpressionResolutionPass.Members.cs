@@ -2244,7 +2244,13 @@ internal sealed partial class ExpressionResolutionPass
     {
         var syms = scope.GetLocalSymbols(new SymbolPart(memberName, genericArity));
         if (syms.Count == 0 && genericArity > 0)
-            return scope.GetLocalSymbols(new SymbolPart(memberName));
+        {
+            var zeroArity = scope.GetLocalSymbols(new SymbolPart(memberName));
+            if (zeroArity.Count > 0)
+                return zeroArity;
+            // Generic callables with inferred lifetime/default parameters may be registered under total arity > explicit turbofish count.
+            return scope.GetLocalCallableSymbolsAnyArity(memberName);
+        }
 
         if (genericArity == 0)
         {

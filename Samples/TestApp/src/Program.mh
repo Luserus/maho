@@ -1,21 +1,9 @@
 // Verification application exercising the modular TestStd standard library workspace.
 using Std;
-using Std.Collections;
-using Std.IO;
-using Std.Runtime;
-using Std.Text;
 
-func TestLspSpeed(num: Int32) -> String
-{
-    let mut s = new String(10);
-    let p = Int32.Parse("10101")!;
 
-    if (p == num)
-        s.PushStr("Same");
-    else
-        s.PushStr("Not Same");
+RunReflectionTestsAndBench();
 
-    return s;
-}
-
-Console.WriteLine(TestLspSpeed(Int32.Parse(Console.ReadLine("Enter a number: ")![..])!));
+const num = 5;
+let local = 2;
+let buf: Array<UInt8, num> = [123] with( unsafe { Memory.Uninit() });

@@ -276,6 +276,7 @@ internal static class MetadataLoader
                 var pSym = context.CreateParameterSymbol(fnScope, new SymbolPart(strings.GetString(pr.NameStr)), fnHandle, syntax: null);
                 pSym.Flags = MapVarFlags(pr.Flags);
                 pSym.IsAlias = pr.Flags.HasFlag(VarFlags.IsAlias);
+                pSym.IsRValueAlias = pr.Flags.HasFlag(VarFlags.IsRValueAlias);
                 pSym.Type = DecodeTypeBlob(reader, context, tokenToHandle, pr.TypeBlob, fnScope);
                 paramHandles.Add(ResolutionContext.GetHandle(pSym));
             }
@@ -372,6 +373,38 @@ internal static class MetadataLoader
                     if ((flags & 2) != 0)
                         DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope);
                     return TypeRef.Reference(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), (flags & 1) != 0);
+                }
+            case TypeSigTag.StorageAlias:
+                {
+                    byte flags = sig[pos++];
+                    bool isMut = (flags & 1) != 0;
+                    bool hasLt = (flags & 2) != 0;
+                    bool isUnsafe = (flags & 4) != 0;
+                    bool isRValue = (flags & 8) != 0;
+                    var lt = LifetimeRef.None;
+                    if (hasLt)
+                    {
+                        if ((uint)pos < (uint)sig.Length && (TypeSigTag)sig[pos] == TypeSigTag.LifetimeVar)
+                        {
+                            pos++;
+                            var lk = (EishoCodec.LifetimeKind)sig[pos++];
+                            uint slot = 0;
+                            if (lk is EishoCodec.LifetimeKind.Param or EishoCodec.LifetimeKind.Elided)
+                                slot = VarInt.ReadUInt32(sig, ref pos);
+                            lt = lk switch
+                            {
+                                EishoCodec.LifetimeKind.Static => LifetimeRef.Static,
+                                EishoCodec.LifetimeKind.Elided => LifetimeRef.Elided((int)slot),
+                                EishoCodec.LifetimeKind.Inferred => LifetimeRef.Inferred,
+                                _ => LifetimeRef.None
+                            };
+                        }
+                        else
+                        {
+                            DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope);
+                        }
+                    }
+                    return TypeRef.Alias(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), isMutable: isMut, isUnsafe: isUnsafe, lifetime: lt, isRValue: isRValue);
                 }
             case TypeSigTag.ManagedReference:
                 {
@@ -553,6 +586,8 @@ internal static class MetadataLoader
         if (f.HasFlag(FuncFlags.Partial)) r |= FunctionFlags.Partial;
         if (f.HasFlag(FuncFlags.Untagged)) r |= FunctionFlags.Untagged;
         if (f.HasFlag(FuncFlags.Literal)) r |= FunctionFlags.Literal;
+        if (f.HasFlag(FuncFlags.ReflectsReadonly)) r |= FunctionFlags.ReflectsReadonly;
+        if (f.HasFlag(FuncFlags.ReflectsEmit)) r |= FunctionFlags.ReflectsEmit;
         return r;
     }
 

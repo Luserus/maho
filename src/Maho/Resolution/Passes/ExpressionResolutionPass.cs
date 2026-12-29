@@ -129,15 +129,15 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         memberAccessReceivers.Clear();
         CacheIntrinsicHandles();
 
-        // 1. Resolve top-level statements / main scope locals
-        ResolveTopLevelStatements();
-
-        // 1.5. Resolve constants
+        // 1. Resolve constants first so top-level statements and array initializers see folded values
         foreach (var constant in context.ConstantSymbols.ToArray())
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(constant));
+            context.CurrentTreeFilePath = constant.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(constant));
             ResolveConstant(constant);
         }
+
+        // 1.5. Resolve top-level statements / main scope locals
+        ResolveTopLevelStatements();
 
         // 2. Resolve global variable initializers
         foreach (var global in context.GlobalVariableSymbols.ToArray())
@@ -844,6 +844,24 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// </list>
     /// </para>
     /// </summary>
+    /// <summary>Returns whether <paramref name="expr"/> is an rvalue/temporary expression (not a direct lvalue storage place).</summary>
+    private static bool IsRValueExpression(Expression expr)
+    {
+        while (expr is ParenthesizedExpression paren)
+            expr = paren.Expression;
+
+        return expr switch
+        {
+            IdentifierNameExpression => false,
+            MemberAccessExpression => false,
+            IndexExpression => false,
+            GenericIndexExpression => false,
+            ScopeResolutionExpression => false,
+            UnaryExpression u when u.OperatorToken.Kind is TokenKind.Asterisk or TokenKind.Ampersand => false,
+            _ => true
+        };
+    }
+
     private void ResolveVariableDeclaration(VariableDeclaration declaration, Scope scope, SymbolHandle containingFunction)
     {
         var declarator = declaration.Declarator;
@@ -998,7 +1016,17 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     }
                     else
                     {
-                        if (TypeRef.UnwrapDyn(st).SpecialType is AliasSemanticType { IsMutable: true } &&
+                        if (TypeRef.UnwrapDyn(st).SpecialType is AliasSemanticType { IsRValue: true } rvalAlias)
+                        {
+                            if (!IsRValueExpression(initExpr))
+                            {
+                                context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                                    initExpr.GetSpan() ?? default,
+                                    rvalAlias.ToDisplayString(context),
+                                    declaration.GetSource());
+                            }
+                        }
+                        else if (TypeRef.UnwrapDyn(st).SpecialType is AliasSemanticType { IsMutable: true } &&
                             !EvaluatePlaceWritability(initExpr, initType, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false))
                         {
                             context.Diagnostics.ReportCannotMutateImmutable(
@@ -1136,6 +1164,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     source: syntax.Value.GetSource());
             }
         }
+        if (constant.Value.Kind == ConstantValueKind.None)
+        {
+            var foldedConst = Passes.ConstantFoldingPass.Evaluate(syntax.Value, context);
+            if (foldedConst.Kind != ConstantValueKind.None)
+                constant.Value = foldedConst;
+        }
     }
 
     /// <summary>
@@ -1175,6 +1209,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                         constant.Type.ToQualifiedString(context),
                         source: declaration.Value.GetSource());
                 }
+            }
+            if (constant.Value.Kind == ConstantValueKind.None)
+            {
+                var foldedLocalConst = Passes.ConstantFoldingPass.Evaluate(declaration.Value, context);
+                if (foldedLocalConst.Kind != ConstantValueKind.None)
+                    constant.Value = foldedLocalConst;
             }
         }
     }

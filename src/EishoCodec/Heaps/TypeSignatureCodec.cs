@@ -39,7 +39,8 @@ public enum TypeSigTag : byte
     Projection = 0x3E,
     Literal = 0x3F,
     PackIndex = 0x40,
-    ConstExprRef = 0x41
+    ConstExprRef = 0x41,
+    StorageAlias = 0x42
 }
 
 /// <summary>Encodes Eisho type signatures into raw bytes for storage in <c>#Blobs</c>.</summary>
@@ -114,6 +115,22 @@ public sealed class TypeSignatureEncoder
         bool hasLifetime = lifetime != LifetimeKind.None;
         buffer.Add((byte)TypeSigTag.Reference);
         buffer.Add((byte)((isMutable ? 1 : 0) | (hasLifetime ? 2 : 0)));
+        if (hasLifetime)
+            LifetimeVar(lifetime, lifetimeIndex);
+        elem(this);
+        return this;
+    }
+
+    public TypeSignatureEncoder StorageAlias(bool isMutable, bool isUnsafe, bool isRValue, LifetimeKind lifetime, uint lifetimeIndex, Action<TypeSignatureEncoder> elem)
+    {
+        bool hasLifetime = lifetime != LifetimeKind.None;
+        byte flags = (byte)(
+            (isMutable ? 1 : 0) |
+            (hasLifetime ? 2 : 0) |
+            (isUnsafe ? 4 : 0) |
+            (isRValue ? 8 : 0));
+        buffer.Add((byte)TypeSigTag.StorageAlias);
+        buffer.Add(flags);
         if (hasLifetime)
             LifetimeVar(lifetime, lifetimeIndex);
         elem(this);
@@ -401,6 +418,34 @@ public static class TypeSignatureFormatter
                 FormatOne(sig, ref pos, sb, tokenResolver, depth + 1);
                 sb.Append(isMut ? " mut&" : "&");
                 if (hasLt) sb.Append(ltText);
+                break;
+            }
+            case TypeSigTag.StorageAlias:
+            {
+                if ((uint)pos >= (uint)sig.Length) throw new InvalidDataException("Truncated storage alias flags.");
+                byte flags = sig[pos++];
+                bool isMut = (flags & 1) != 0;
+                bool hasLt = (flags & 2) != 0;
+                bool isUnsafe = (flags & 4) != 0;
+                bool isRValue = (flags & 8) != 0;
+                string ltText = string.Empty;
+                if (hasLt)
+                {
+                    var ltSb = new StringBuilder();
+                    FormatOne(sig, ref pos, ltSb, tokenResolver, depth + 1);
+                    ltText = ltSb.ToString();
+                }
+                string op = (isUnsafe, isRValue) switch
+                {
+                    (true, true) => "**",
+                    (true, false) => "*",
+                    (false, true) => "&&",
+                    (false, false) => "&"
+                };
+                if (isMut) sb.Append("mut ");
+                sb.Append(op);
+                if (hasLt) sb.Append(ltText).Append(' ');
+                FormatOne(sig, ref pos, sb, tokenResolver, depth + 1);
                 break;
             }
             case TypeSigTag.ManagedReference:

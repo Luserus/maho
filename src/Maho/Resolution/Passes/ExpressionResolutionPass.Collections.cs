@@ -69,22 +69,52 @@ internal sealed partial class ExpressionResolutionPass
         if (!targetType.IsError && !targetType.IsUnresolved)
             context.SetExpressionType(collection, targetType);
 
-        // 1. Resolve arguments in with(...) trailer
+        // 1. Resolve arguments in with(...) trailer (defer Array with(...) typing until element type is known)
         CollectionConstructorModifier? withMod = null;
+        bool isArrayTarget = targetType.SpecialType is ArraySemanticType;
+        TypeRef? arrayElemType = targetType.SpecialType is ArraySemanticType arrSemTarget ? arrSemTarget.ElementType : null;
         foreach (var mod in collection.Modifiers)
         {
             if (mod is CollectionConstructorModifier cMod)
             {
                 withMod = cMod;
                 foreach (var arg in cMod.Arguments)
-                    ResolveExpression(arg, scope, containingFunction);
+                {
+                    if (isArrayTarget && arrayElemType is { IsError: false, IsUnresolved: false } elemTarget)
+                        expectedExpressionTypes[arg] = elemTarget;
+                    var argTy = ResolveExpression(arg, scope, containingFunction);
+                    if (isArrayTarget && arrayElemType is { IsError: false, IsUnresolved: false } et)
+                    {
+                        if (argTy.IsLiteral)
+                            CollapseExpression(arg, et, scope, containingFunction);
+                        else if (!argTy.IsError && !argTy.IsUnresolved && !IsAssignableOrImplicitCast(et, argTy, arg))
+                            context.Diagnostics.ReportAssignmentTypeMismatch(
+                                arg.GetSpan() ?? default,
+                                argTy.ToQualifiedString(context),
+                                et.ToQualifiedString(context),
+                                rhsLabel: argTy.ToLabelString(context, scope),
+                                lhsLabel: et.ToLabelString(context, scope),
+                                source: collection.GetSource());
+                    }
+                }
             }
         }
 
         // 2. Validate with(...) contract on targetType and record the invoked CollectionWith method
         if (withMod is not null)
         {
-            if (TryFindCollectionTraitContract(targetType, OperatorKind.CollectionWith, out _, out var resolvedWithMethod))
+            if (isArrayTarget)
+            {
+                if (withMod.Arguments.Count != 1)
+                {
+                    context.Diagnostics.ReportArgumentCountMismatch(
+                        withMod.GetSpan() ?? withMod.WithKeyword.Span,
+                        1,
+                        withMod.Arguments.Count,
+                        collection.GetSource());
+                }
+            }
+            else if (TryFindCollectionTraitContract(targetType, OperatorKind.CollectionWith, out _, out var resolvedWithMethod))
             {
                 if (resolvedWithMethod != default)
                     context.ResolvedTree.AddReference(withMod, resolvedWithMethod);
@@ -126,6 +156,11 @@ internal sealed partial class ExpressionResolutionPass
             };
             if (seqElemType is { } elemTy)
             {
+                if (targetType.SpecialType is ArraySemanticType fixedArr && fixedArr.Sizes.Count > 0)
+                {
+                    ValidateFixedArrayInitializerLength(collection, fixedArr, targetType, scope, withMod);
+                }
+
                 bool hasMultiTerm = collection.Expressions.Any(e => e is MultiTermExpression);
                 if (hasMultiTerm && elemTy.SpecialType is TupleSemanticType tupElem)
                 {
@@ -199,6 +234,134 @@ internal sealed partial class ExpressionResolutionPass
                     }
                 }
             }
+        }
+    }
+
+    private void ValidateFixedArrayInitializerLength(CollectionExpression collection, ArraySemanticType fixedArr, TypeRef targetType, Scope scope, CollectionConstructorModifier? withMod)
+    {
+        var dims = new int[fixedArr.Sizes.Count];
+        for (int i = 0; i < fixedArr.Sizes.Count; i++)
+        {
+            var folded = Passes.ConstantFoldingPass.Evaluate(fixedArr.Sizes[i], context);
+            if (folded.Kind != ConstantValueKind.Int &&
+                fixedArr.Sizes[i] is NamedExpression sizeNamed &&
+                context.ResolvedTree.TryGetReference(sizeNamed, out var sizeH) &&
+                context.GetSymbol(sizeH) is ConstantSymbol sizeConst &&
+                sizeConst.Value.Kind == ConstantValueKind.Int)
+            {
+                folded = sizeConst.Value;
+            }
+            if (folded.Kind != ConstantValueKind.Int)
+                folded = Passes.ConstantFoldingPass.EvaluateWithoutTypes(fixedArr.Sizes[i], scope, context);
+
+            if (folded.Kind != ConstantValueKind.Int || folded.AsInt < 0 || folded.AsInt > int.MaxValue)
+                return;
+
+            dims[i] = (int)folded.AsInt;
+        }
+
+        if (dims.Length == 1)
+        {
+            int expected = dims[0];
+            if (withMod is not null)
+            {
+                if (collection.Expressions.Count > expected)
+                {
+                    context.Diagnostics.ReportArrayLengthMismatch(
+                        collection.GetSpan() ?? collection.LeftBracket.Span,
+                        expected,
+                        collection.Expressions.Count,
+                        targetType.ToDisplayString(context),
+                        collection.GetSource());
+                }
+                else if (collection.Expressions.Count == expected)
+                {
+                    context.Diagnostics.ReportRedundantArrayWith(
+                        withMod.GetSpan() ?? withMod.WithKeyword.Span,
+                        expected,
+                        targetType.ToDisplayString(context),
+                        collection.GetSource());
+                }
+            }
+            else if (collection.Expressions.Count != expected)
+            {
+                context.Diagnostics.ReportArrayLengthMismatch(
+                    collection.GetSpan() ?? collection.LeftBracket.Span,
+                    expected,
+                    collection.Expressions.Count,
+                    targetType.ToDisplayString(context),
+                    collection.GetSource());
+            }
+            return;
+        }
+
+        bool hasNestedCollections = collection.Expressions.Any(static e => e is CollectionExpression);
+        if (hasNestedCollections)
+        {
+            ValidateNestedArrayInitializer(collection, dims, 0, targetType);
+            return;
+        }
+
+        long total = 1;
+        for (int i = 0; i < dims.Length; i++)
+        {
+            total *= dims[i];
+            if (total > int.MaxValue)
+                return;
+        }
+
+        int totalInt = (int)total;
+        if (withMod is not null)
+        {
+            if (collection.Expressions.Count > totalInt)
+            {
+                context.Diagnostics.ReportArrayLengthMismatch(
+                    collection.GetSpan() ?? collection.LeftBracket.Span,
+                    totalInt,
+                    collection.Expressions.Count,
+                    targetType.ToDisplayString(context),
+                    collection.GetSource());
+            }
+            else if (collection.Expressions.Count == totalInt)
+            {
+                context.Diagnostics.ReportRedundantArrayWith(
+                    withMod.GetSpan() ?? withMod.WithKeyword.Span,
+                    totalInt,
+                    targetType.ToDisplayString(context),
+                    collection.GetSource());
+            }
+        }
+        else if (collection.Expressions.Count != totalInt)
+        {
+            context.Diagnostics.ReportArrayLengthMismatch(
+                collection.GetSpan() ?? collection.LeftBracket.Span,
+                totalInt,
+                collection.Expressions.Count,
+                targetType.ToDisplayString(context),
+                collection.GetSource());
+        }
+    }
+
+    private void ValidateNestedArrayInitializer(CollectionExpression collection, int[] dims, int dimIndex, TypeRef targetType)
+    {
+        int expected = dims[dimIndex];
+        if (collection.Expressions.Count != expected)
+        {
+            context.Diagnostics.ReportArrayLengthMismatch(
+                collection.GetSpan() ?? collection.LeftBracket.Span,
+                expected,
+                collection.Expressions.Count,
+                targetType.ToDisplayString(context),
+                collection.GetSource());
+        }
+
+        if (dimIndex + 1 >= dims.Length)
+            return;
+
+        foreach (var elem in collection.Expressions)
+        {
+            if (elem is CollectionExpression nested)
+                ValidateNestedArrayInitializer(nested, dims, dimIndex + 1, targetType);
         }
     }
 

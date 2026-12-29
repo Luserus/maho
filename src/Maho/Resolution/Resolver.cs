@@ -33,6 +33,7 @@ internal sealed class Resolver
         new IntrinsicDiscoveryPass(),
         new DeclarationResolutionPass(),
         new ExpressionResolutionPass(),
+        new ReflectionFlagPropagationPass(),
         new VisibilityAnalysisPass(),
         new ConstAnalysisPass(),
         new ControlFlowAnalysisPass(),
@@ -47,6 +48,7 @@ internal sealed class Resolver
         new IntrinsicDiscoveryPass(),
         new DeclarationResolutionPass(),
         new ExpressionResolutionPass(),
+        new ReflectionFlagPropagationPass(),
         new ConstAnalysisPass()
     ];
 

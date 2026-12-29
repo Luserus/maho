@@ -27,3 +27,7 @@ public intrinsic attribute Import(library: Str&, symbol: Str&);
 public intrinsic attribute Export(symbol: Str&);
 
 public intrinsic attribute CallingConvention(abi: CallingAbi);
+
+public intrinsic attribute ReflectsReadonly;
+
+public intrinsic attribute ReflectsEmit;

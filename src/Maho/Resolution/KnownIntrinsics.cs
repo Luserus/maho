@@ -19,6 +19,8 @@ internal static class KnownIntrinsics
     public const string CallingConventionAttribute = "CallingConvention";
     public const string ExportAttribute = "Export";
     public const string ImportAttribute = "Import";
+    public const string ReflectsReadonlyAttribute = "ReflectsReadonly";
+    public const string ReflectsEmitAttribute = "ReflectsEmit";
     public const string MacroDerive = "Derive";
 
     public static readonly HashSet<string> KnownIntrinsicMacroKinds = new(StringComparer.Ordinal)
@@ -239,6 +241,7 @@ internal static class KnownIntrinsics
     public const string FnTupleDeconstruct = "Tuple.Deconstruct()";
     public const string FnTupleDeconstructMut = "Tuple.DeconstructMut()";
     public const string FnDropInPlace = "Memory.DropInPlace";
+    public const string FnUninit = "Memory.Uninit";
     public const string FnWriteUninit = "Ptr.WriteUninit";
     public const string FnMemoryCopy = "Memory.Copy";
     public const string FnMemoryMove = "Memory.Move";

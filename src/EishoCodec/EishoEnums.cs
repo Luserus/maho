@@ -252,7 +252,9 @@ public enum FuncFlags : ulong
     HasDispatchInfo = 1UL << 30,
     HasGenericConstraints = 1UL << 31,
     HasExceptionClauses = 1UL << 32,
-    IsMacroGenerated = 1UL << 33
+    IsMacroGenerated = 1UL << 33,
+    ReflectsReadonly = 1UL << 34,
+    ReflectsEmit = 1UL << 35
 }
 
 public enum SpecialFunctionKind : byte
@@ -308,6 +310,7 @@ public enum VarFlags : uint
     IsVariadic = 1u << 18,
     IsInlineScalar = 1u << 19,
     HasInitFunc = 1u << 20,
+    IsRValueAlias = 1u << 21,
     // Bits 24..27 store ReceiverKind (on ParamDef) or ConstantValueKind (on ConstDef)
     SubKindShift = 24,
     SubKindMask = 0xFu << 24

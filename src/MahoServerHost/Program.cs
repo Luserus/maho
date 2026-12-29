@@ -866,6 +866,18 @@ public static class MahoServerDaemon
                 JsonSerializer.SerializeToElement(def, MahoWebJsonContext.Default.DefinitionLocation),
             "textDocument/references" =>
                 JsonSerializer.SerializeToElement(comp.FindReferences(filePath, line, column), MahoWebJsonContext.Default.IReadOnlyListReferenceLocation),
+            "textDocument/prepareRename" =>
+                comp.FindReferences(filePath, line, column) is { Count: > 0 } prepRefs &&
+                prepRefs.FirstOrDefault(r => string.Equals(Path.GetFullPath(r.FilePath), filePath, StringComparison.OrdinalIgnoreCase) &&
+                    r.Span.StartLocation.Line <= line && r.Span.EndLocation.Line >= line &&
+                    (r.Span.StartLocation.Line != line || r.Span.StartLocation.Column <= column) &&
+                    (r.Span.EndLocation.Line != line || r.Span.EndLocation.Column >= column)) is { } hitRef
+                    ? JsonSerializer.SerializeToElement(hitRef, MahoWebJsonContext.Default.ReferenceLocation)
+                    : (comp.FindDefinition(filePath, line, column) is { } prepDef
+                        ? JsonSerializer.SerializeToElement(new Maho.Tooling.ReferenceLocation(prepDef.FilePath, prepDef.SelectionSpan, true), MahoWebJsonContext.Default.ReferenceLocation)
+                        : null),
+            "textDocument/rename" =>
+                JsonSerializer.SerializeToElement(comp.FindReferences(filePath, line, column), MahoWebJsonContext.Default.IReadOnlyListReferenceLocation),
             "textDocument/hover" when comp.GetHover(filePath, line, column, ParseHoverVerbosity(req.ParameterTypeVerbosity), ParseHoverVerbosity(req.ReturnTypeVerbosity)) is { } hover =>
                 JsonSerializer.SerializeToElement(hover, MahoWebJsonContext.Default.HoverInfo),
             "textDocument/documentSymbol" =>

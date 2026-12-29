@@ -361,6 +361,35 @@ public sealed class TargetLayoutEngine
     }
 
     /// <summary>Extracts the element <see cref="LlvmTypeInfo"/> for slice signatures.</summary>
+    /// <summary> Resolves the element LLVM type of a fixed-size array (or ref/alias to array) type blob. </summary>
+    public LlvmTypeInfo? ResolveBlobArrayElemType(uint blobOffset, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
+    {
+        if (blobOffset == 0)
+            return null;
+        try
+        {
+            var sig = module.Meta.Blobs.GetBlob(blobOffset);
+            int pos = 0;
+            if (pos >= sig.Length) return null;
+            var tag = (TypeSigTag)sig[pos++];
+            if (tag is TypeSigTag.Reference or TypeSigTag.StorageAlias)
+            {
+                byte flags = sig[pos++];
+                if ((flags & 2) != 0) SkipOne(sig, ref pos);
+                if (pos >= sig.Length) return null;
+                tag = (TypeSigTag)sig[pos++];
+            }
+            if (tag == TypeSigTag.Array)
+            {
+                pos++; // lenKind
+                _ = VarInt.ReadUInt32(sig, ref pos); // length
+                return DecodeOne(sig, ref pos, typeArgs);
+            }
+        }
+        catch (System.IO.InvalidDataException) { }
+        return null;
+    }
+
     public LlvmTypeInfo? ResolveBlobSliceElemType(uint blobOffset, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
     {
         if (blobOffset == 0)
@@ -371,7 +400,7 @@ public sealed class TargetLayoutEngine
             int pos = 0;
             if (pos >= sig.Length) return null;
             var tag = (TypeSigTag)sig[pos++];
-            if (tag == TypeSigTag.Reference)
+            if (tag is TypeSigTag.Reference or TypeSigTag.StorageAlias)
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0) SkipOne(sig, ref pos);
@@ -441,6 +470,7 @@ public sealed class TargetLayoutEngine
                 pos++;
                 return DecodeOne(sig, ref pos, typeArgs);
             case TypeSigTag.Reference:
+            case TypeSigTag.StorageAlias:
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0) SkipOne(sig, ref pos);
@@ -543,7 +573,7 @@ public sealed class TargetLayoutEngine
             for (uint i = 0; i < pc; i++) SkipOne(sig, ref pos);
             if (pos >= sig.Length) return null;
             var tag = (TypeSigTag)sig[pos++];
-            if (tag == TypeSigTag.Reference)
+            if (tag is TypeSigTag.Reference or TypeSigTag.StorageAlias)
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0) SkipOne(sig, ref pos);
@@ -594,7 +624,7 @@ public sealed class TargetLayoutEngine
             {
                 if ((uint)pos >= (uint)sig.Length) break;
                 var tag = (TypeSigTag)sig[pos];
-                if (tag == TypeSigTag.Reference)
+                if (tag is TypeSigTag.Reference or TypeSigTag.StorageAlias)
                 {
                     var ty = DecodeOne(sig, ref pos, typeArgs);
                     if (ty.IsPointerLike)
@@ -688,11 +718,15 @@ public sealed class TargetLayoutEngine
                 return PtrType;
             }
             case TypeSigTag.Reference:
+            case TypeSigTag.StorageAlias:
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0)
                     SkipOne(sig, ref pos); // lifetime
                 var inner = DecodeOne(sig, ref pos, typeArgs, genericArgInfos);
+                // Unsafe pointer aliases (*T / **T) are always thin pointers; safe &T / &&T match Reference ABI.
+                if (tag == TypeSigTag.StorageAlias && (flags & 4) != 0)
+                    return PtrType;
                 // Maho Str& and T[]& are fat slices { ptr, len }; Trait& / Trait mut& are dyn fat pointers { ptr, ptr }.
                 if (inner.IsSlice)
                     return SliceType;
@@ -877,6 +911,7 @@ public sealed class TargetLayoutEngine
                 SkipOne(sig, ref pos);
                 break;
             case TypeSigTag.Reference:
+            case TypeSigTag.StorageAlias:
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0) SkipOne(sig, ref pos);

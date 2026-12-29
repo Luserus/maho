@@ -27,6 +27,8 @@ public static class Program
         bool internalize = false;
         bool verbose = false;
         bool moduleTimingsFlag = false;
+        bool emitReflection = false;
+        bool noReflection = false;
         var searchPaths = new List<string>();
         var extraDefines = new List<string>();
 
@@ -95,6 +97,12 @@ public static class Program
                     break;
                 case "--internalize":
                     internalize = true;
+                    break;
+                case "--emit-reflection":
+                    emitReflection = true;
+                    break;
+                case "--no-reflection":
+                    noReflection = true;
                     break;
                 case string vEq when vEq.StartsWith("--verbosity=", StringComparison.OrdinalIgnoreCase):
                     string vVal = vEq["--verbosity=".Length..];
@@ -212,7 +220,7 @@ public static class Program
             var moduleEmitter = new LlvmModuleEmitter();
             var moduleTimings = moduleTimingsFlag ? new Dictionary<string, TimeSpan>(StringComparer.Ordinal) : null;
             var activeDefines = target.BuildDefaultDefines(sysMode, extraDefines);
-            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings, activeDefines, isLibraryBuild: entryMode == EntryMode.Lib, internalize: internalize);
+            string moduleIr = moduleEmitter.Emit(graph.Root, target, sysMode, ehMode, gcMode, diagnostics, graph, moduleTimings, activeDefines, isLibraryBuild: entryMode == EntryMode.Lib, internalize: internalize, emitReflection: emitReflection, noReflection: noReflection);
 
             if (verifyIr)
                 diagnostics.AddRange(LlvmIrVerifier.Verify(moduleIr, graph.Root.ModuleName));
@@ -323,6 +331,8 @@ public static class Program
             "  --verify-ir                   Run structural LLVM IR verification checks\n" +
             "  --define=<SYM>                Define a symbol for deferred #if/target.defined checks\n" +
             "  --internalize                 Emit non-entry functions with internal linkage for dead-code stripping\n" +
+            "  --emit-reflection             Force-emit reflection metadata side-tables even when unreferenced\n" +
+            "  --no-reflection               Strip reflection metadata side-tables (keeps minimal TypeInfo/vtables)\n" +
             "  --dump-mono                   Print monomorphization / graph summary\n" +
             "  -h, --help                    Show this help");
     }

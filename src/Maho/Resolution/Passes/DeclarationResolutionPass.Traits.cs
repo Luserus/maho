@@ -990,7 +990,27 @@ internal sealed partial class DeclarationResolutionPass
     {
         var unwrapA = context.UnwrapAlias(a);
         var unwrapB = context.UnwrapAlias(b);
-        return unwrapA.Equals(unwrapB);
+        if (unwrapA.Equals(unwrapB))
+            return true;
+
+        // Safe alias parameters (`&T` / `mut &T`) share the exact ABI of reference parameters (`T&` / `T mut&`).
+        if (unwrapA.SpecialType is AliasSemanticType { IsUnsafe: false } alA &&
+            unwrapB.SpecialType is ReferenceSemanticType refB)
+        {
+            return alA.IsMutable == refB.IsMutable &&
+                   alA.Lifetime.Equals(refB.Lifetime) &&
+                   IsTypeEquivalent(alA.TargetType, refB.ElementType);
+        }
+
+        if (unwrapA.SpecialType is ReferenceSemanticType refA &&
+            unwrapB.SpecialType is AliasSemanticType { IsUnsafe: false } alB)
+        {
+            return refA.IsMutable == alB.IsMutable &&
+                   refA.Lifetime.Equals(alB.Lifetime) &&
+                   IsTypeEquivalent(refA.ElementType, alB.TargetType);
+        }
+
+        return false;
     }
 
     /// <summary>

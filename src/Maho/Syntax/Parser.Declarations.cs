@@ -34,6 +34,8 @@ internal sealed partial class Parser
             return new TopLevelFunctionDeclaration(ParseFunction(attributes, modifiers));
         else if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is not TokenKind.LeftBrace && Peek().MatchingKind is not (MatchingKeywordKind.If or MatchingKeywordKind.For))
             return ParseTopLevelConstantDeclaration(attributes, modifiers);
+        else if (IsTopLevelPropertyDeclarationStart())
+            return ParseTopLevelPropertyDeclaration(attributes, modifiers);
         else
             return ParseTopLevelVariableDeclaration(attributes, modifiers);
     }
@@ -292,10 +294,27 @@ internal sealed partial class Parser
         return new TypeBaseClause(colon, baseTypes);
     }
 
-    /// <summary> Parses a <c>where T : ...</c> generic type or lifetime constraint clause. </summary>
+    /// <summary> Parses a <c>where T : ...</c> type/lifetime constraint clause or a <c>where N >= 0, ...</c> value constraint clause. </summary>
     private TypeConstraintClause ParseTypeConstraintClause()
     {
         var whereKeyword = Consume();
+
+        if (CurrentToken.Kind is not TokenKind.Lifetime && TokenAt(current + 1).Kind is not TokenKind.Colon)
+        {
+            List<SyntaxNode> valueNodes = [];
+            while (CurrentToken.Kind is not TokenKind.LeftBrace and not TokenKind.Semicolon and not TokenKind.Equals and not TokenKind.EqualsGreaterThan and not TokenKind.EndToken &&
+                   CurrentToken.MatchingKind is not MatchingKeywordKind.Where)
+            {
+                var expr = ParseExpression();
+                valueNodes.Add(new ValueConstraint(expr));
+
+                if (CurrentToken.Kind is TokenKind.Comma)
+                    valueNodes.Add(Consume());
+                else
+                    break;
+            }
+            return new TypeConstraintClause(whereKeyword, null, null, new SeparatedSyntaxList<TypeConstraint>(valueNodes));
+        }
 
         var typeToken = CurrentToken.Kind is TokenKind.Lifetime
             ? Consume()
@@ -305,7 +324,7 @@ internal sealed partial class Parser
 
         List<SyntaxNode> nodesAndSeparators = [];
 
-        while (CurrentToken.Kind is not TokenKind.LeftBrace and not TokenKind.Semicolon and not TokenKind.Equals and not TokenKind.EndToken &&
+        while (CurrentToken.Kind is not TokenKind.LeftBrace and not TokenKind.Semicolon and not TokenKind.Equals and not TokenKind.EqualsGreaterThan and not TokenKind.EndToken &&
                CurrentToken.MatchingKind is not MatchingKeywordKind.Where)
         {
             var constraint = ParseTypeConstraint();
@@ -660,10 +679,66 @@ internal sealed partial class Parser
         return ParseTopLevelBlock(attached, topLevelStatementsEnabled);
     }
 
+    /// <summary> Checks whether the upcoming tokens form a top-level property declaration (<c>Name[&lt;...&gt;]: Type ({ ... } | =&gt; ...)</c>). </summary>
+    private bool IsTopLevelPropertyDeclarationStart()
+    {
+        if (CurrentToken.Kind is not TokenKind.Identifier ||
+            CurrentToken.MatchingKind is MatchingKeywordKind.Let or MatchingKeywordKind.Mut or
+                MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or
+                MatchingKeywordKind.For or MatchingKeywordKind.Match or MatchingKeywordKind.Return or
+                MatchingKeywordKind.Throw or MatchingKeywordKind.Try or MatchingKeywordKind.Break or
+                MatchingKeywordKind.Goto or MatchingKeywordKind.Yield)
+        {
+            return false;
+        }
+
+        lookaheadCurrent = current;
+        int saved = lookaheadCurrent;
+        try
+        {
+            LookaheadConsume(); // identifier
+            if (LookaheadCurrentToken.Kind is TokenKind.LessThanSign)
+            {
+                int depth = 1;
+                LookaheadConsume();
+                while (depth > 0 && LookaheadCurrentToken.Kind is not TokenKind.EndToken)
+                {
+                    if (LookaheadCurrentToken.Kind is TokenKind.LessThanSign) depth++;
+                    else if (LookaheadCurrentToken.Kind is TokenKind.GreaterThanSign) depth--;
+                    LookaheadConsume();
+                }
+                if (depth != 0)
+                    return false;
+            }
+            if (LookaheadCurrentToken.Kind is not TokenKind.Colon)
+                return false;
+            LookaheadConsume(); // ':'
+            var (_, typeOk, _) = LookaheadParseTypeSyntax();
+            if (!typeOk)
+                return false;
+            return LookaheadCurrentToken.Kind is TokenKind.LeftBrace or TokenKind.EqualsGreaterThan ||
+                   (LookaheadCurrentToken.Kind is TokenKind.Equals && TokenAt(lookaheadCurrent + 1).Kind is TokenKind.GreaterThanSign);
+        }
+        finally
+        {
+            lookaheadCurrent = saved;
+        }
+    }
+
+    /// <summary> Parses a top-level property declaration inside a file or namespace. </summary>
+    private TopLevelPropertyDeclaration ParseTopLevelPropertyDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
+    {
+        var identifier = ParseNamedSyntax(allowQualified: true, validateDeclarationName: true);
+        var colonToken = ExpectToken(TokenKind.Colon, "':'", "after the property name");
+        var type = ParseTypeSyntax();
+        var prop = ParseMemberPropertyDeclaration(attributes, modifiers, type, identifier, colonToken);
+        return new TopLevelPropertyDeclaration(prop);
+    }
+
     /// <summary> Parses a top-level variable or tuple-destructuring variable declaration. </summary>
     private TopLevelVariableDeclaration ParseTopLevelVariableDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
-        var declaration = ParseVariableDeclaration(attributes, modifiers);
+        var declaration = ParseVariableDeclaration(attributes, modifiers, allowOmittedLetForStatic: true);
         var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the top-level variable declaration", MissingTokenAnchor.AfterPrevious);
 
         return new TopLevelVariableDeclaration(declaration, semicolon);
@@ -935,13 +1010,32 @@ internal sealed partial class Parser
     /// <summary>
     /// Parses a <c>let</c> variable declaration (<c>let [mut] (ident|tuple) [: Type] [= init]</c>).
     /// </summary>
-    private VariableDeclaration ParseVariableDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null, bool requireTypeOrInitializer = true)
+    private VariableDeclaration ParseVariableDeclaration(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null, bool requireTypeOrInitializer = true, bool allowOmittedLetForStatic = false)
     {
         attributes ??= ParseAttributeLists();
         var modifierList = modifiers is null ? new List<Token>(ParseModifiers()) : new List<Token>(modifiers);
-        var letKeyword = CurrentToken.MatchingKind is MatchingKeywordKind.Let
-            ? Consume()
-            : ExpectToken(TokenKind.Identifier, "'let'", "to declare a variable");
+        bool hasStaticModifier = false;
+        for (int i = 0; i < modifierList.Count; i++)
+        {
+            if (modifierList[i].MatchingKind == MatchingKeywordKind.Static)
+            {
+                hasStaticModifier = true;
+                break;
+            }
+        }
+        Token letKeyword;
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Let)
+        {
+            letKeyword = Consume();
+        }
+        else if (allowOmittedLetForStatic && hasStaticModifier)
+        {
+            letKeyword = new Token(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.MissingToken, [], []);
+        }
+        else
+        {
+            letKeyword = ExpectToken(TokenKind.Identifier, "'let'", "to declare a variable");
+        }
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut)
             modifierList.Add(Consume());
@@ -1504,7 +1598,25 @@ internal sealed partial class Parser
         List<PrefixTypeModifier> prefixModifiers = [];
         while (true)
         {
-            if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Ampersand)
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut &&
+                (Peek().Kind is TokenKind.AmpersandAmpersand ||
+                 (Peek().Kind is TokenKind.Ampersand && Peek(2).Kind is TokenKind.Ampersand)))
+            {
+                var mut = Consume();
+                var amp1 = Consume();
+                if (amp1.Kind is TokenKind.Ampersand)
+                    Consume();
+                Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp1, mut, lifetime, isRValue: true));
+            }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Asterisk && Peek(2).Kind is TokenKind.Asterisk)
+            {
+                var mut = Consume();
+                var star1 = Consume();
+                var star2 = Consume();
+                prefixModifiers.Add(new UnsafeAliasTypeModifier(star1, mut, isRValue: true, secondAsteriskToken: star2));
+            }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Ampersand)
             {
                 var mut = Consume();
                 var amp = Consume();
@@ -1516,6 +1628,21 @@ internal sealed partial class Parser
                 var mut = Consume();
                 var star = Consume();
                 prefixModifiers.Add(new UnsafeAliasTypeModifier(star, mut));
+            }
+            else if (CurrentToken.Kind is TokenKind.AmpersandAmpersand ||
+                     (CurrentToken.Kind is TokenKind.Ampersand && Peek().Kind is TokenKind.Ampersand))
+            {
+                var amp1 = Consume();
+                if (amp1.Kind is TokenKind.Ampersand)
+                    Consume();
+                Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp1, lifetime: lifetime, isRValue: true));
+            }
+            else if (CurrentToken.Kind is TokenKind.Asterisk && Peek().Kind is TokenKind.Asterisk)
+            {
+                var star1 = Consume();
+                var star2 = Consume();
+                prefixModifiers.Add(new UnsafeAliasTypeModifier(star1, isRValue: true, secondAsteriskToken: star2));
             }
             else if (CurrentToken.Kind is TokenKind.Ampersand)
             {

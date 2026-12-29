@@ -66,6 +66,23 @@ public sealed class LoadedModule
     /// and appends a deterministic identity hash over <c>(ModuleName, ModuleVersion, AbiVersion)</c> when version metadata
     /// is present (so distinct versions get distinct symbols without hashing module body contents).
     /// </summary>
+    /// <summary>Returns the deterministic 128-bit module global ID (from <c>ModuleDefRow</c> if populated, or computed from the canonical identity tuple).</summary>
+    public (ulong Lo, ulong Hi) GetGlobalId()
+    {
+        if (Meta.HasTable(TableId.ModuleDef) && Meta.ModuleDefs.Length > 0)
+        {
+            var md = Meta.ModuleDefs[0];
+            if (md.GlobalIdLo != 0 || md.GlobalIdHi != 0)
+                return (md.GlobalIdLo, md.GlobalIdHi);
+            return EishoFormat.ComputeModuleGlobalId128(
+                GetString(md.OriginScopeStr),
+                ModuleName,
+                GetString(md.ModuleVersionStr),
+                md.AbiVersion);
+        }
+        return EishoFormat.ComputeModuleGlobalId128(string.Empty, ModuleName, string.Empty, 0);
+    }
+
     public string GetIdentitySegment()
     {
         if (cachedIdentitySegment is not null)
@@ -73,21 +90,29 @@ public sealed class LoadedModule
 
         string moduleVersion = string.Empty;
         uint abiVersion = 0;
+        string originScope = string.Empty;
+        ulong globalIdLo = 0, globalIdHi = 0;
         if (Meta.HasTable(TableId.ModuleDef) && Meta.ModuleDefs.Length > 0)
         {
             var md = Meta.ModuleDefs[0];
             moduleVersion = GetString(md.ModuleVersionStr);
             abiVersion = md.AbiVersion;
+            originScope = GetString(md.OriginScopeStr);
+            globalIdLo = md.GlobalIdLo;
+            globalIdHi = md.GlobalIdHi;
         }
 
-        if (string.IsNullOrEmpty(moduleVersion) && abiVersion == 0)
+        if (globalIdLo == 0 && globalIdHi == 0 &&
+            string.IsNullOrEmpty(moduleVersion) && abiVersion == 0 && string.IsNullOrEmpty(originScope))
         {
             cachedIdentitySegment = ModuleName;
             return cachedIdentitySegment;
         }
 
-        ulong idHash = EilMangler.ComputeInstHash($"{ModuleName}|{moduleVersion}|{abiVersion}");
-        cachedIdentitySegment = $"{ModuleName}_{idHash:x16}";
+        var (lo, hi) = (globalIdLo != 0 || globalIdHi != 0)
+            ? (globalIdLo, globalIdHi)
+            : EishoFormat.ComputeModuleGlobalId128(originScope, ModuleName, moduleVersion, abiVersion);
+        cachedIdentitySegment = $"{ModuleName}_{lo:x16}{hi:x16}";
         return cachedIdentitySegment;
     }
 
@@ -469,6 +494,7 @@ public sealed class LoadedModule
                 pos++;
                 return ExtractTypeNameOne(sig, ref pos);
             case EishoCodec.Heaps.TypeSigTag.Reference:
+            case EishoCodec.Heaps.TypeSigTag.StorageAlias:
             {
                 byte flags = sig[pos++];
                 if ((flags & 2) != 0)

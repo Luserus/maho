@@ -451,8 +451,23 @@ internal sealed partial class IlLowerer
                 ctx.SymbolTokens.TryGetValue(ResolutionContext.GetHandle(g), out var gTok))
             {
                 var val = LowerExpr(state, ref curBb, init.Initializer);
-                if (!body.IsBlockTerminated(curBb))
-                    body.EmitAssignInit(curBb, EilPlace.Global(gTok), val);
+                if (body.IsBlockTerminated(curBb))
+                    break;
+
+                // Wrap concrete reference into dyn Trait fat pointer when a global has trait-ref type (e.g., Writer mut& = Stdout).
+                if (TryUnwrapTraitTarget(res, g.Type, out var traitHandle) &&
+                    TryResolveConcreteTypeOfExpr(res, init.Initializer, out var concreteHandle))
+                {
+                    var traitTok = MetadataLowerer.GetOrCreateTypeToken(ctx, traitHandle);
+                    var concreteTok = MetadataLowerer.GetOrCreateTypeToken(ctx, concreteHandle);
+                    if (!traitTok.IsNull && !concreteTok.IsNull)
+                    {
+                        uint dynTmp = state.AllocTemp(curBb, g.Type);
+                        body.EmitDynMake(curBb, EilPlace.Var(dynTmp), val, concreteTok, traitTok);
+                        val = EilOperand.MoveVar(dynTmp);
+                    }
+                }
+                body.EmitAssignInit(curBb, EilPlace.Global(gTok), val);
             }
         }
 
@@ -499,8 +514,19 @@ internal sealed partial class IlLowerer
     {
         concreteHandle = default;
         TypeRef? ty = null;
-        if (res.ResolvedTree.TryGetReference(expr, out var rh) && res.GetFieldSymbol(rh) is { } fs)
-            ty = fs.Type;
+        if (expr is UnaryExpression u && u.OperatorToken.Kind == Maho.Syntax.TokenKind.Ampersand)
+            expr = u.Operand;
+        if (res.ResolvedTree.TryGetReference(expr, out var rh))
+        {
+            if (res.GetFieldSymbol(rh) is { } fs)
+                ty = fs.Type;
+            else if (res.GetGlobalVariableSymbol(rh) is { } gs)
+                ty = gs.Type;
+        }
+        else
+        {
+            ty = res.GetExpressionType(expr);
+        }
         if (ty is not { IsResolved: true } t)
             return false;
         var cur = t;
@@ -524,6 +550,8 @@ internal sealed partial class IlLowerer
         IReadOnlyList<string?>? localNames = null)
     {
         var b = ctx.Builder;
+        if (pendingClauses.Count == 0)
+            body.SimplifyTrampolineBlocks();
         byte[] bytecode = body.ToBytes();
         var (relOffset, length) = isOpenGeneric
             ? b.Il.AppendOpenGeneric(bytecode)
@@ -739,7 +767,16 @@ internal sealed partial class IlLowerer
         public void PopScopeOnly() { if (Scopes.Count > 0) Scopes.RemoveAt(Scopes.Count - 1); }
     }
 
-    private static MetaToken GetUnitTypeToken(LoweringContext ctx) => ctx.TupleTypeDefToken;
+    private static MetaToken GetUnitTypeToken(LoweringContext ctx)
+    {
+        if (!ctx.UnitTypeSpecToken.IsNull)
+            return ctx.UnitTypeSpecToken;
+        if (ctx.TupleTypeDefToken.IsNull)
+            return MetaToken.Null;
+        var tok = MetadataLowerer.GetOrCreateTypeSpec(ctx, TypeRef.EmptyTuple, isMethod: false);
+        ctx.UnitTypeSpecToken = tok;
+        return tok;
+    }
 
     private static bool IsOwnerGeneric(ResolutionContext res, SymbolHandle? owner)
         => owner is { } h && (

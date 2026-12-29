@@ -285,8 +285,8 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         new TypeRef(TypeRefKind.ManagedReference, null, new ManagedReferenceSemanticType(element, isMutable));
 
     /// <summary>Creates a storage alias <see cref="TypeRef"/> (<c>&amp;T</c>, <c>mut &amp;T</c>, <c>*T</c>, or <c>mut *T</c>).</summary>
-    public static TypeRef Alias(TypeRef element, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default) =>
-        new TypeRef(TypeRefKind.Alias, null, new AliasSemanticType(element, isMutable, isUnsafe, lifetime));
+    public static TypeRef Alias(TypeRef element, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default, bool isRValue = false) =>
+        new TypeRef(TypeRefKind.Alias, null, new AliasSemanticType(element, isMutable, isUnsafe, lifetime, isRValue));
 
     /// <summary>Creates a lifetime type argument <see cref="TypeRef"/> wrapping <paramref name="lifetime"/>.</summary>
     public static TypeRef Lifetime(LifetimeRef lifetime) =>
@@ -1940,7 +1940,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is AliasSemanticType al)
         {
-            string prefix = al.IsUnsafe ? "*" : "&";
+            string prefix = al.IsUnsafe ? (al.IsRValue ? "**" : "*") : (al.IsRValue ? "&&" : "&");
             string mutPrefix = al.IsMutable ? "mut " : string.Empty;
             string lt = !al.IsUnsafe && al.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param
                 ? al.Lifetime.ToDisplayString(context) + " "
@@ -2057,7 +2057,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is AliasSemanticType aliasLabel)
         {
-            string prefix = aliasLabel.IsUnsafe ? "*" : "&";
+            string prefix = aliasLabel.IsUnsafe ? (aliasLabel.IsRValue ? "**" : "*") : (aliasLabel.IsRValue ? "&&" : "&");
             string lt = !aliasLabel.IsUnsafe && aliasLabel.Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param ? aliasLabel.Lifetime.ToDisplayString(context) + " " : string.Empty;
             return aliasLabel.IsMutable ? $"mut {prefix}{lt}{aliasLabel.TargetType.ToLabelString(context, scope)}" : $"{prefix}{lt}{aliasLabel.TargetType.ToLabelString(context, scope)}";
         }

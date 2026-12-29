@@ -10,7 +10,10 @@ public struct MaybeUninit<T> : Constructor<T>, ExplicitCast<T*>, ExplicitCast<T 
 
     public func Uninit() -> MaybeUninit<T>
     {
-        return new MaybeUninit<T> { initialized = false, value = default };
+        unsafe
+        {
+            return new MaybeUninit<T> { initialized = false, value = Uninit::<T>() };
+        }
     }
 
     func Constructor.Init(this mut&, val: T) -> ()

@@ -1,0 +1,71 @@
+using Std.Collections;
+
+namespace Std.Runtime.Reflection;
+
+/// Deterministic 128-bit module global identifier computed from the canonical identity tuple.
+public struct ModuleGlobalId : Equality<Bool, ModuleGlobalId>
+{
+    public lo: UInt64;
+    public hi: UInt64;
+
+    public func IsZero(this&) -> Bool => lo == 0 && hi == 0;
+
+    func Equality.Equality(this, rhs: ModuleGlobalId) -> Bool =>
+        this.lo == rhs.lo && this.hi == rhs.hi;
+}
+
+/// Read-only module descriptor borrowing slices/strings for module lifetime 'm.
+public struct ModuleInfo<'m>
+{
+    public name: Str&'m;
+    public version: Str&'m;
+    public targetTriple: Str&'m;
+    public abiVersion: UInt32;
+    public types: TypeInfo[]&'m;
+    public functions: FunctionInfo<'m>[]&'m;
+    public globals: GlobalInfo<'m>[]&'m;
+    public globalIdLo: UInt64;
+    public globalIdHi: UInt64;
+
+    public Name: Str&'m => name;
+    public Version: Str&'m => version;
+    public TargetTriple: Str&'m => targetTriple;
+    public AbiVersion: UInt32 => abiVersion;
+    public Types: TypeInfo[]&'m => types;
+    public Functions: FunctionInfo<'m>[]&'m => functions;
+    public Globals: GlobalInfo<'m>[]&'m => globals;
+    public GlobalId: ModuleGlobalId => new ModuleGlobalId { lo = globalIdLo, hi = globalIdHi };
+
+    [ReflectsReadonly]
+    public func FindType(this&'m, fullName: Str&) -> Optional<TypeInfo&'m>
+    {
+        for (let (i, t) in types.Enumerate())
+        {
+            if (t.FullName.Equals(fullName))
+                return Optional<TypeInfo&'m>.Some(&types[i]);
+        }
+        return Optional<TypeInfo&'m>.None;
+    }
+
+    [ReflectsReadonly]
+    public func FindFunction(this&'m, targetName: Str&) -> Optional<FunctionInfo<'m>>
+    {
+        for (let f in functions)
+        {
+            if (f.Name.Equals(targetName))
+                return Optional<FunctionInfo<'m>>.Some(f);
+        }
+        return Optional<FunctionInfo<'m>>.None;
+    }
+
+    [ReflectsReadonly]
+    public func FindGlobal(this&'m, targetName: Str&) -> Optional<GlobalInfo<'m>>
+    {
+        for (let g in globals)
+        {
+            if (g.Name.Equals(targetName))
+                return Optional<GlobalInfo<'m>>.Some(g);
+        }
+        return Optional<GlobalInfo<'m>>.None;
+    }
+}

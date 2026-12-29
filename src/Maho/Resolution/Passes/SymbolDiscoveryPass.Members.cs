@@ -85,7 +85,7 @@ internal sealed partial class SymbolDiscoveryPass
     /// <summary>
     /// Discovers a property symbol, resolves its flags, explicit trait qualification, and getter/setter accessor bodies.
     /// </summary>
-    private void ResolvePropertyDeclaration(MemberPropertyDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType = null)
+    private void ResolvePropertyDeclaration(MemberPropertyDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType = null, NamespaceTrieNode? containingNamespace = null)
     {
         bool hasBacking = declaration.Body.Accessors.Count > 0;
         foreach (var a in declaration.Body.Accessors)
@@ -104,6 +104,12 @@ internal sealed partial class SymbolDiscoveryPass
 
         var symbol = context.CreatePropertySymbol(enclosingScope, propNamePart, containingType, hasBacking, declaration);
         symbol.Flags = ResolveFunctionFlags(declaration.Modifiers);
+        if (containingType is null && containingNamespace is not null)
+        {
+            symbol.ContainingNamespace = containingNamespace;
+            symbol.Flags |= FunctionFlags.Static;
+            containingNamespace.RegisterSymbol(symbol);
+        }
         symbol.GetterFlags = symbol.Flags;
         symbol.SetterFlags = symbol.Flags;
 
@@ -129,6 +135,8 @@ internal sealed partial class SymbolDiscoveryPass
         foreach (var accessor in declaration.Body.Accessors)
         {
             var accFlags = accessor.Modifiers.Count > 0 ? ResolveFunctionFlags(accessor.Modifiers) : symbol.Flags;
+            if (containingType is null && containingNamespace is not null)
+                accFlags |= FunctionFlags.Static;
             if (accessor.Kind == PropertyAccessorKind.Get)
                 symbol.GetterFlags = accFlags;
             else if (accessor.Kind == PropertyAccessorKind.Set)

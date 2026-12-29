@@ -840,6 +840,30 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var (opHandle, unwrappedOp, operandType, operandTypeSym, ownedScope, targetConfs) in operandData)
             {
+                // Generic type parameter bounds (e.g. `where T : ImplicitCast<TResult>`).
+                if (operandTypeSym is GenericParameterSymbol gpSym && gpSym.Constraints.Count > 0)
+                {
+                    var expandedConstraints = ExpandTraitConstraints(gpSym.Constraints, operandType);
+                    var ifaceMethod = context.GetMethodSymbol(candidate.MethodHandle);
+                    foreach (var constraint in expandedConstraints)
+                    {
+                        if (constraint.Handle is not { } cH || context.UnwrapAlias(cH) != candidate.TraitHandle)
+                            continue;
+                        if (ifaceMethod is null || ifaceMethod.Parameters.Count != 1)
+                            continue;
+                        var typeArgsGp = BuildTraitSubstitutionMap(ifaceSym, constraint);
+                        var paramSymGp = context.GetParameterSymbol(ifaceMethod.Parameters[0]);
+                        var effParamGp = SubstituteTypeRef(paramSymGp?.Type ?? TypeRef.Unresolved, typeArgsGp);
+                        var effRetGp = SubstituteTypeRef(ifaceMethod.ReturnType, typeArgsGp);
+                        if (MatchesCastParameter(effParamGp, from, paramSymGp, includePointeeOperands) &&
+                            (to.Equals(effRetGp) || to.IsAssignableFrom(effRetGp, context)))
+                        {
+                            castMethod = ifaceMethod;
+                            return true;
+                        }
+                    }
+                }
+
                 Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym, opHandle, unwrapReferenceOperand: includePointeeOperands);
 
                 var candidateScopes = new List<(Scope Scope, Dictionary<SymbolHandle, TypeRef>? TypeArgs)>

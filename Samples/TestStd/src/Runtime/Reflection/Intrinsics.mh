@@ -1,0 +1,49 @@
+namespace Std.Runtime.Reflection;
+
+/// Runtime type kind matching EishoCodec.TypeKind.
+public enum TypeKind with UInt8
+{
+    Struct = 0,
+    Class = 1,
+    Trait = 2,
+    Attribute = 3,
+    Union = 4,
+    Enum = 5,
+}
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.LookupName()")]
+internal func ReflectionLookupName<'m>(typeId: UInt64) -> Str&'m;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.LookupFullName()")]
+internal func ReflectionLookupFullName<'m>(typeId: UInt64) -> Str&'m;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.LookupNamespace()")]
+internal func ReflectionLookupNamespace<'m>(typeId: UInt64) -> Str&'m;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.LookupKind()")]
+internal func ReflectionLookupKind(typeId: UInt64) -> TypeKind;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.LookupFields()")]
+internal func ReflectionLookupFields<'m>(typeId: UInt64) -> FieldInfo<'m>[]&'m;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.LookupMethods()")]
+internal func ReflectionLookupMethods<'m>(typeId: UInt64) -> FunctionInfo<'m>[]&'m;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.LookupTypeById()")]
+internal func ReflectionLookupTypeById<'m>(typeId: UInt64) -> Optional<TypeInfo&'m>;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.ModuleCount()")]
+internal func ReflectionModuleCount() -> NUInt;
+
+[ReflectsReadonly]
+[IntrinsicFunction("Reflection.ModuleInfoPtrAt()")]
+internal func ReflectionModuleInfoPtrAt(index: NUInt) -> NUInt;
+

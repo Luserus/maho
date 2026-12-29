@@ -1023,7 +1023,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                     }
 
                     var arg = app.Arguments[0];
-                    string? literalValue = ExtractLiteralString(arg);
+                    string? literalValue = ExtractLiteralString(arg, symbol.EnclosingScope);
 
                     if (literalValue is null)
                     {
@@ -1062,7 +1062,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                     if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicTypeAttribute, candidateAttr))
                         continue;
 
-                    if (app.Arguments.Count == 1 && ExtractLiteralString(app.Arguments[0]) == literal)
+                    if (app.Arguments.Count == 1 && ExtractLiteralString(app.Arguments[0], symbol.EnclosingScope) == literal)
                         result.Add((symbol, app));
                 }
             }
@@ -1072,15 +1072,32 @@ internal sealed partial class IntrinsicDiscoveryPass
     }
 
     /// <summary>
-    /// Extracts the decoded string value from a string literal or <c>nameof</c> expression, or <c>null</c> if not a constant name/string.
+    /// Extracts the decoded string value from a string literal, <c>nameof</c> expression, or compile-time string constant,
+    /// or <see langword="null"/> if not a constant name/string.
     /// </summary>
-    private static string? ExtractLiteralString(Expression expression)
+    private string? ExtractLiteralString(Expression expression, Scope? scope = null)
     {
         if (expression is LiteralExpression lit && lit.Literal.Kind is TokenKind.String or TokenKind.SuffixedString)
             return LiteralEscapeParser.Parse(lit.Literal).DecodedValue;
 
         if (expression is NameofExpression nameofExpr && nameofExpr.Argument is NamedExpression named)
             return named.Identifier.Value;
+
+        if (scope is not null)
+        {
+            var prevPath = context.CurrentTreeFilePath;
+            context.CurrentTreeFilePath = expression.GetSource()?.FilePath;
+            try
+            {
+                var folded = Passes.ConstantFoldingPass.EvaluateWithoutTypes(expression, scope, context);
+                if (folded.Kind == ConstantValueKind.Str)
+                    return folded.AsStr;
+            }
+            finally
+            {
+                context.CurrentTreeFilePath = prevPath;
+            }
+        }
 
         return null;
     }

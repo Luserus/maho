@@ -55,8 +55,20 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ? context.GetSymbol(parentHandle)
             : null;
 
-        for (int i = 0; i < locals.Count; i++)
-            ResolveVariable(locals[i], locals[i].Syntax);
+        var prevTreePath = context.CurrentTreeFilePath;
+        try
+        {
+            for (int i = 0; i < locals.Count; i++)
+            {
+                if (locals[i].Syntax?.GetSource()?.FilePath is { } localPath)
+                    context.CurrentTreeFilePath = localPath;
+                ResolveVariable(locals[i], locals[i].Syntax);
+            }
+        }
+        finally
+        {
+            context.CurrentTreeFilePath = prevTreePath;
+        }
 
         ResolveBodyOnce(body, bodyScope, callableHandle);
     }
@@ -160,13 +172,13 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         foreach (var constant in context.ConstantSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(constant));
+            context.CurrentTreeFilePath = constant.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(constant));
             ResolveConstant(constant);
         }
 
         foreach (var local in context.LocalVariableSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(local));
+            context.CurrentTreeFilePath = local.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(local));
             ResolveVariable(local, local.Syntax);
         }
 
@@ -251,7 +263,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         foreach (var local in context.SinkLocalVariableSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(local));
+            context.CurrentTreeFilePath = local.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(local));
             ResolveVariable(local, local.Syntax);
         }
 
@@ -425,7 +437,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         ApplyImplicitBases(symbol, syntax);
         ValidateCallableImplementation(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
 
-        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope);
+        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ResolutionContext.GetHandle(symbol));
         ResolveGenericParameterDeclarations(syntax.Name, symbol.GenericParameters, scope);
 
         if (symbol is ISumTypeSymbol sumType)
@@ -1160,7 +1172,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         ApplyImplicitBases(symbol, syntax);
         ValidateCallableImplementation(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
 
-        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope);
+        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ResolutionContext.GetHandle(symbol));
         ResolveGenericParameterDeclarations(syntax.Name, symbol.GenericParameters, scope);
 
         if (symbol is ISumTypeSymbol sumType)
@@ -1227,7 +1239,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 scope.UsingNamespaces.Add(childNs);
         }
 
-        ResolveTypeConstraints(symbol.Syntax.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes);
+        ResolveTypeConstraints(symbol.Syntax.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes, ownerHandle: ResolutionContext.GetHandle(symbol));
         ResolveGenericParameterDeclarations(symbol.Syntax.Name, symbol.GenericParameters, scope);
 
         bool isOwnedByTrait = symbol.ContainingSymbol is { } csH &&
@@ -1733,7 +1745,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         if (ext.Syntax.Constraints.Count > 0)
         {
-            ResolveTypeConstraints(ext.Syntax.Constraints, ext.GenericParameters, ext.Scope);
+            ResolveTypeConstraints(ext.Syntax.Constraints, ext.GenericParameters, ext.Scope, ownerHandle: ResolutionContext.GetHandle(ext));
         }
 
         var resolvedTarget = ResolveType(ext.Syntax.TargetType, ext.Scope, allowInference: false, allowAlias: AliasAllowance.All);

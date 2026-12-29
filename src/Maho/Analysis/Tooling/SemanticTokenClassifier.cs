@@ -617,7 +617,8 @@ internal sealed class SemanticTokenClassifier
 
             case TypeConstraintClause tcc:
                 AddToken(tcc.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
-                AddToken(tcc.GenericParameter.Name, "typeParameter", priority: 105);
+                if (tcc.GenericParameter is not null)
+                    AddToken(tcc.GenericParameter.Name, "typeParameter", priority: 105);
                 foreach (var c in tcc.Constraints)
                     CollectAstDeclarationsAndKeywords(c);
                 return;
@@ -932,7 +933,10 @@ internal sealed class SemanticTokenClassifier
             switch (node)
             {
                 case IdentifierNameExpression idExpr:
-                    if (idExpr.Identifier.MatchingKind is not MatchingKeywordKind.This)
+                    if (idExpr.Identifier.MatchingKind is MatchingKeywordKind.This ||
+                        IsContextualPropertyKeyword(idExpr, handle, symbol))
+                        AddToken(idExpr.Identifier, "keyword", priority: 120);
+                    else
                         AddToken(idExpr.Identifier, tokenType, modifiers, priority: 120);
                     break;
 
@@ -1056,6 +1060,31 @@ internal sealed class SemanticTokenClassifier
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="idExpr"/> refers to the contextual <c>value</c> setter parameter
+    /// or the contextual <c>field</c> backing field inside a property accessor.
+    /// </summary>
+    private bool IsContextualPropertyKeyword(IdentifierNameExpression idExpr, SymbolHandle handle, Symbol? symbol)
+    {
+        if (idExpr.Identifier.IsEscapedIdentifier)
+            return false;
+
+        return idExpr.Identifier.MatchingKind switch
+        {
+            MatchingKeywordKind.Value when symbol is ParameterSymbol ps &&
+                ps.ContainingSymbol is { } parentH &&
+                context.GetSymbol(parentH) is PropertySymbol prop &&
+                prop.SetterValueParameter == handle => true,
+
+            MatchingKeywordKind.Field when symbol is FieldSymbol fs &&
+                fs.Parent is { } parentH &&
+                context.GetSymbol(parentH) is PropertySymbol prop &&
+                prop.BackingField == handle => true,
+
+            _ => false
+        };
     }
 
     /// <summary> Emits a token for the leaf callee identifier when the callee expression lacks its own tighter symbol binding. </summary>

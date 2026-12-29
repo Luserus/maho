@@ -1,508 +1,567 @@
 using Std.Runtime;
 using Std.Text;
 
-namespace Std.IO;
+namespace Std.IO.Console;
 
-public struct Console
+internal static mut stdinBacking: StreamReader = new StreamReader
 {
-    internal static mut stdinBacking: StreamReader = new StreamReader
+    handle = 0,
+    isOpen = false,
+    ownsHandle = false
+};
+
+internal static mut stdoutBacking: StreamWriter = new StreamWriter
+{
+    handle = 0,
+    isOpen = false,
+    ownsHandle = false
+};
+
+internal static mut stderrBacking: StreamWriter = new StreamWriter
+{
+    handle = 0,
+    isOpen = false,
+    ownsHandle = false
+};
+
+internal static mut inCustom: Bool = false;
+internal static mut outCustom: Bool = false;
+internal static mut errCustom: Bool = false;
+
+internal func EnsureStdReader(target: StreamReader mut&, kind: StreamKind) -> StreamReader mut&
+{
+    if (!target->isOpen)
     {
-        handle = 0,
-        stdKind = StreamKind.Stdin,
-        isOpen = false,
-        ownsHandle = false
-    };
-
-    internal static mut stdoutBacking: StreamWriter = new StreamWriter
-    {
-        handle = 0,
-        stdKind = StreamKind.Stdout,
-        isOpen = false,
-        ownsHandle = false
-    };
-
-    internal static mut stderrBacking: StreamWriter = new StreamWriter
-    {
-        handle = 0,
-        stdKind = StreamKind.Stderr,
-        isOpen = false,
-        ownsHandle = false
-    };
-
-    public static Stdin: StreamReader mut& = &Console.stdinBacking;
-    public static Stdout: StreamWriter mut& = &Console.stdoutBacking;
-    public static Stderr: StreamWriter mut& = &Console.stderrBacking;
-
-    internal static mut inBacking: Reader mut& = Console.Stdin;
-    internal static mut outBacking: Writer mut& = Console.Stdout;
-    internal static mut errBacking: Writer mut& = Console.Stderr;
-
-    public static In: Reader mut&
-    {
-        get => Console.inBacking;
-        set => Console.inBacking = value;
-    }
-
-    public static Out: Writer mut&
-    {
-        get => Console.outBacking;
-        set 
+        unsafe
         {
-            Console.outBacking.Flush();
-            Console.outBacking = value; 
-        }
-    }
-
-    public static Err: Writer mut&
-    {
-        get => Console.errBacking;
-        set 
-        {
-            Console.errBacking.Flush();
-            Console.errBacking = value; 
-        }
-    }
-
-    internal func WriteSliceAll(writer: Writer mut&, bytes: UInt8[]&) -> Result<(), IoError>
-    {
-        let totalLen: NUInt = bytes.Length;
-        if (totalLen == 0)
-            return Result<(), IoError>.Ok(());
-
-        let mut total: NUInt = 0;
-        while (total < totalLen)
-        {
-            let wRes: Result<NUInt, IoError> = if (total == 0)
+            let mut h: NUInt = 0;
+            if (SysStdHandle(kind, (&h) as NUInt mut*) == SysError.Ok)
             {
-                writer.Write(bytes)
+                target->handle = h;
+                target->isOpen = true;
             }
-            else
-            {
-                unsafe
-                {
-                    let basePtr: Struct* = (bytes as UInt8*) as Struct*;
-                    let remPtr: UInt8* = PtrByteOffset(basePtr, total) as UInt8*;
-                    let remSlice: UInt8[]& = Slice<UInt8>.FromRawParts(remPtr, totalLen - total);
-                    writer->Write(remSlice)
-                }
-            };
-
-            let step: Result<NUInt, IoError> = match (wRes)
-            {
-                Ok(n) =>
-                {
-                    if (n == 0)
-                        Result<NUInt, IoError>.Err(new IoError { kind = SysError.IoError })
-                    else
-                        Result<NUInt, IoError>.Ok(n)
-                },
-                Err(e) => Result<NUInt, IoError>.Err(e)
-            };
-
-            match (step)
-            {
-                Ok(n) =>
-                {
-                    total = total + n;
-                },
-                Err(e) =>
-                {
-                    return Result<(), IoError>.Err(e);
-                }
-            };
         }
+    }
+    return target;
+}
 
+internal func EnsureStdWriter(target: StreamWriter mut&, kind: StreamKind) -> StreamWriter mut&
+{
+    if (!target->isOpen)
+    {
+        unsafe
+        {
+            let mut h: NUInt = 0;
+            if (SysStdHandle(kind, (&h) as NUInt mut*) == SysError.Ok)
+            {
+                target->handle = h;
+                target->isOpen = true;
+            }
+        }
+    }
+    return target;
+}
+
+public static Stdin: StreamReader mut&
+{
+    get => EnsureStdReader(&stdinBacking, StreamKind.Stdin);
+}
+
+public static Stdout: StreamWriter mut&
+{
+    get => EnsureStdWriter(&stdoutBacking, StreamKind.Stdout);
+}
+
+public static Stderr: StreamWriter mut&
+{
+    get => EnsureStdWriter(&stderrBacking, StreamKind.Stderr);
+}
+
+internal static mut inBacking: Reader mut& = &stdinBacking;
+internal static mut outBacking: Writer mut& = &stdoutBacking;
+internal static mut errBacking: Writer mut& = &stderrBacking;
+
+public static In: Reader mut&
+{
+    get
+    {
+        if (!inCustom)
+            EnsureStdReader(&stdinBacking, StreamKind.Stdin);
+        return inBacking;
+    }
+    set
+    {
+        inBacking = value;
+        inCustom = true;
+    }
+}
+
+public static Out: Writer mut&
+{
+    get
+    {
+        if (!outCustom)
+            EnsureStdWriter(&stdoutBacking, StreamKind.Stdout);
+        return outBacking;
+    }
+    set
+    {
+        if (outCustom || stdoutBacking.isOpen)
+            outBacking.Flush();
+        outBacking = value;
+        outCustom = true;
+    }
+}
+
+public static Err: Writer mut&
+{
+    get
+    {
+        if (!errCustom)
+            EnsureStdWriter(&stderrBacking, StreamKind.Stderr);
+        return errBacking;
+    }
+    set
+    {
+        if (errCustom || stderrBacking.isOpen)
+            errBacking.Flush();
+        errBacking = value;
+        errCustom = true;
+    }
+}
+
+internal func WriteSliceAll(writer: Writer mut&, bytes: UInt8[]&) -> Result<(), IoError>
+{
+    let totalLen: NUInt = bytes.Length;
+    if (totalLen == 0)
         return Result<(), IoError>.Ok(());
-    }
 
-    internal func IsHandleRedirected(reader: StreamReader mut&) -> Bool
+    let mut total: NUInt = 0;
+    while (total < totalLen)
     {
-        let hRes: Result<NUInt, IoError> = reader.EnsureHandle();
-        return match (hRes)
+        let wRes: Result<NUInt, IoError> = if (total == 0)
         {
-            Ok(h) =>
-            {
-                unsafe
-                {
-                    let mut isTty: Bool = false;
-                    let err: SysError = SysIsTerminal(h, (&isTty) as Bool mut*);
-                    match (err)
-                    {
-                        Ok => !isTty,
-                        _ => false
-                    }
-                }
-            },
-            Err(_) => false
-        };
-    }
-
-    internal func IsWriterRedirected(writer: StreamWriter mut&) -> Bool
-    {
-        let hRes: Result<NUInt, IoError> = writer.EnsureHandle();
-        return match (hRes)
+            writer.Write(bytes)
+        }
+        else
         {
-            Ok(h) =>
-            {
-                unsafe
-                {
-                    let mut isTty: Bool = false;
-                    let err: SysError = SysIsTerminal(h, (&isTty) as Bool mut*);
-                    match (err)
-                    {
-                        Ok => !isTty,
-                        _ => false
-                    }
-                }
-            },
-            Err(_) => false
-        };
-    }
-
-    public static IsInputRedirected: Bool => Console.IsHandleRedirected(Console.Stdin);
-    public static IsOutputRedirected: Bool => Console.IsWriterRedirected(Console.Stdout);
-    public static IsErrorRedirected: Bool => Console.IsWriterRedirected(Console.Stderr);
-
-    // ---- Stream Redirection ----
-
-    public func ResetStreams() -> ()
-    {
-        Console.Out.Flush();
-        Console.Err.Flush();
-        Console.inBacking = Console.Stdin;
-        Console.outBacking = Console.Stdout;
-        Console.errBacking = Console.Stderr;
-    }
-
-    // ---- Standard Output ----
-
-    internal func WriteLineBytes(writer: Writer mut&, bytes: UInt8[]&) -> Result<(), IoError>
-    {
-        if (bytes.Length < 256)
-        {
-            let mut raw: StackBuf256 = StackBuf256.Zero();
             unsafe
             {
-                let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
-                fb.WriteBytes(bytes);
-                fb.WriteByte(10);
-                return Console.WriteSliceAll(writer, fb as UInt8[]&);
+                let basePtr: Struct* = (bytes as UInt8*) as Struct*;
+                let remPtr: UInt8* = PtrByteOffset(basePtr, total) as UInt8*;
+                let remSlice: UInt8[]& = Slice<UInt8>.FromRawParts(remPtr, totalLen - total);
+                writer->Write(remSlice)
             }
-        }
+        };
 
-        let r: Result<(), IoError> = Console.WriteSliceAll(writer, bytes);
-        return match (r)
+        let step: Result<NUInt, IoError> = match (wRes)
         {
-            Ok(_) => Console.WriteSliceAll(writer, "\n" as UInt8[]&),
-            Err(e) => Result<(), IoError>.Err(e)
+            Ok(n) =>
+            {
+                if (n == 0)
+                    Result<NUInt, IoError>.Err(new IoError { kind = SysError.IoError })
+                else
+                    Result<NUInt, IoError>.Ok(n)
+            },
+            Err(e) => Result<NUInt, IoError>.Err(e)
+        };
+
+        match (step)
+        {
+            Ok(n) =>
+            {
+                total = total + n;
+            },
+            Err(e) =>
+            {
+                return Result<(), IoError>.Err(e);
+            }
         };
     }
 
-    public func WriteBytes(bytes: UInt8[]&) -> Result<(), IoError>
-    {
-        return Console.WriteSliceAll(Console.Out, bytes);
-    }
+    return Result<(), IoError>.Ok(());
+}
 
-    public func Write(text: Str&) -> Result<(), IoError>
+internal func IsHandleRedirected(reader: StreamReader mut&) -> Bool
+{
+    if (!reader->isOpen)
+        return false;
+    unsafe
     {
-        return Console.WriteSliceAll(Console.Out, text as UInt8[]&);
+        let mut isTty: Bool = false;
+        let err: SysError = SysIsTerminal(reader->handle, (&isTty) as Bool mut*);
+        return match (err)
+        {
+            Ok => !isTty,
+            _ => false
+        };
     }
+}
 
-    public func Write(text: String&) -> Result<(), IoError>
+internal func IsWriterRedirected(writer: StreamWriter mut&) -> Bool
+{
+    if (!writer->isOpen)
+        return false;
+    unsafe
     {
-        return Console.WriteSliceAll(Console.Out, text as UInt8[]&);
+        let mut isTty: Bool = false;
+        let err: SysError = SysIsTerminal(writer->handle, (&isTty) as Bool mut*);
+        return match (err)
+        {
+            Ok => !isTty,
+            _ => false
+        };
     }
+}
 
-    public func Write(value: Bool) -> Result<(), IoError>
-    {
-        if (value)
-            return Console.Write("true");
-        return Console.Write("false");
-    }
+public static IsInputRedirected: Bool => IsHandleRedirected(Stdin);
+public static IsOutputRedirected: Bool => IsWriterRedirected(Stdout);
+public static IsErrorRedirected: Bool => IsWriterRedirected(Stderr);
 
-    public func Write<T>(value: T) -> Result<(), IoError> where T : Display
+// ---- Stream Redirection ----
+
+public func ResetStreams() -> ()
+{
+    if (outCustom || stdoutBacking.isOpen)
+        outBacking.Flush();
+    if (errCustom || stderrBacking.isOpen)
+        errBacking.Flush();
+    inBacking = &stdinBacking;
+    outBacking = &stdoutBacking;
+    errBacking = &stderrBacking;
+    inCustom = false;
+    outCustom = false;
+    errCustom = false;
+}
+
+// ---- Standard Output ----
+
+internal func WriteLineBytes(writer: Writer mut&, bytes: UInt8[]&) -> Result<(), IoError>
+{
+    if (bytes.Length < 256)
     {
         let mut raw: StackBuf256 = StackBuf256.Zero();
         unsafe
         {
             let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
-            value.Format(&fb);
-            return Console.WriteSliceAll(Console.Out, fb as UInt8[]&);
-        }
-    }
-
-    public func WriteLine(text: Str&) -> Result<(), IoError>
-    {
-        return Console.WriteLineBytes(Console.Out, text as UInt8[]&);
-    }
-
-    public func WriteLine(text: String&) -> Result<(), IoError>
-    {
-        return Console.WriteLineBytes(Console.Out, text as UInt8[]&);
-    }
-
-    public func WriteLine(value: Bool) -> Result<(), IoError>
-    {
-        if (value)
-            return Console.WriteLine("true");
-        return Console.WriteLine("false");
-    }
-
-    public func WriteLine<T>(value: T) -> Result<(), IoError> where T : Display
-    {
-        let mut raw: StackBuf256 = StackBuf256.Zero();
-        unsafe
-        {
-            let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
-            value.Format(&fb);
+            fb.WriteBytes(bytes);
             fb.WriteByte(10);
-            return Console.WriteSliceAll(Console.Out, fb as UInt8[]&);
+            return WriteSliceAll(writer, fb as UInt8[]&);
         }
     }
 
-    public func WriteLine() -> Result<(), IoError>
+    let r: Result<(), IoError> = WriteSliceAll(writer, bytes);
+    return match (r)
     {
-        return Console.Write("\n");
+        Ok(_) => WriteSliceAll(writer, "\n" as UInt8[]&),
+        Err(e) => Result<(), IoError>.Err(e)
+    };
+}
+
+public func WriteBytes(bytes: UInt8[]&) -> Result<(), IoError>
+{
+    return WriteSliceAll(Out, bytes);
+}
+
+public func Write(text: Str&) -> Result<(), IoError>
+{
+    return WriteSliceAll(Out, text as UInt8[]&);
+}
+
+public func Write(text: String&) -> Result<(), IoError>
+{
+    return WriteSliceAll(Out, text as UInt8[]&);
+}
+
+public func Write(value: Bool) -> Result<(), IoError>
+{
+    if (value)
+        return Write("true");
+    return Write("false");
+}
+
+public func Write<T>(value: T) -> Result<(), IoError> where T : Display
+{
+    let mut raw: StackBuf256 = StackBuf256.Zero();
+    unsafe
+    {
+        let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
+        value.Format(&fb);
+        return WriteSliceAll(Out, fb as UInt8[]&);
     }
+}
 
-    public func Flush() -> Result<(), IoError>
+public func WriteLine(text: Str&) -> Result<(), IoError>
+{
+    return WriteLineBytes(Out, text as UInt8[]&);
+}
+
+public func WriteLine(text: String&) -> Result<(), IoError>
+{
+    return WriteLineBytes(Out, text as UInt8[]&);
+}
+
+public func WriteLine(value: Bool) -> Result<(), IoError>
+{
+    if (value)
+        return WriteLine("true");
+    return WriteLine("false");
+}
+
+public func WriteLine<T>(value: T) -> Result<(), IoError> where T : Display
+{
+    let mut raw: StackBuf256 = StackBuf256.Zero();
+    unsafe
     {
-        return Console.Out.Flush();
+        let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
+        value.Format(&fb);
+        fb.WriteByte(10);
+        return WriteSliceAll(Out, fb as UInt8[]&);
     }
+}
 
-    // ---- Standard Error ----
+public func WriteLine() -> Result<(), IoError>
+{
+    return Write("\n");
+}
 
-    public func ErrorWriteBytes(bytes: UInt8[]&) -> Result<(), IoError>
+public func Flush() -> Result<(), IoError>
+{
+    return Out.Flush();
+}
+
+// ---- Standard Error ----
+
+public func ErrorWriteBytes(bytes: UInt8[]&) -> Result<(), IoError>
+{
+    return WriteSliceAll(Err, bytes);
+}
+
+public func ErrorWrite(text: Str&) -> Result<(), IoError>
+{
+    return WriteSliceAll(Err, text as UInt8[]&);
+}
+
+public func ErrorWrite(text: String&) -> Result<(), IoError>
+{
+    return WriteSliceAll(Err, text as UInt8[]&);
+}
+
+public func ErrorWrite(value: Bool) -> Result<(), IoError>
+{
+    if (value)
+        return ErrorWrite("true");
+    return ErrorWrite("false");
+}
+
+public func ErrorWrite<T>(value: T) -> Result<(), IoError> where T : Display
+{
+    let mut raw: StackBuf256 = StackBuf256.Zero();
+    unsafe
     {
-        return Console.WriteSliceAll(Console.Err, bytes);
+        let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
+        value.Format(&fb);
+        return WriteSliceAll(Err, fb as UInt8[]&);
     }
+}
 
-    public func ErrorWrite(text: Str&) -> Result<(), IoError>
+public func ErrorWriteLine(text: Str&) -> Result<(), IoError>
+{
+    return WriteLineBytes(Err, text as UInt8[]&);
+}
+
+public func ErrorWriteLine(text: String&) -> Result<(), IoError>
+{
+    return WriteLineBytes(Err, text as UInt8[]&);
+}
+
+public func ErrorWriteLine(value: Bool) -> Result<(), IoError>
+{
+    if (value)
+        return ErrorWriteLine("true");
+    return ErrorWriteLine("false");
+}
+
+public func ErrorWriteLine<T>(value: T) -> Result<(), IoError> where T : Display
+{
+    let mut raw: StackBuf256 = StackBuf256.Zero();
+    unsafe
     {
-        return Console.WriteSliceAll(Console.Err, text as UInt8[]&);
+        let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
+        value.Format(&fb);
+        fb.WriteByte(10);
+        return WriteSliceAll(Err, fb as UInt8[]&);
     }
+}
 
-    public func ErrorWrite(text: String&) -> Result<(), IoError>
-    {
-        return Console.WriteSliceAll(Console.Err, text as UInt8[]&);
-    }
+public func ErrorWriteLine() -> Result<(), IoError>
+{
+    return ErrorWrite("\n");
+}
 
-    public func ErrorWrite(value: Bool) -> Result<(), IoError>
-    {
-        if (value)
-            return Console.ErrorWrite("true");
-        return Console.ErrorWrite("false");
-    }
+public func FlushError() -> Result<(), IoError>
+{
+    return Err.Flush();
+}
 
-    public func ErrorWrite<T>(value: T) -> Result<(), IoError> where T : Display
+// ---- Standard Input ----
+
+public func Read(buf: UInt8[] mut&) -> Result<NUInt, IoError>
+{
+    return In.Read(buf);
+}
+
+public func ReadByte() -> UInt8?
+{
+    let mut b: UInt8 = 0;
+    unsafe
     {
-        let mut raw: StackBuf256 = StackBuf256.Zero();
-        unsafe
+        let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut((&b) as UInt8 mut*, 1);
+        let rRes: Result<NUInt, IoError> = In.Read(slice);
+        return match (rRes)
         {
-            let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
-            value.Format(&fb);
-            return Console.WriteSliceAll(Console.Err, fb as UInt8[]&);
-        }
+            Ok(n) =>
+            {
+                if (n == 0)
+                    Optional<UInt8>.None
+                else
+                    Optional<UInt8>.Some(b)
+            },
+            Err(_) => Optional<UInt8>.None
+        };
     }
+}
 
-    public func ErrorWriteLine(text: Str&) -> Result<(), IoError>
+public func TryReadLine() -> Result<String?, IoError>
+{
+    let mut line: String = new String();
+    let mut sawAny: Bool = false;
+    let mut done: Bool = false;
+    let mut readErr: SysError = SysError.Ok;
+    let mut b: UInt8 = 0;
+
+    while (!done)
     {
-        return Console.WriteLineBytes(Console.Err, text as UInt8[]&);
-    }
-
-    public func ErrorWriteLine(text: String&) -> Result<(), IoError>
-    {
-        return Console.WriteLineBytes(Console.Err, text as UInt8[]&);
-    }
-
-    public func ErrorWriteLine(value: Bool) -> Result<(), IoError>
-    {
-        if (value)
-            return Console.ErrorWriteLine("true");
-        return Console.ErrorWriteLine("false");
-    }
-
-    public func ErrorWriteLine<T>(value: T) -> Result<(), IoError> where T : Display
-    {
-        let mut raw: StackBuf256 = StackBuf256.Zero();
-        unsafe
-        {
-            let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
-            value.Format(&fb);
-            fb.WriteByte(10);
-            return Console.WriteSliceAll(Console.Err, fb as UInt8[]&);
-        }
-    }
-
-    public func ErrorWriteLine() -> Result<(), IoError>
-    {
-        return Console.ErrorWrite("\n");
-    }
-
-    public func FlushError() -> Result<(), IoError>
-    {
-        return Console.Err.Flush();
-    }
-
-    // ---- Standard Input ----
-
-    public func Read(buf: UInt8[] mut&) -> Result<NUInt, IoError>
-    {
-        return Console.In.Read(buf);
-    }
-
-    public func ReadByte() -> UInt8?
-    {
-        let mut b: UInt8 = 0;
-        unsafe
+        let rRes: Result<NUInt, IoError> = unsafe
         {
             let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut((&b) as UInt8 mut*, 1);
-            let rRes: Result<NUInt, IoError> = Console.In.Read(slice);
-            return match (rRes)
-            {
-                Ok(n) =>
-                {
-                    if (n == 0)
-                        Optional<UInt8>.None
-                    else
-                        Optional<UInt8>.Some(b)
-                },
-                Err(_) => Optional<UInt8>.None
-            };
-        }
-    }
+            In.Read(slice)
+        };
 
-    public func TryReadLine() -> Result<String?, IoError>
-    {
-        let mut line: String = new String();
-        let mut sawAny: Bool = false;
-        let mut done: Bool = false;
-        let mut readErr: SysError = SysError.Ok;
-        let mut b: UInt8 = 0;
-
-        while (!done)
+        match (rRes)
         {
-            let rRes: Result<NUInt, IoError> = unsafe
+            Ok(n) =>
             {
-                let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut((&b) as UInt8 mut*, 1);
-                Console.In.Read(slice)
-            };
-
-            match (rRes)
-            {
-                Ok(n) =>
+                if (n == 0)
                 {
-                    if (n == 0)
-                    {
-                        done = true;
-                    }
-                    else
-                    {
-                        sawAny = true;
-                        if (b == 10)
-                        {
-                            done = true;
-                        }
-                        else if (b != 13)
-                        {
-                            line.PushByte(b);
-                        }
-                    }
-                },
-                Err(e) =>
-                {
-                    readErr = e.kind;
                     done = true;
                 }
-            };
-        }
-
-        return match (readErr)
-        {
-            Ok =>
-            {
-                if (!sawAny)
-                    Result<String?, IoError>.Ok(Optional<String>.None)
                 else
-                    Result<String?, IoError>.Ok(Optional<String>.Some(line))
-            },
-            _ => Result<Optional<String>, IoError>.Err(new IoError { kind = readErr })
-        };
-    }
-
-    public func ReadLine() -> String?
-    {
-        return match (Console.TryReadLine())
-        {
-            Ok(opt) => opt,
-            Err(_) => Optional<String>.None
-        };
-    }
-
-    public func ReadLine(message: Str&) -> String?
-    {
-        Console.Write(message);
-        return Console.ReadLine();
-    }
-
-    public func ReadLineOrEmpty() -> String
-    {
-        return match (Console.ReadLine())
-        {
-            Some(line) => line,
-            None => new String()
-        };
-    }
-
-    public func TryReadToEnd() -> Result<String, IoError>
-    {
-        let mut result: String = new String();
-        let mut done: Bool = false;
-        let mut readErr: SysError = SysError.Ok;
-        let mut b: UInt8 = 0;
-
-        while (!done)
-        {
-            let rRes: Result<NUInt, IoError> = unsafe
-            {
-                let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut((&b) as UInt8 mut*, 1);
-                Console.In.Read(slice)
-            };
-
-            match (rRes)
-            {
-                Ok(n) =>
                 {
-                    if (n == 0)
+                    sawAny = true;
+                    if (b == 10)
                     {
                         done = true;
                     }
-                    else
+                    else if (b != 13)
                     {
-                        result.PushByte(b);
+                        line.PushByte(b);
                     }
-                },
-                Err(e) =>
+                }
+            },
+            Err(e) =>
+            {
+                readErr = e.kind;
+                done = true;
+            }
+        };
+    }
+
+    return match (readErr)
+    {
+        Ok =>
+        {
+            if (!sawAny)
+                Result<String?, IoError>.Ok(Optional<String>.None)
+            else
+                Result<String?, IoError>.Ok(Optional<String>.Some(line))
+        },
+        _ => Result<Optional<String>, IoError>.Err(new IoError { kind = readErr })
+    };
+}
+
+public func ReadLine() -> String?
+{
+    return match (TryReadLine())
+    {
+        Ok(opt) => opt,
+        Err(_) => Optional<String>.None
+    };
+}
+
+public func ReadLine(message: Str&) -> String?
+{
+    Write(message);
+    return ReadLine();
+}
+
+public func ReadLineOrEmpty() -> String
+{
+    return match (ReadLine())
+    {
+        Some(line) => line,
+        None => new String()
+    };
+}
+
+public func TryReadToEnd() -> Result<String, IoError>
+{
+    let mut result: String = new String();
+    let mut done: Bool = false;
+    let mut readErr: SysError = SysError.Ok;
+    let mut b: UInt8 = 0;
+
+    while (!done)
+    {
+        let rRes: Result<NUInt, IoError> = unsafe
+        {
+            let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut((&b) as UInt8 mut*, 1);
+            In.Read(slice)
+        };
+
+        match (rRes)
+        {
+            Ok(n) =>
+            {
+                if (n == 0)
                 {
-                    readErr = e.kind;
                     done = true;
                 }
-            };
-        }
-
-        return match (readErr)
-        {
-            Ok => Result<String, IoError>.Ok(result),
-            _ => Result<String, IoError>.Err(new IoError { kind = readErr })
+                else
+                {
+                    result.PushByte(b);
+                }
+            },
+            Err(e) =>
+            {
+                readErr = e.kind;
+                done = true;
+            }
         };
     }
 
-    public func ReadToEnd() -> String
+    return match (readErr)
     {
-        return match (Console.TryReadToEnd())
-        {
-            Ok(s) => s,
-            Err(_) => new String()
-        };
-    }
+        Ok => Result<String, IoError>.Ok(result),
+        _ => Result<String, IoError>.Err(new IoError { kind = readErr })
+    };
+}
+
+public func ReadToEnd() -> String
+{
+    return match (TryReadToEnd())
+    {
+        Ok(s) => s,
+        Err(_) => new String()
+    };
 }

@@ -745,6 +745,21 @@ internal sealed partial class DeclarationResolutionPass
         if (genIndexA >= 0 || genIndexB >= 0)
             return genIndexA == genIndexB;
 
+        // Safe alias &T / mut &T shares the exact ABI representation of T& / T mut&.
+        if (unwrappedA.SpecialType is AliasSemanticType { IsUnsafe: false } safeAlA &&
+            unwrappedB.SpecialType is ReferenceSemanticType refBMatch)
+        {
+            return safeAlA.IsMutable == refBMatch.IsMutable &&
+                   ParameterTypesMatch(safeAlA.TargetType, genericParamsA, refBMatch.ElementType, genericParamsB, null, null);
+        }
+
+        if (unwrappedB.SpecialType is AliasSemanticType { IsUnsafe: false } safeAlB &&
+            unwrappedA.SpecialType is ReferenceSemanticType refAMatch)
+        {
+            return safeAlB.IsMutable == refAMatch.IsMutable &&
+                   ParameterTypesMatch(refAMatch.ElementType, genericParamsA, safeAlB.TargetType, genericParamsB, null, null);
+        }
+
         // An immutable safe alias &T at call-site Foo(v) can refer to both T and &T, causing ambiguity.
         if (unwrappedA.SpecialType is AliasSemanticType aliasA && !aliasA.IsMutable)
         {
@@ -1303,9 +1318,9 @@ internal sealed partial class DeclarationResolutionPass
                     case PropertySymbol ps when ownerIsTrait || ps.Flags.HasFlag(FunctionFlags.Public):
                         bool hasGetter = ps.Syntax?.Body?.Accessors.Any(a => a.Kind == PropertyAccessorKind.Get) == true || ps.GetterFlags != FunctionFlags.None;
                         bool hasSetter = ps.Syntax?.Body?.Accessors.Any(a => a.Kind == PropertyAccessorKind.Set) == true;
-                        if (hasGetter)
+                        if (hasGetter && !ps.Flags.HasFlag(FunctionFlags.UnsafeOnly) && !ps.GetterFlags.HasFlag(FunctionFlags.UnsafeOnly))
                             CheckTypeVariance(ps.Type, GenericParameterVariance.Covariant, ps.Name.Text, ps.Syntax?.GetSpan() ?? default, ps.Syntax?.GetSource(), allowMutRefOutput: false, variances);
-                        if (hasSetter)
+                        if (hasSetter && !ps.Flags.HasFlag(FunctionFlags.UnsafeOnly) && !ps.SetterFlags.HasFlag(FunctionFlags.UnsafeOnly))
                             CheckTypeVariance(ps.Type, GenericParameterVariance.Contravariant, ps.Name.Text, ps.Syntax?.GetSpan() ?? default, ps.Syntax?.GetSource(), allowMutRefOutput: false, variances);
                         break;
 

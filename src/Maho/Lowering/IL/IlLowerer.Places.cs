@@ -132,13 +132,11 @@ internal sealed partial class IlLowerer
                     {
                         foreach (var hop in hops)
                         {
-                            var opTok = MetadataLowerer.ResolveCallableToken(s.Ctx, hop.OperatorHandle);
-                            if (opTok.IsNull)
-                                continue;
                             uint recvPtr = s.AllocTemp(bb, TypeRef.Reference(hop.WrapperType, false));
                             s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), basePlace, EilBorrowKind.EphemeralCall);
                             uint nextPtr = s.AllocTemp(bb, hop.RawReturnType);
-                            s.Body.EmitCall(bb, EilPlace.Var(nextPtr), opTok, [EilOperand.MoveVar(recvPtr)]);
+                            var hopTypeArgs = ExtractWrapperTypeArgs(hop.WrapperType);
+                            EmitResolvedCall(s, bb, EilPlace.Var(nextPtr), hop.OperatorHandle, [EilOperand.MoveVar(recvPtr)], hopTypeArgs);
                             s.Body.EmitBorrowEnd(bb, recvPtr);
                             bool isRaw = hop.RawReturnType.SpecialType is PointerSemanticType;
                             basePlace = EilPlace.Var(nextPtr, isRaw ? EilPlaceProj.DerefPtr() : EilPlaceProj.DerefRef());

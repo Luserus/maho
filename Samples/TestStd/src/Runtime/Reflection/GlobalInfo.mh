@@ -1,0 +1,20 @@
+namespace Std.Runtime.Reflection;
+
+/// Read-only global variable descriptor borrowing string/type views for module lifetime 'm.
+public struct GlobalInfo<'m>
+{
+    public name: Str&'m;
+    public ns: Str&'m;
+    public flags: UInt32;
+    public typeId: UInt64;
+    public address: NUInt;
+
+    public Name: Str&'m => name;
+    public Namespace: Str&'m => ns;
+    public IsPublic: Bool => (flags & 3) == 3;
+    public IsMut: Bool => (flags & (1 << 7)) != 0;
+    public Address: NUInt => address;
+
+    [ReflectsReadonly]
+    public Type: Optional<TypeInfo&'m> => ReflectionLookupTypeById::<'m>(typeId);
+}

@@ -167,6 +167,7 @@ public sealed class MonomorphizerEngine
             case EilOpCode.AggTuple: dst.EmitAggTuple(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
             case EilOpCode.AggArray: dst.EmitAggArray(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
             case EilOpCode.AggArrayRepeat: dst.EmitAggArrayRepeat(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0]), O(inst.Operands[1])); break;
+            case EilOpCode.AggArrayWith: dst.EmitAggArrayWith(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0]), O(inst.Operands[1]), Ops(inst.Operands[2..])); break;
             case EilOpCode.AggVariant: dst.EmitAggVariant(bb, P(inst.Dst), Sub(inst.Token), Ops(inst.Operands)); break;
             case EilOpCode.AggDiscriminant: dst.EmitAggDiscriminant(bb, P(inst.Dst), P(inst.TargetPlace)); break;
             case EilOpCode.AggSlice: dst.EmitAggSlice(bb, P(inst.Dst), Sub(inst.Token), O(inst.Operands[0]), O(inst.Operands[1])); break;

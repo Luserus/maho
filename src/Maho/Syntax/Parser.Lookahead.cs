@@ -78,6 +78,12 @@ internal sealed partial class Parser
                 LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False ||
                 LookaheadCurrentToken.Kind is TokenKind.Lifetime)
                 LookaheadConsume();
+            else if (LookaheadCurrentToken.Kind is TokenKind.Minus &&
+                     LookaheadPeek().Kind is TokenKind.Integer or TokenKind.Float or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat)
+            {
+                LookaheadConsume();
+                LookaheadConsume();
+            }
             else
             {
                 var (_, success, _) = LookaheadParseTypeSyntax();
@@ -138,6 +144,12 @@ internal sealed partial class Parser
                 LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False ||
                 LookaheadCurrentToken.Kind is TokenKind.Lifetime)
                 LookaheadConsume();
+            else if (LookaheadCurrentToken.Kind is TokenKind.Minus &&
+                     LookaheadPeek().Kind is TokenKind.Integer or TokenKind.Float or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat)
+            {
+                LookaheadConsume();
+                LookaheadConsume();
+            }
             else
             {
                 var (_, success, _) = LookaheadParseTypeSyntax();
@@ -512,6 +524,15 @@ internal sealed partial class Parser
             if (IsLiteralTokenKind(LookaheadCurrentToken.Kind) ||
                 LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
                 nodesAndSeparators.Add(new LiteralGenericArgument(new LiteralExpression(LookaheadConsume())));
+            else if (LookaheadCurrentToken.Kind is TokenKind.Minus &&
+                     LookaheadPeek().Kind is TokenKind.Integer or TokenKind.Float or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat)
+            {
+                var minusTok = LookaheadConsume();
+                var litTok = LookaheadConsume();
+                var combinedSpan = new TextSpan(minusTok.Span.Start, litTok.Span.End - minusTok.Span.Start);
+                var negTok = new Token(litTok.Source, combinedSpan, litTok.Kind, minusTok.LeadingTrivia, litTok.TrailingTrivia, litTok.MatchingKind, "-" + litTok.Value, litTok.IsEscapedIdentifier);
+                nodesAndSeparators.Add(new LiteralGenericArgument(new LiteralExpression(negTok)));
+            }
             else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && LookaheadPeek().Kind is TokenKind.LeftBrace)
             {
                 var constKw = LookaheadConsume();
@@ -637,7 +658,25 @@ internal sealed partial class Parser
         List<PrefixTypeModifier> prefixModifiers = [];
         while (true)
         {
-            if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut && LookaheadPeek().Kind is TokenKind.Ampersand)
+            if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut &&
+                (LookaheadPeek().Kind is TokenKind.AmpersandAmpersand ||
+                 (LookaheadPeek().Kind is TokenKind.Ampersand && LookaheadPeek(2).Kind is TokenKind.Ampersand)))
+            {
+                var mut = LookaheadConsume();
+                var amp1 = LookaheadConsume();
+                if (amp1.Kind is TokenKind.Ampersand)
+                    LookaheadConsume();
+                Token? lifetime = LookaheadCurrentToken.Kind is TokenKind.Lifetime ? LookaheadConsume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp1, mut, lifetime, isRValue: true));
+            }
+            else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut && LookaheadPeek().Kind is TokenKind.Asterisk && LookaheadPeek(2).Kind is TokenKind.Asterisk)
+            {
+                var mut = LookaheadConsume();
+                var star1 = LookaheadConsume();
+                var star2 = LookaheadConsume();
+                prefixModifiers.Add(new UnsafeAliasTypeModifier(star1, mut, isRValue: true, secondAsteriskToken: star2));
+            }
+            else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut && LookaheadPeek().Kind is TokenKind.Ampersand)
             {
                 var mut = LookaheadConsume();
                 var amp = LookaheadConsume();
@@ -649,6 +688,21 @@ internal sealed partial class Parser
                 var mut = LookaheadConsume();
                 var star = LookaheadConsume();
                 prefixModifiers.Add(new UnsafeAliasTypeModifier(star, mut));
+            }
+            else if (LookaheadCurrentToken.Kind is TokenKind.AmpersandAmpersand ||
+                     (LookaheadCurrentToken.Kind is TokenKind.Ampersand && LookaheadPeek().Kind is TokenKind.Ampersand))
+            {
+                var amp1 = LookaheadConsume();
+                if (amp1.Kind is TokenKind.Ampersand)
+                    LookaheadConsume();
+                Token? lifetime = LookaheadCurrentToken.Kind is TokenKind.Lifetime ? LookaheadConsume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp1, lifetime: lifetime, isRValue: true));
+            }
+            else if (LookaheadCurrentToken.Kind is TokenKind.Asterisk && LookaheadPeek().Kind is TokenKind.Asterisk)
+            {
+                var star1 = LookaheadConsume();
+                var star2 = LookaheadConsume();
+                prefixModifiers.Add(new UnsafeAliasTypeModifier(star1, isRValue: true, secondAsteriskToken: star2));
             }
             else if (LookaheadCurrentToken.Kind is TokenKind.Ampersand)
             {
