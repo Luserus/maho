@@ -20,7 +20,7 @@ public sealed class ScopeDirectiveTests
 
         var typeSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "TopStruct");
         var varSym = Assert.Single(context.GlobalVariableSymbols, v => v.Name.ToString() == "globalVar");
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(typeSym)), varSym.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeSym)), varSym.Type);
     }
 
     [Fact]
@@ -53,7 +53,7 @@ public sealed class ScopeDirectiveTests
 
         Assert.False(compilation.HasErrors);
         var context = compilation.Context!;
-        var method = Assert.Single(context.MethodSymbols, m => m.Name.ToString() == "Compute");
+        var method = Assert.Single(context.FunctionSymbols, m => m.Name.ToString() == "Compute");
         Assert.NotNull(method);
         Assert.True(method.Flags.HasFlag(FunctionFlags.Const));
     }

@@ -1040,15 +1040,3 @@ internal enum IntrinsicMacroKind : byte
     Derive
 }
 
-/// <summary>Supported calling convention ABIs matching <c>CallingAbi : UInt32</c> discriminant integers.</summary>
-public enum CallingConventionKind : uint
-{
-    Maho = 0,
-    C = 1,
-    StdCall = 2,
-    FastCall = 3,
-    SysV64 = 4,
-    Win64 = 5,
-    VectorCall = 6
-}
-

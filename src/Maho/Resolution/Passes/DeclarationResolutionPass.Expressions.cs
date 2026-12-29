@@ -132,7 +132,7 @@ internal sealed partial class DeclarationResolutionPass
                     if (catchClause.Type is not null && catchClause.VariableIdentifier is { } varId && varId.Value != "_")
                     {
                         var varPart = new SymbolPart(varId.Value);
-                        if (catchScope.SymbolsByName.TryGetValue(varPart, out var symList) && symList.Count > 0 && symList[0] is LocalVariableSymbol local)
+                        if (catchScope.SymbolsByName.TryGetValue(varPart, out var symList) && symList.Count > 0 && symList[0].Symbol is LocalVariableSymbol local)
                         {
                             local.Type = ResolveType(catchClause.Type, catchScope);
                         }
@@ -234,8 +234,8 @@ internal sealed partial class DeclarationResolutionPass
             ? new SymbolPart(generic.Identifier, generic.GenericArguments.Count, syntaxContext)
             : new SymbolPart(syntax.Identifier, 0, syntaxContext);
 
-        if (ResolveSingle(scope, new SymbolName(name)) is { } symbol)
-            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(symbol));
+        if (ResolveSingle(scope, new SymbolName(name)) is { } entry)
+            context.ResolvedTree.AddReference(syntax, entry.Handle);
 
         if (syntax is GenericNameExpression genericName)
             foreach (var argument in genericName.GenericArguments)
@@ -264,7 +264,7 @@ internal sealed partial class DeclarationResolutionPass
 
         if (syms.Count == 1)
         {
-            var handle = ResolutionContext.GetHandle(syms[0]);
+            var handle = syms[0].Handle;
             context.ResolvedTree.AddReference(scopeExpr, handle);
             context.ResolvedTree.AddReference(scopeExpr.Member, handle);
         }
@@ -279,15 +279,15 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>Resolves a named syntax node in <paramref name="scope"/> and binds it onto <paramref name="reference"/>.</summary>
     private void ResolveNamed(NamedSyntax syntax, Scope scope, SyntaxNode reference)
     {
-        if (ResolveSingle(scope, context.GetScopedSymbolName(syntax)) is { } symbol)
-            context.ResolvedTree.AddReference(reference, ResolutionContext.GetHandle(symbol));
+        if (ResolveSingle(scope, context.GetScopedSymbolName(syntax)) is { } entry)
+            context.ResolvedTree.AddReference(reference, entry.Handle);
     }
 
     /// <summary>
     /// Looks up a unique symbol (or merged partial type) by <paramref name="name"/> in <paramref name="scope"/>,
     /// falling back to the unqualified last name segment when qualified lookup yields none.
     /// </summary>
-    private static Symbol? ResolveSingle(Scope scope, SymbolName name)
+    private static SymbolEntry? ResolveSingle(Scope scope, SymbolName name)
     {
         var symbols = scope[name];
 
@@ -341,21 +341,21 @@ internal sealed partial class DeclarationResolutionPass
 
             if (asTargetType is not null && asTraitType is not null)
             {
-                var targetScope = GetOwnedScope(asTargetType);
+                var targetScope = targetRef.Handle is { } th ? GetOwnedScope(th, asTargetType) : asTargetType.EnclosingScope;
                 if (targetScope is not null)
                 {
                     var memberName = new SymbolPart(access.Identifier);
                     var candidates = targetScope.GetLocalSymbols(memberName);
 
-                    var ifaceMatches = new List<MethodSymbol>();
+                    var ifaceMatches = new List<SymbolHandle>();
 
                     // Priority 1: trait-scoped method matching trait name
                     foreach (var cand in candidates)
                     {
-                        if (cand is MethodSymbol m && m.Flags.HasFlag(FunctionFlags.TraitScoped))
+                        if (cand.Symbol is FunctionSymbol m && m.Flags.HasFlag(FunctionFlags.TraitScoped))
                         {
                             if (m.ExplicitTraitName is { } ein && ein.Last.Equals(asTraitType.Name))
-                                ifaceMatches.Add(m);
+                                ifaceMatches.Add(cand.Handle);
                         }
                     }
 
@@ -364,14 +364,14 @@ internal sealed partial class DeclarationResolutionPass
                     {
                         foreach (var cand in candidates)
                         {
-                            if (cand is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.TraitScoped))
-                                ifaceMatches.Add(m);
+                            if (cand.Symbol is FunctionSymbol m && !m.Flags.HasFlag(FunctionFlags.TraitScoped))
+                                ifaceMatches.Add(cand.Handle);
                         }
                     }
 
                     if (ifaceMatches.Count == 1)
                     {
-                        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(ifaceMatches[0]));
+                        context.ResolvedTree.AddReference(access, ifaceMatches[0]);
                         return;
                     }
                 }
@@ -380,29 +380,29 @@ internal sealed partial class DeclarationResolutionPass
 
         if (access.Expression is NamedExpression named)
         {
-            var sym = ResolveSingle(scope, new SymbolName(new SymbolPart(named.Identifier.Value)));
-            if (sym is TypeSymbol typeSym)
+            var entry = ResolveSingle(scope, new SymbolName(new SymbolPart(named.Identifier.Value)));
+            if (entry is { Handle: var typeH, Symbol: TypeSymbol typeSym })
             {
-                var typeScope = GetOwnedScope(typeSym);
+                var typeScope = GetOwnedScope(typeH, typeSym);
                 if (typeScope is not null)
                 {
                     var memberName = new SymbolPart(access.Identifier);
                     var variantSyms = typeScope.GetLocalSymbols(memberName);
                     var accessible = variantSyms.Where(cand =>
                     {
-                        if (cand is MethodSymbol m)
+                        if (cand.Symbol is FunctionSymbol m)
                             return !m.Flags.HasFlag(FunctionFlags.TraitScoped) && m.Flags.HasFlag(FunctionFlags.Static);
-                        if (cand is PropertySymbol p)
+                        if (cand.Symbol is PropertySymbol p)
                             return !p.Flags.HasFlag(FunctionFlags.TraitScoped) && p.Flags.HasFlag(FunctionFlags.Static);
-                        if (cand is FieldSymbol f)
+                        if (cand.Symbol is FieldSymbol f)
                             return f.Flags.HasFlag(VariableFlags.Static);
                         return true;
                     }).ToList();
                     if (accessible.Count == 1 && variantSyms.Count == 1 &&
-                        !(accessible[0] is MethodSymbol mSym && mSym.Flags.HasFlag(FunctionFlags.Literal)) &&
-                        accessible[0] is not UnionVariantSymbol)
+                        !(accessible[0].Symbol is FunctionSymbol mSym && mSym.Flags.HasFlag(FunctionFlags.Literal)) &&
+                        accessible[0].Symbol is not UnionVariantSymbol)
                     {
-                        context.ResolvedTree.AddReference(access, ResolutionContext.GetHandle(accessible[0]));
+                        context.ResolvedTree.AddReference(access, accessible[0].Handle);
                         return;
                     }
                 }
@@ -436,11 +436,12 @@ internal sealed partial class DeclarationResolutionPass
                     armScope,
                     context.GetScopedSymbolName(varPat.Name).Last,
                     containingSymbol,
-                    null);
+                    null,
+                    out var varHandle);
                 if (varPat.MutKeyword is not null)
                     varSym.Flags |= VariableFlags.Mut;
                 varSym.DeclarationNode = varPat;
-                context.ResolvedTree.AddReference(varPat, ResolutionContext.GetHandle(varSym));
+                context.ResolvedTree.AddReference(varPat, varHandle);
                 break;
 
             case LiteralPattern lit:
@@ -470,24 +471,25 @@ internal sealed partial class DeclarationResolutionPass
                         armScope,
                         context.GetScopedSymbolName(typePat.Variable).Last,
                         containingSymbol,
-                        null);
+                        null,
+                        out var varHandle2);
                     if (typePat.MutKeyword is not null)
                         varSym2.Flags |= VariableFlags.Mut;
                     varSym2.DeclarationNode = typePat.Variable;
                     varSym2.Type = resolvedType;
-                    context.ResolvedTree.AddReference(typePat.Variable, ResolutionContext.GetHandle(varSym2));
+                    context.ResolvedTree.AddReference(typePat.Variable, varHandle2);
                 }
                 break;
         }
     }
 
     /// <summary>Returns <see langword="true"/> if all entries in <paramref name="symbols"/> are partial declarations of the same type.</summary>
-    private static bool AreSamePartialType(IReadOnlyList<Symbol> symbols)
+    private static bool AreSamePartialType(IReadOnlyList<SymbolEntry> symbols)
     {
         if (symbols.Count <= 1)
             return false;
 
-        var first = symbols[0];
+        var first = symbols[0].Symbol;
 
         if (first is TypeSymbol firstType)
         {
@@ -495,19 +497,7 @@ internal sealed partial class DeclarationResolutionPass
                 return false;
 
             for (int i = 1; i < symbols.Count; i++)
-                if (symbols[i] is not TypeSymbol other || other.Name != firstType.Name || other.ContainingNamespace != firstType.ContainingNamespace || !other.Flags.HasFlag(TypeFlags.Partial))
-                    return false;
-
-            return true;
-        }
-
-        if (first is NestedTypeSymbol firstNested)
-        {
-            if (!firstNested.Flags.HasFlag(TypeFlags.Partial))
-                return false;
-
-            for (int i = 1; i < symbols.Count; i++)
-                if (symbols[i] is not NestedTypeSymbol other || other.Name != firstNested.Name || other.Parent != firstNested.Parent || !other.Flags.HasFlag(TypeFlags.Partial))
+                if (symbols[i].Symbol is not TypeSymbol other || other.Name != firstType.Name || other.ContainingNamespace != firstType.ContainingNamespace || !other.Flags.HasFlag(TypeFlags.Partial))
                     return false;
 
             return true;

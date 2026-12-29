@@ -24,13 +24,13 @@ internal sealed partial class ResolutionContext
             return LifetimeRef.Inferred;
 
         var lookup = scope.ResolveType(new SymbolName(new SymbolPart(token)));
-        foreach (var sym in lookup)
+        foreach (var (gpH, sym) in lookup)
         {
-            if (sym is GenericParameterSymbol { ParameterKind: GenericParameterKind.Lifetime } gp)
+            if (sym is GenericParameterSymbol { ParameterKind: GenericParameterKind.Lifetime })
             {
                 if (refNode is not null)
-                    ResolvedTree.AddReference(refNode, GetHandle(gp));
-                return LifetimeRef.Param(GetHandle(gp));
+                    ResolvedTree.AddReference(refNode, gpH);
+                return LifetimeRef.Param(gpH);
             }
         }
 

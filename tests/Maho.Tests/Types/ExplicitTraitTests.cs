@@ -335,7 +335,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
         Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);
     }
@@ -382,7 +382,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         // Priority 1 must select the explicit trait implementation!
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
     }
@@ -426,7 +426,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         // Priority 2 falls back to ordinary method!
         Assert.False(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
     }
@@ -532,7 +532,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
         Assert.Equal("Add", boundMethod.Name.Text);
         Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);

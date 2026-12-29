@@ -190,8 +190,8 @@ public sealed class ConstTests
         Assert.True(Assert.Single(ctx.TypeSymbols, static t => t.Name.Text == "MetaKind").Flags.HasFlag(TypeFlags.Const));
         Assert.True(Assert.Single(ctx.TypeSymbols, static t => t.Name.Text == "IMeta").Flags.HasFlag(TypeFlags.Const));
         Assert.True(Assert.Single(ctx.FunctionSymbols, static f => f.Name.Text == "TopConstFn").Flags.HasFlag(FunctionFlags.Const));
-        Assert.True(Assert.Single(ctx.MethodSymbols, static m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.Const));
-        Assert.True(Assert.Single(ctx.MethodSymbols, static m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.ConstOnly));
+        Assert.True(Assert.Single(ctx.FunctionSymbols, static m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.Const));
+        Assert.True(Assert.Single(ctx.FunctionSymbols, static m => m.Name.Text == "Helper").Flags.HasFlag(FunctionFlags.ConstOnly));
     }
 
     [Fact]

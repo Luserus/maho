@@ -251,9 +251,9 @@ public sealed class SumTypesTests
         var typeB = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "B");
         var typeC = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "C");
 
-        TypeRef refA = TypeRef.Resolved(ResolutionContext.GetHandle(typeA));
-        TypeRef refB = TypeRef.Resolved(ResolutionContext.GetHandle(typeB));
-        TypeRef refC = TypeRef.Resolved(ResolutionContext.GetHandle(typeC));
+        TypeRef refA = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeA));
+        TypeRef refB = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeB));
+        TypeRef refC = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeC));
 
         // 1. Commutativity: (A | B) == (B | A)
         TypeRef u1 = TypeRef.Union([refA, refB]);
@@ -289,8 +289,8 @@ public sealed class SumTypesTests
         var typeA = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "A");
         var typeB = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "B");
 
-        TypeRef refA = TypeRef.Resolved(ResolutionContext.GetHandle(typeA));
-        TypeRef refB = TypeRef.Resolved(ResolutionContext.GetHandle(typeB));
+        TypeRef refA = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeA));
+        TypeRef refB = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeB));
         TypeRef uAB = TypeRef.Union([refA, refB]);
 
         Assert.True(uAB.IsAssignableFrom(refA, compilation.Context));

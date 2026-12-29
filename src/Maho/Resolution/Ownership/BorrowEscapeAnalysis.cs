@@ -41,7 +41,8 @@ internal sealed class BorrowEscapeAnalysis
 
         // 1. Safe borrows of temporaries cannot escape statement to local variables
         foreach (var placeSym in body.PlaceTypes.Keys)
-            bodySymbolsByHandle[ResolutionContext.GetHandle(placeSym)] = placeSym;
+            if (placeSym is not TemporaryStorageSymbol && ResolutionContext.FindHandleInScope(placeSym) is { IsNull: false } ph)
+                bodySymbolsByHandle[ph] = placeSym;
 
         foreach (var statement in body.Blocks.SelectMany(static block => block.Statements))
         {
@@ -149,7 +150,6 @@ internal sealed class BorrowEscapeAnalysis
     private TypeRef GetReturnType() => context.GetSymbol(body.ContainingSymbol) switch
     {
         FunctionSymbol function => function.ReturnType,
-        MethodSymbol method => method.ReturnType,
         PropertySymbol prop => body.RootSyntax is PropertyAccessorDeclaration { Kind: PropertyAccessorKind.Set }
             ? TypeRef.EmptyTuple
             : prop.Type,
@@ -167,7 +167,8 @@ internal sealed class BorrowEscapeAnalysis
     private void IndexLoans()
     {
         foreach (var placeSym in body.PlaceTypes.Keys)
-            bodySymbolsByHandle[ResolutionContext.GetHandle(placeSym)] = placeSym;
+            if (placeSym is not TemporaryStorageSymbol && ResolutionContext.FindHandleInScope(placeSym) is { IsNull: false } ph)
+                bodySymbolsByHandle[ph] = placeSym;
 
         foreach (var statement in body.Blocks.SelectMany(static block => block.Statements))
         {
@@ -254,7 +255,8 @@ internal sealed class BorrowEscapeAnalysis
         }
 
         foreach (var placeSym in body.PlaceTypes.Keys)
-            bodySymbolsByHandle[ResolutionContext.GetHandle(placeSym)] = placeSym;
+            if (placeSym is not TemporaryStorageSymbol && ResolutionContext.FindHandleInScope(placeSym) is { IsNull: false } ph)
+                bodySymbolsByHandle[ph] = placeSym;
 
         foreach (var statement in body.Blocks.SelectMany(static block => block.Statements))
         {
@@ -396,7 +398,7 @@ internal sealed class BorrowEscapeAnalysis
         if (!TryGetCallTarget(call, out var calleeSym, out var paramHandles, out var gpHandles))
             return;
 
-        bool isBoundMethod = calleeSym is MethodSymbol &&
+        bool isBoundMethod = calleeSym is FunctionSymbol &&
             call.Callee is MemberAccessExpression &&
             !context.ResolvedTree.IsUnboundTypeMethodCall(call) &&
             paramHandles.Count > 0 &&
@@ -631,10 +633,6 @@ internal sealed class BorrowEscapeAnalysis
             case FunctionSymbol fn:
                 paramHandles = fn.Parameters;
                 gpHandles = fn.GenericParameters;
-                return true;
-            case MethodSymbol m:
-                paramHandles = m.Parameters;
-                gpHandles = m.GenericParameters;
                 return true;
             default:
                 return false;

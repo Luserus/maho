@@ -945,7 +945,7 @@ public sealed class Compilation
                 return false;
             case FunctionSymbol of when newSym is FunctionSymbol nf:
                 return ParametersAndReturnMatch(of.Parameters, of.ReturnType, oldCtx, nf.Parameters, nf.ReturnType, newCtx);
-            case MethodSymbol om when newSym is MethodSymbol nm:
+            case FunctionSymbol om when newSym is FunctionSymbol nm:
                 return ParametersAndReturnMatch(om.Parameters, om.ReturnType, oldCtx, nm.Parameters, nm.ReturnType, newCtx);
             case FieldSymbol ofld when newSym is FieldSymbol nfld:
                 return ofld.Type.ToDisplayString(oldCtx) == nfld.Type.ToDisplayString(newCtx);

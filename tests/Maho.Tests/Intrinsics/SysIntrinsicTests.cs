@@ -200,9 +200,9 @@ public sealed class SysIntrinsicTests
             string.Join("\n", unsafeSliceCastInsideUnsafe.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         // Verify Pointer/MutablePointer no longer contain allocation or WriteUninit/AsMutRef methods
-        var mutPtrHandle = ResolutionContext.GetHandle(
+        var mutPtrHandle = ResolutionContext.FindHandleInScope(
             Assert.Single(CompilerTestBed.CachedStdCoreComp.Context!.TypeSymbols, t => t.Name.Text == "MutPointer"));
-        var mutPtrMethods = CompilerTestBed.CachedStdCoreComp.Context.MethodSymbols
+        var mutPtrMethods = CompilerTestBed.CachedStdCoreComp.Context.FunctionSymbols
             .Where(m => m.Parent == mutPtrHandle)
             .Select(m => m.Name.Text)
             .ToList();

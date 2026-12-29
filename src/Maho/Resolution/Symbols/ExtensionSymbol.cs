@@ -5,6 +5,7 @@ namespace Maho.Resolution;
 
 internal sealed class ExtensionSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.Extension;
     public Accessibility Accessibility { get; internal set; } = Accessibility.Internal;
     public TypeSyntax TargetTypeSyntax { get; }
     public TypeRef TargetTypeRef { get; internal set; } = TypeRef.Unresolved;
@@ -19,16 +20,14 @@ internal sealed class ExtensionSymbol : Symbol
     /// <summary>
     /// Initializes a new <see cref="ExtensionSymbol"/> representing an <c>extension</c> block targeting a type.
     /// </summary>
-    /// <param name="id">The unique symbol identifier.</param>
     /// <param name="enclosingScope">The enclosing lexical scope.</param>
     /// <param name="extensionScope">The member scope owned by this extension block.</param>
     /// <param name="name">The extension symbol name part.</param>
     /// <param name="targetTypeSyntax">The syntax node describing the extended target type.</param>
     /// <param name="syntax">The declaring extension syntax node, if any.</param>
-    public ExtensionSymbol(SymbolID id, Scope enclosingScope, Scope extensionScope, SymbolPart name, TypeSyntax targetTypeSyntax, ExtensionDeclaration? syntax)
-        : base(id, name, enclosingScope)
+    public ExtensionSymbol(Scope enclosingScope, Scope extensionScope, SymbolPart name, TypeSyntax targetTypeSyntax, ExtensionDeclaration? syntax)
+        : base(name, enclosingScope)
     {
-        Kind = SymbolKind.Extension;
         Scope = extensionScope;
         TargetTypeSyntax = targetTypeSyntax;
         Syntax = syntax;

@@ -1015,7 +1015,7 @@ internal sealed partial class DiagnosticsManager
     public void ReportCannotDeriveFromSealedOrClosedType(
         TextSpan span,
         string baseTypeName,
-        Resolution.TypeKind baseTypeKind,
+        TypeKind baseTypeKind,
         bool isClosed,
         SourceText? source = null,
         TextSpan? baseDeclSpan = null,
@@ -1023,11 +1023,11 @@ internal sealed partial class DiagnosticsManager
     {
         string kindText = baseTypeKind switch
         {
-            Resolution.TypeKind.Struct => "struct",
-            Resolution.TypeKind.Class => "class",
-            Resolution.TypeKind.Trait => "trait",
-            Resolution.TypeKind.Enum => "enum",
-            Resolution.TypeKind.Union => "union",
+            TypeKind.Struct => "struct",
+            TypeKind.Class => "class",
+            TypeKind.Trait => "trait",
+            TypeKind.Enum => "enum",
+            TypeKind.Union => "union",
             _ => "type"
         };
 

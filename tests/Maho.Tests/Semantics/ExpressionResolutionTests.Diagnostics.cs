@@ -96,7 +96,7 @@ public sealed partial class ExpressionResolutionTests
 
         Assert.True(context.ResolvedTree.TryGetReference(lit, out var boundHandle));
         var boundSym = context.GetSymbol(boundHandle);
-        var litMethod = Assert.IsAssignableFrom<MethodSymbol>(boundSym);
+        var litMethod = Assert.IsAssignableFrom<FunctionSymbol>(boundSym);
         Assert.Equal("m", litMethod.Name.Text);
         Assert.True(litMethod.Flags.HasFlag(FunctionFlags.Literal));
     }
@@ -275,7 +275,7 @@ public sealed partial class ExpressionResolutionTests
         var bin = Assert.IsType<BinaryExpression>(varStmt.Declaration.Declarator.Initializer!.Initializer);
         Assert.True(compilation.Context.ResolvedTree.TryGetReference(bin, out var opHandle));
         var opSym = compilation.Context.GetSymbol(opHandle);
-        var method = Assert.IsAssignableFrom<MethodSymbol>(opSym);
+        var method = Assert.IsAssignableFrom<FunctionSymbol>(opSym);
         Assert.Equal("Add", method.Name.Text);
     }
 
@@ -483,7 +483,7 @@ public sealed partial class ExpressionResolutionTests
         var funcBody = Assert.IsType<FunctionBlockBody>(method.Function.Body);
         var scope = context.GetSyntaxScope(funcBody, context.Scopes[0]);
 
-        var symX = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("x"))][0]);
+        var symX = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("x"))][0].Symbol);
         Assert.Equal(hInt64, symX.Type.Handle);
     }
 
@@ -526,13 +526,13 @@ public sealed partial class ExpressionResolutionTests
         var varLit = funcBody.Locals.OfType<LocalVariableDeclarationStatement>().First();
         var litExpr = Assert.IsType<LiteralExpression>(varLit.Declaration.Declarator.Initializer!.Initializer);
         Assert.True(context.ResolvedTree.TryGetReference(litExpr, out var litHandle));
-        var litSym = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(litHandle));
+        var litSym = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(litHandle));
         Assert.Equal("UInt64.<u64>", litSym.IntrinsicSignature);
 
         var ret = funcBody.Locals.OfType<LocalReturnStatement>().First();
         var binExpr = Assert.IsType<BinaryExpression>(ret.Statement.Expression);
         Assert.True(context.ResolvedTree.TryGetReference(binExpr, out var opHandle));
-        var opSym = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(opHandle));
+        var opSym = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(opHandle));
         Assert.Equal("UInt64.Add(UInt64, Int32)", opSym.IntrinsicSignature);
     }
 
@@ -569,7 +569,7 @@ public sealed partial class ExpressionResolutionTests
         var funcBody = Assert.IsType<FunctionBlockBody>(method.Function.Body);
         var scope = context.GetSyntaxScope(funcBody, context.Scopes[0]);
 
-        var symX = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("x"))][0]);
+        var symX = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("x"))][0].Symbol);
         Assert.Equal(hInt32, symX.Type.Handle);
     }
 

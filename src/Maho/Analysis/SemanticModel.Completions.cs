@@ -130,7 +130,7 @@ public sealed partial class SemanticModel
         var typeArgs = BuildGenericSubstitutionsForType(ownerSym, ownerType, context);
         var ownerScope = ownerSym.EnclosingScope.GetChildScope(unwrappedH) ?? ownerSym.EnclosingScope;
 
-        foreach (var sym in ownerScope.GetLocalSymbols(new SymbolPart(memberName)))
+        foreach (var (_, sym) in ownerScope.GetLocalSymbols(new SymbolPart(memberName)))
         {
             if (TryExtractMemberType(sym, isStaticAccess, currentType, currentExtension, typeArgs, out memberType, out memberIsStatic))
             {
@@ -142,7 +142,6 @@ public sealed partial class SemanticModel
         IReadOnlyList<TypeRef> baseTypes = ownerSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             GenericParameterSymbol gp => gp.Constraints,
             _ => []
         };
@@ -157,9 +156,10 @@ public sealed partial class SemanticModel
                 return true;
         }
 
-        foreach (var ext in context.ExtensionSymbols)
+        for (int ei = 0; ei < context.ExtensionSymbols.Count; ei++)
         {
-            if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(ext)))
+            var ext = context.ExtensionSymbols[ei];
+            if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(context.MakeHandle(EishoCodec.TableId.ExtensionDef, ei)))
                 continue;
             if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
                 continue;
@@ -170,7 +170,7 @@ public sealed partial class SemanticModel
             if (!matched)
                 continue;
 
-            foreach (var sym in ext.Scope.GetLocalSymbols(new SymbolPart(memberName)))
+            foreach (var (_, sym) in ext.Scope.GetLocalSymbols(new SymbolPart(memberName)))
             {
                 if (TryExtractMemberType(sym, isStaticAccess, currentType, currentExtension, extArgs, out memberType, out memberIsStatic))
                 {
@@ -224,7 +224,7 @@ public sealed partial class SemanticModel
             return !memberType.IsError && !memberType.IsUnresolved;
         }
 
-        if (sym is MethodSymbol m &&
+        if (sym is FunctionSymbol m &&
             !m.Flags.HasFlag(FunctionFlags.TraitScoped) && m.ExplicitTraitName is null &&
             m.Flags.HasFlag(FunctionFlags.Static) == isStaticAccess &&
             VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, m, currentType, currentExtension))
@@ -233,10 +233,10 @@ public sealed partial class SemanticModel
             return !memberType.IsError && !memberType.IsUnresolved;
         }
 
-        if (isStaticAccess && sym is NestedTypeSymbol nt &&
+        if (isStaticAccess && sym is TypeSymbol { IsNested: true } nt &&
             VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, nt, currentType, currentExtension))
         {
-            memberType = TypeRef.Resolved(ResolutionContext.GetHandle(nt));
+            memberType = TypeRef.Resolved(FindSymbolHandle(nt));
             memberIsStatic = true;
             return true;
         }
@@ -266,12 +266,11 @@ public sealed partial class SemanticModel
                 {
                     var ns = WalkNamespaceNode(mod.GlobalNamespace, chain.Take(chain.Count - 1).ToList());
                     if (ns is not null)
-                        hits = ns.GetSymbols(new SymbolPart(chain[^1])).Where(s => s.ProjectId == mod.ProjectId).ToList();
+                        hits = ns.GetSymbols(new SymbolPart(chain[^1])).Where(s => s.Handle.ProjectId == mod.ProjectId).ToList();
                 }
                 if (hits.Count > 0)
                 {
-                    var target = UnwrapAliasSymbol(hits[0]);
-                    typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(target));
+                    typeRef = TypeRef.Resolved(context.UnwrapAlias(hits[0].Handle));
                     return true;
                 }
             }
@@ -291,29 +290,29 @@ public sealed partial class SemanticModel
             }
 
             var part = new SymbolPart(chain[0]);
-            foreach (var sym in cursorScope.GetTypeSymbols(part))
+            foreach (var (symH, sym) in cursorScope.GetTypeSymbols(part))
             {
                 if (sym is GenericParameterSymbol)
                 {
-                    typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(sym));
+                    typeRef = TypeRef.Resolved(symH);
                     return true;
                 }
-                if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                if (sym is TypeSymbol or AliasSymbol &&
                     VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                 {
-                    typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                    typeRef = TypeRef.Resolved(context.UnwrapAlias(symH));
                     return true;
                 }
             }
 
             foreach (var ns in GetActiveSearchNamespaces())
             {
-                foreach (var sym in ns.GetSymbols(part))
+                foreach (var (symH, sym) in ns.GetSymbols(part))
                 {
-                    if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                    if (sym is TypeSymbol or AliasSymbol &&
                         VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                     {
-                        typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                        typeRef = TypeRef.Resolved(context.UnwrapAlias(symH));
                         return true;
                     }
                 }
@@ -321,12 +320,12 @@ public sealed partial class SemanticModel
 
             foreach (var mod in GetAllSearchModules(context))
             {
-                foreach (var sym in mod.GlobalScope.GetLocalSymbols(part))
+                foreach (var (symH, sym) in mod.GlobalScope.GetLocalSymbols(part))
                 {
-                    if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                    if (sym is TypeSymbol or AliasSymbol &&
                         VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                     {
-                        typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                        typeRef = TypeRef.Resolved(context.UnwrapAlias(symH));
                         return true;
                     }
                 }
@@ -341,12 +340,12 @@ public sealed partial class SemanticModel
                 var ns = WalkNamespaceNode(mod.GlobalNamespace, prefixParts);
                 if (ns is not null)
                 {
-                    foreach (var sym in ns.GetSymbols(leafPart))
+                    foreach (var (symH, sym) in ns.GetSymbols(leafPart))
                     {
-                        if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                        if (sym is TypeSymbol or AliasSymbol &&
                             VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                         {
-                            typeRef = TypeRef.Resolved(ResolutionContext.GetHandle(UnwrapAliasSymbol(sym)));
+                            typeRef = TypeRef.Resolved(context.UnwrapAlias(symH));
                             return true;
                         }
                     }
@@ -396,11 +395,11 @@ public sealed partial class SemanticModel
                 results.Add(new CompletionItemInfo(part.Text, "namespace", $"namespace {part.Text}"));
         }
 
-        foreach (var sym in nsNode.Symbols)
+        foreach (var (symH, sym) in nsNode.Symbols)
         {
-            if (sym.ProjectId != moduleContext.ProjectId)
+            if (symH.ProjectId != moduleContext.ProjectId)
                 continue;
-            if (typesOnly && sym is not (TypeSymbol or NestedTypeSymbol or AliasSymbol))
+            if (typesOnly && sym is not (TypeSymbol or AliasSymbol))
                 continue;
             if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(Compilation.Context, sym, currentType, currentExtension))
                 continue;
@@ -477,8 +476,7 @@ public sealed partial class SemanticModel
         if (ownerSym is null)
             return;
 
-        bool isTraitOwner = ownerSym is TypeSymbol { TypeKind: Resolution.TypeKind.Trait }
-            or NestedTypeSymbol { TypeKind: Resolution.TypeKind.Trait };
+        bool isTraitOwner = ownerSym is TypeSymbol { TypeKind: TypeKind.Trait };
         bool allowTraitMethods = isExplicitTraitAccess || isTraitOwner || unwrappedH.Kind == SymbolKind.GenericParameter;
 
         var typeArgs = BuildGenericSubstitutionsForType(ownerSym, type, context);
@@ -526,7 +524,6 @@ public sealed partial class SemanticModel
         IReadOnlyList<TypeRef> baseTypes = ownerSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             GenericParameterSymbol gp => gp.Constraints,
             _ => []
         };
@@ -548,9 +545,10 @@ public sealed partial class SemanticModel
         // Matching extensions (filtered by extension visibility & explicit-trait hiding)
         if (!isExplicitTraitAccess)
         {
-            foreach (var ext in context.ExtensionSymbols)
+            for (int ei = 0; ei < context.ExtensionSymbols.Count; ei++)
             {
-                if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(ext)))
+                var ext = context.ExtensionSymbols[ei];
+                if (ext.Accessibility == Accessibility.Internal && !context.IsDeclaredInCurrentProject(context.MakeHandle(EishoCodec.TableId.ExtensionDef, ei)))
                     continue;
                 if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
                     continue;
@@ -604,7 +602,6 @@ public sealed partial class SemanticModel
         IReadOnlyList<SymbolHandle> gpHandles = ownerSym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             _ => []
         };
         if (gpHandles.Count == 0)
@@ -656,7 +653,7 @@ public sealed partial class SemanticModel
     {
         var context = Compilation.Context;
 
-        if (sym is MethodSymbol m)
+        if (sym is FunctionSymbol m && m.IsMethod)
         {
             if (ResolutionContext.IsConstructorMethod(context, m))
                 return;
@@ -699,7 +696,7 @@ public sealed partial class SemanticModel
             return;
         }
 
-        if ((isStaticAccess && sym is ConstantSymbol or NestedTypeSymbol or EnumVariantSymbol or AliasSymbol) ||
+        if ((isStaticAccess && sym is ConstantSymbol or EnumVariantSymbol or AliasSymbol) ||
             (!isStaticAccess && sym is ConstantSymbol))
         {
             if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
@@ -709,9 +706,9 @@ public sealed partial class SemanticModel
         }
     }
 
-    /// <summary> Formats a <see cref="MethodSymbol"/> signature with substituted type arguments and adds a completion item. </summary>
+    /// <summary> Formats a <see cref="FunctionSymbol"/> signature with substituted type arguments and adds a completion item. </summary>
     private void AddMethodCompletionItem(
-        MethodSymbol m,
+        FunctionSymbol m,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         List<CompletionItemInfo> results,
         HashSet<string> seen)
@@ -748,10 +745,11 @@ public sealed partial class SemanticModel
         var fileScope = context.GetSyntaxScope(SyntaxTree.Root, context.GlobalScope);
         if (ReferenceEquals(cursorScope, fileScope))
         {
-            foreach (var fn in context.FunctionSymbols)
+            for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
             {
+                var fn = context.FunctionSymbols[fi];
                 if (fn.Syntax is null && ReferenceEquals(fn.EnclosingScope, fileScope) &&
-                    fileScope.GetChildScope(ResolutionContext.GetHandle(fn)) is { } topMainScope)
+                    fileScope.GetChildScope(context.MakeHandle(EishoCodec.TableId.FuncDef, fi)) is { } topMainScope)
                 {
                     CollectScopeLocals(topMainScope, cursorOffset, results, seen);
                 }
@@ -830,14 +828,6 @@ public sealed partial class SemanticModel
                     results.Add(new CompletionItemInfo(gp.Name.Text, "typeParameter", gp.Name.Text));
             }
         }
-        else if (context.GetSymbol(th) is NestedTypeSymbol nts)
-        {
-            foreach (var gpH in nts.GenericParameters)
-            {
-                if (context.GetGenericParameterSymbol(gpH) is { } gp && seen.Add(gp.Name.Text))
-                    results.Add(new CompletionItemInfo(gp.Name.Text, "typeParameter", gp.Name.Text));
-            }
-        }
 
         var typeRef = TypeRef.Resolved(th);
         if (!isStaticContext)
@@ -860,9 +850,9 @@ public sealed partial class SemanticModel
 
         foreach (var ns in GetActiveSearchNamespaces())
         {
-            foreach (var sym in ns.Symbols)
+            foreach (var (_, sym) in ns.Symbols)
             {
-                if (!includeValues && sym is not (TypeSymbol or NestedTypeSymbol or AliasSymbol or GenericParameterSymbol))
+                if (!includeValues && sym is not (TypeSymbol or AliasSymbol or GenericParameterSymbol))
                     continue;
                 if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                     continue;
@@ -875,7 +865,7 @@ public sealed partial class SemanticModel
         {
             foreach (var sym in mod.GlobalScope.Symbols.Values)
             {
-                if (!includeValues && sym is not (TypeSymbol or NestedTypeSymbol or AliasSymbol))
+                if (!includeValues && sym is not (TypeSymbol or AliasSymbol))
                     continue;
                 if (!VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                     continue;
@@ -903,7 +893,7 @@ public sealed partial class SemanticModel
         {
             foreach (var sym in s.Symbols.Values)
             {
-                if (sym is GenericParameterSymbol or TypeSymbol or NestedTypeSymbol or AliasSymbol &&
+                if (sym is GenericParameterSymbol or TypeSymbol or AliasSymbol &&
                     VisibilityAnalysisPass.IsSymbolAccessibleFrom(context, sym, currentType, currentExtension))
                 {
                     AddSymbolCompletionItem(sym, null, results, seen);
@@ -1025,7 +1015,7 @@ public sealed partial class SemanticModel
         List<CompletionItemInfo> results,
         HashSet<string> seen)
     {
-        if (sym is MethodSymbol m)
+        if (sym is FunctionSymbol m && m.IsMethod)
         {
             AddMethodCompletionItem(m, typeArgs ?? [], results, seen);
             return;
@@ -1052,10 +1042,7 @@ public sealed partial class SemanticModel
             case TypeSymbol t:
                 if (t.SynthesizedClosureSignature is not null)
                     return;
-                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(t.TypeKind), ResolutionContext.GetQualifiedSymbolName(t, context, includeModule: true), doc, SortText: $"6_{label}"));
-                break;
-            case NestedTypeSymbol nt:
-                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(nt.TypeKind), ResolutionContext.GetQualifiedSymbolName(nt, context, includeModule: true), doc, SortText: $"5_{label}"));
+                results.Add(new CompletionItemInfo(label, TypeKindToCompletionKind(t.TypeKind), ResolutionContext.GetQualifiedSymbolName(t, context, includeModule: true), doc, SortText: $"{(t.IsNested ? "5" : "6")}_{label}"));
                 break;
             case AliasSymbol a:
                 results.Add(new CompletionItemInfo(
@@ -1174,8 +1161,9 @@ public sealed partial class SemanticModel
         var context = Compilation.Context;
         var yielded = new HashSet<SymbolHandle>();
 
-        foreach (var pm in context.ProcMacroSymbols)
+        for (int pmi = 0; pmi < context.ProcMacroSymbols.Count; pmi++)
         {
+            var pm = context.ProcMacroSymbols[pmi];
             if (pm.MacroKind != kind)
                 continue;
             if (pm.ContainingSymbol is { } cs && cs != currentType &&
@@ -1183,18 +1171,19 @@ public sealed partial class SemanticModel
             {
                 continue;
             }
-            var h = ResolutionContext.GetHandle(pm);
+            var h = context.MakeHandle(SymbolKind.ProcMacro, pmi);
             if (yielded.Add(h))
                 yield return pm;
         }
 
         foreach (var ext in context.ReferencedProjects)
         {
-            foreach (var pm in ext.ProcMacroSymbols)
+            for (int pmi = 0; pmi < ext.ProcMacroSymbols.Count; pmi++)
             {
+                var pm = ext.ProcMacroSymbols[pmi];
                 if (pm.MacroKind != kind)
                     continue;
-                var h = ResolutionContext.GetHandle(pm);
+                var h = ext.MakeHandle(SymbolKind.ProcMacro, pmi);
                 if (pm.Syntax.Modifiers.Any(mod => mod.MatchingKind == MatchingKeywordKind.Public) && yielded.Add(h))
                     yield return pm;
             }
@@ -1275,13 +1264,13 @@ public sealed partial class SemanticModel
         return false;
     }
 
-    /// <summary> Maps a semantic <see cref="Resolution.TypeKind"/> to an LSP completion item kind string. </summary>
-    private static string TypeKindToCompletionKind(Resolution.TypeKind kind) => kind switch
+    /// <summary> Maps a semantic <see cref="TypeKind"/> to an LSP completion item kind string. </summary>
+    private static string TypeKindToCompletionKind(TypeKind kind) => kind switch
     {
-        Resolution.TypeKind.Class => "class",
-        Resolution.TypeKind.Trait => "trait",
-        Resolution.TypeKind.Enum => "enum",
-        Resolution.TypeKind.Union => "union",
+        TypeKind.Class => "class",
+        TypeKind.Trait => "trait",
+        TypeKind.Enum => "enum",
+        TypeKind.Union => "union",
         _ => "struct"
     };
 
@@ -1298,16 +1287,7 @@ public sealed partial class SemanticModel
         var parameters = new List<ParameterItemInfo>();
         string label = symbol.Name.Text;
 
-        if (symbol is FunctionSymbol f)
-        {
-            foreach (var h in f.Parameters)
-            {
-                if (Compilation.Context.GetParameterSymbol(h) is { } p)
-                    parameters.Add(new ParameterItemInfo($"{p.Name.Text}: {p.Type.ToDisplayString(Compilation.Context)}", null));
-            }
-            label = $"func {f.Name.Text}({string.Join(", ", parameters.Select(p => p.Label))}) -> {f.ReturnType.ToDisplayString(Compilation.Context)}";
-        }
-        else if (symbol is MethodSymbol m)
+        if (symbol is FunctionSymbol m)
         {
             var labelParams = new List<string>(m.Parameters.Count);
             foreach (var h in m.Parameters)
@@ -1316,7 +1296,7 @@ public sealed partial class SemanticModel
                     continue;
                 string pLabel = $"{p.Name.Text}: {p.Type.ToDisplayString(Compilation.Context)}";
                 labelParams.Add(pLabel);
-                if (!omitReceiver || !p.IsReceiver)
+                if (!omitReceiver || !m.IsMethod || !p.IsReceiver)
                     parameters.Add(new ParameterItemInfo(pLabel, null));
             }
             label = $"func {m.Name.Text}({string.Join(", ", labelParams)}) -> {m.ReturnType.ToDisplayString(Compilation.Context)}";
@@ -1634,7 +1614,6 @@ public sealed partial class SemanticModel
                     return fnSym switch
                     {
                         FunctionSymbol f => f.ReturnType,
-                        MethodSymbol m => m.ReturnType,
                         _ => null
                     };
                 }

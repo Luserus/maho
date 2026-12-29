@@ -12,15 +12,16 @@ internal sealed partial class DeclarationResolutionPass
     /// Resolves the signature, explicit return type, parameter types, generic constraints, and body of a top-level function.
     /// Emits MH0240 if intrinsic <c>Function</c> or <c>Callable</c> is missing, and reports MH0124 if a non-partial/non-intrinsic function lacks a body.
     /// </summary>
-    private void ResolveProcMacro(ProcMacroSymbol symbol)
+    private void ResolveProcMacro(SymbolHandle pmHandle, ProcMacroSymbol symbol)
     {
         currentTypeSymbol = symbol.ContainingSymbol is { } ph ? context.GetSymbol(ph) : null;
-        var scope = symbol.BodyScope ?? GetOwnedScope(symbol);
+        currentTypeHandle = symbol.ContainingSymbol ?? default;
+        var scope = symbol.BodyScope ?? GetOwnedScope(pmHandle, symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
         symbol.ReturnType = symbol.Syntax.ArrowToken is null
             ? TypeRef.EmptyTuple
-            : ResolveType(symbol.Syntax.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: ResolutionContext.GetHandle(symbol));
+            : ResolveType(symbol.Syntax.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: pmHandle);
 
         if (symbol.Syntax.GenericParameters is { } genList)
         {
@@ -48,17 +49,17 @@ internal sealed partial class DeclarationResolutionPass
     /// Emits missing intrinsic, missing body, or sys-intrinsic ABI mismatch diagnostics when applicable.
     /// </summary>
     /// <param name="symbol">The function symbol to resolve.</param>
-    private void ResolveFunction(FunctionSymbol symbol)
+    private void ResolveFunction(SymbolHandle fnHandle, FunctionSymbol symbol)
     {
         if (symbol.Syntax is null)
             return;
 
         currentTypeSymbol = null;
 
-        var scope = GetOwnedScope(symbol);
+        var scope = GetOwnedScope(fnHandle, symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
-        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, ownerHandle: ResolutionContext.GetHandle(symbol));
+        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, ownerHandle: fnHandle);
         ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
         RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
@@ -85,7 +86,7 @@ internal sealed partial class DeclarationResolutionPass
         }
         else
         {
-            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: ResolutionContext.GetHandle(symbol));
+            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: fnHandle);
             CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
 
@@ -147,7 +148,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         if (symbol.Syntax?.Body is not null)
-            ResolveBodyOnce(symbol.Syntax.Body, scope, ResolutionContext.GetHandle(symbol));
+            ResolveBodyOnce(symbol.Syntax.Body, scope, fnHandle);
     }
 
     /// <summary>Determines whether <paramref name="type"/> resolves to the specified intrinsic type.</summary>
@@ -170,17 +171,18 @@ internal sealed partial class DeclarationResolutionPass
     /// Resolves the signature, explicit return type, parameter types, generic constraints, and body of a type member method.
     /// Handles <see cref="SpecialFunctionKind.Literal"/> by setting return type to the parent struct and requiring a body unless marked with [IntrinsicFunction].
     /// </summary>
-    private void ResolveMethod(MethodSymbol symbol)
+    private void ResolveMethod(SymbolHandle fnHandle, FunctionSymbol symbol)
     {
         if (symbol.Syntax is null)
             return;
 
         currentTypeSymbol = symbol.Parent is { } ph ? context.GetSymbol(ph) : null;
+        currentTypeHandle = symbol.Parent ?? default;
 
-        var scope = GetOwnedScope(symbol);
+        var scope = GetOwnedScope(fnHandle, symbol);
         symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
 
-        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes, ownerHandle: ResolutionContext.GetHandle(symbol));
+        ResolveTypeConstraints(symbol.Syntax.Signature.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes, ownerHandle: fnHandle);
         ResolveGenericParameterDeclarations(symbol.Syntax.Signature.Identifier, symbol.GenericParameters, scope);
         RecordLiteralGenericParameterTypes(symbol.GenericParameters);
 
@@ -206,7 +208,7 @@ internal sealed partial class DeclarationResolutionPass
         }
         else
         {
-            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: ResolutionContext.GetHandle(symbol));
+            symbol.ReturnType = ResolveType(symbol.Syntax.Signature.ReturnType, scope, allowInference: false, allowOpaqueReturn: true, opaqueOwner: fnHandle);
             CheckNoAnyGenericParameterInType(symbol.ReturnType, symbol.Syntax.Signature.ReturnType, "as a return type");
         }
 
@@ -246,7 +248,7 @@ internal sealed partial class DeclarationResolutionPass
         symbol.Type = !symbol.Flags.HasFlag(FunctionFlags.Static)
             ? TypeRef.Method(symbol.ReturnType, fnParamTypes)
             : TypeRef.Function(symbol.ReturnType, fnParamTypes);
-        bool isParentTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait || (parentSym as NestedTypeSymbol)?.TypeKind == TypeKind.Trait;
+        bool isParentTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait;
         bool isParentIntrinsic = false;
         if (symbol.Parent is { } pHandle)
         {
@@ -289,7 +291,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         if (symbol.Syntax?.Body is not null)
-            ResolveBodyOnce(symbol.Syntax.Body, scope, ResolutionContext.GetHandle(symbol));
+            ResolveBodyOnce(symbol.Syntax.Body, scope, fnHandle);
     }
 
     /// <summary>
@@ -353,7 +355,7 @@ internal sealed partial class DeclarationResolutionPass
         var containingMember = symbol.ContainingSymbol is { } cs ? context.GetSymbol(cs) : null;
         SymbolHandle? parentHandle = containingMember switch
         {
-            MethodSymbol m => m.Parent,
+            FunctionSymbol m when m.Parent is not null => m.Parent,
             PropertySymbol p => p.Parent,
             _ => null
         };
@@ -378,7 +380,6 @@ internal sealed partial class DeclarationResolutionPass
             IReadOnlyList<SymbolHandle>? genParams = parentSym switch
             {
                 TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
                 _ => null
             };
             if (genParams is not null && genParams.Count > 0)
@@ -426,7 +427,6 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<SymbolHandle>? genParams = parentSym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             _ => null
         };
         if (genParams is not null && genParams.Count > 0)
@@ -618,12 +618,13 @@ internal sealed partial class DeclarationResolutionPass
     /// Resolves the attributes, type, accessor attributes, and accessor bodies of a property symbol.
     /// </summary>
     /// <param name="symbol">The property symbol to resolve.</param>
-    private void ResolveProperty(PropertySymbol symbol)
+    private void ResolveProperty(SymbolHandle propHandle, PropertySymbol symbol)
     {
         if (symbol.Syntax is null)
             return;
 
         currentTypeSymbol = symbol.Parent is { } ph ? context.GetSymbol(ph) : null;
+        currentTypeHandle = symbol.Parent ?? default;
 
         var propScope = context.GetSyntaxScope(symbol.Syntax, symbol.EnclosingScope);
         foreach (var gpH in symbol.GenericParameters)
@@ -656,7 +657,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         bool isIntrinsicProp = symbol.IntrinsicSignature is not null || symbol.IntrinsicConstSignature is not null;
-        bool isTraitOwner = currentTypeSymbol is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+        bool isTraitOwner = currentTypeSymbol is TypeSymbol { TypeKind: TypeKind.Trait };
         bool isExtensionOwner = symbol.EnclosingScope.OwnerSymbol?.Kind == SymbolKind.Extension;
 
         if (!isIntrinsicProp && !isTraitOwner && !isExtensionOwner && (hasEmptyAccessor || usesContextualField) && symbol.Parent is { } ownerH)
@@ -669,12 +670,13 @@ internal sealed partial class DeclarationResolutionPass
                     ownerScope,
                     new SymbolPart($"<field:{symbol.Name.Text}>"),
                     ownerH,
-                    syntax: null);
+                    syntax: null,
+                    out var backingHandle);
                 backingSym.DirectAccessibility = Accessibility.Private;
                 backingSym.ExtensionAccessibility = Accessibility.Private;
                 backingSym.Flags = VariableFlags.Private | (symbol.Flags.HasFlag(FunctionFlags.Static) ? VariableFlags.Static : VariableFlags.None);
                 backingSym.Type = symbol.Type;
-                symbol.BackingField = ResolutionContext.GetHandle(backingSym);
+                symbol.BackingField = backingHandle;
             }
         }
         else
@@ -695,7 +697,7 @@ internal sealed partial class DeclarationResolutionPass
             else
                 symbol.SetterAttributes = attributes;
 
-            ResolveBodyOnce(accessor.Body, scope, ResolutionContext.GetHandle(symbol));
+            ResolveBodyOnce(accessor.Body, scope, propHandle);
         }
     }
 
@@ -853,12 +855,14 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>Resolves a <c>goto</c> label reference within <paramref name="containingFunction"/> and records unambiguous matches.</summary>
     private void ResolveLabelReference(SyntaxNode syntax, SymbolPart name, SymbolHandle containingFunction)
     {
-        LabelSymbol? found = null;
+        SymbolHandle found = default;
+        bool hasFound = false;
         int bestRank = -1;
         bool ambiguous = false;
 
-        foreach (var label in context.LabelSymbols)
+        for (int li = 0; li < context.LabelSymbols.Count; li++)
         {
+            var label = context.LabelSymbols[li];
             if (label.ContainingFunction != containingFunction ||
                 label.Name.Text != name.Text ||
                 !context.SyntaxContexts.TryMatchBinder(label.SyntaxContext, name.SyntaxContext, out int rank))
@@ -869,7 +873,8 @@ internal sealed partial class DeclarationResolutionPass
             if (rank > bestRank)
             {
                 bestRank = rank;
-                found = label;
+                found = context.MakeHandle(SymbolKind.Label, li);
+                hasFound = true;
                 ambiguous = false;
             }
             else if (rank == bestRank)
@@ -878,13 +883,13 @@ internal sealed partial class DeclarationResolutionPass
             }
         }
 
-        if (found is not null && !ambiguous)
-            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(found));
+        if (hasFound && !ambiguous)
+            context.ResolvedTree.AddReference(syntax, found);
     }
 
-    /// <summary>Returns the child scope owned by <paramref name="symbol"/>, or falls back to its enclosing scope.</summary>
-    private static Scope GetOwnedScope(Symbol symbol) =>
-        symbol.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(symbol)) ?? symbol.EnclosingScope;
+    /// <summary>Returns the child scope owned by <paramref name="handle"/>, or falls back to <paramref name="symbol"/>'s enclosing scope.</summary>
+    private static Scope GetOwnedScope(SymbolHandle handle, Symbol symbol) =>
+        symbol.EnclosingScope.GetChildScope(handle) ?? symbol.EnclosingScope;
 
 
     /// <summary>Returns the containing function or method handle for a parameter or local variable symbol.</summary>
@@ -896,19 +901,10 @@ internal sealed partial class DeclarationResolutionPass
     };
 
     /// <summary>Populates member handle lists for a top-level product type from its owned scope.</summary>
-    private static void PopulateProductMembers(TypeSymbol symbol)
+    private static void PopulateProductMembers(SymbolHandle handle, TypeSymbol symbol)
     {
         if (symbol is ProductTypeSymbol product)
-            PopulateProductMembers(product.Fields, product.Properties, product.Methods, product.NestedTypes, GetOwnedScope(product));
-    }
-
-    /// <summary>Populates member handle lists for a nested or local product type from its owned scope.</summary>
-    private static void PopulateProductMembers(NestedTypeSymbol symbol)
-    {
-        if (symbol is MemberProductTypeSymbol member)
-            PopulateProductMembers(member.Fields, member.Properties, member.Methods, member.NestedTypes, GetOwnedScope(member));
-        else if (symbol is LocalProductTypeSymbol local)
-            PopulateProductMembers(local.Fields, local.Properties, local.Methods, local.NestedTypes, GetOwnedScope(local));
+            PopulateProductMembers(product.Fields, product.Properties, product.Methods, product.NestedTypes, GetOwnedScope(handle, product));
     }
 
     /// <summary>Clears and repopulates field, property, method, and nested type handle lists from <paramref name="scope"/>.</summary>
@@ -919,10 +915,8 @@ internal sealed partial class DeclarationResolutionPass
         methods.Clear();
         nestedTypes.Clear();
 
-        foreach (var symbol in scope.Symbols.Values)
+        foreach (var (handle, symbol) in scope.Symbols)
         {
-            var handle = ResolutionContext.GetHandle(symbol);
-
             switch (symbol.Kind)
             {
                 case SymbolKind.Field:
@@ -931,10 +925,10 @@ internal sealed partial class DeclarationResolutionPass
                 case SymbolKind.Property:
                     properties.Add(handle);
                     break;
-                case SymbolKind.Method:
+                case SymbolKind.Function:
                     methods.Add(handle);
                     break;
-                case SymbolKind.NestedType:
+                case SymbolKind.Type:
                     nestedTypes.Add(handle);
                     break;
             }
@@ -947,16 +941,14 @@ internal sealed partial class DeclarationResolutionPass
         sumType.Methods.Clear();
         sumType.NestedTypes.Clear();
 
-        foreach (var symbol in scope.Symbols.Values)
+        foreach (var (handle, symbol) in scope.Symbols)
         {
-            var handle = ResolutionContext.GetHandle(symbol);
-
             switch (symbol.Kind)
             {
-                case SymbolKind.Method:
+                case SymbolKind.Function:
                     sumType.Methods.Add(handle);
                     break;
-                case SymbolKind.NestedType:
+                case SymbolKind.Type:
                     sumType.NestedTypes.Add(handle);
                     break;
             }

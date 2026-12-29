@@ -55,50 +55,18 @@ internal sealed partial class DeclarationResolutionPass
                     MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe,
                     MatchingKeywordKind.Partial, MatchingKeywordKind.ConstOnly, MatchingKeywordKind.Managed
                 };
-                if (type.TypeKind == TypeKind.Union)
-                    allowed.Add(MatchingKeywordKind.Untagged);
-                if (type.TypeKind == TypeKind.Trait)
-                    allowed.Add(MatchingKeywordKind.NonInherit);
-
-                string itemKind = isSumType ? (type.TypeKind == TypeKind.Enum ? "enum" : "union") : (type.TypeKind == TypeKind.Struct ? "struct" : type.TypeKind == TypeKind.Class ? "class" : "trait");
-
-                ValidateModifierList(
-                    type.Syntax.Modifiers,
-                    allowed: allowed,
-                    itemKind: itemKind,
-                    name: type.Name.Text,
-                    span: type.Syntax.Name.GetSpan() ?? default,
-                    source: type.Syntax.GetSource());
-
-                if (type.TypeKind == TypeKind.Class)
+                if (type.IsNested)
                 {
-                    foreach (var mod in type.Syntax.Modifiers)
-                    {
-                        if (mod.MatchingKind == MatchingKeywordKind.Managed)
-                            context.Diagnostics.ReportRedundantManagedModifier(mod.Span, type.Name.Text, type.Syntax.GetSource());
-                    }
+                    allowed.Add(MatchingKeywordKind.Protected);
+                    allowed.Add(MatchingKeywordKind.Private);
                 }
-            }
-        }
-
-        // 2. Nested types
-        foreach (var type in context.NestedTypeSymbols)
-        {
-            if (type.Syntax is not null)
-            {
-                bool isSumType = type.TypeKind is TypeKind.Enum or TypeKind.Union;
-                var allowed = new HashSet<MatchingKeywordKind>
-                {
-                    MatchingKeywordKind.Public, MatchingKeywordKind.Internal, MatchingKeywordKind.Protected, MatchingKeywordKind.Private,
-                    MatchingKeywordKind.Static, MatchingKeywordKind.Unsealed, MatchingKeywordKind.Closed, MatchingKeywordKind.Unsafe,
-                    MatchingKeywordKind.Partial, MatchingKeywordKind.ConstOnly, MatchingKeywordKind.Managed
-                };
                 if (type.TypeKind == TypeKind.Union)
                     allowed.Add(MatchingKeywordKind.Untagged);
                 if (type.TypeKind == TypeKind.Trait)
                     allowed.Add(MatchingKeywordKind.NonInherit);
 
-                string itemKind = isSumType ? (type.TypeKind == TypeKind.Enum ? "nested enum" : "nested union") : (type.TypeKind == TypeKind.Struct ? "nested struct" : type.TypeKind == TypeKind.Class ? "nested class" : "nested trait");
+                string baseKind = isSumType ? (type.TypeKind == TypeKind.Enum ? "enum" : "union") : (type.TypeKind == TypeKind.Struct ? "struct" : type.TypeKind == TypeKind.Class ? "class" : "trait");
+                string itemKind = type.IsNested ? $"nested {baseKind}" : baseKind;
 
                 ValidateModifierList(
                     type.Syntax.Modifiers,
@@ -122,6 +90,8 @@ internal sealed partial class DeclarationResolutionPass
         // 3. Top-level functions
         foreach (var fn in context.FunctionSymbols)
         {
+            if (!fn.IsFreeFunction)
+                continue;
             if (fn.Syntax is not null)
             {
                 ValidateModifierList(
@@ -135,12 +105,14 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         // 4. Methods
-        foreach (var method in context.MethodSymbols)
+        foreach (var method in context.FunctionSymbols)
         {
+            if (!method.IsMethod)
+                continue;
             if (method.Syntax is not null)
             {
                 var parentSym = method.Parent is { } pH ? context.GetSymbol(pH) : null;
-                bool isTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait || (parentSym as NestedTypeSymbol)?.TypeKind == TypeKind.Trait;
+                bool isTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait;
                 if (isTrait)
                 {
                     ValidateModifierList(
@@ -173,7 +145,7 @@ internal sealed partial class DeclarationResolutionPass
             if (prop.Syntax is not null)
             {
                 var parentSym = prop.Parent is { } pH ? context.GetSymbol(pH) : null;
-                bool isTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait || (parentSym as NestedTypeSymbol)?.TypeKind == TypeKind.Trait;
+                bool isTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait;
                 bool isExplicitTraitProp = prop.ExplicitTraitName is not null;
                 if (isTrait)
                 {
@@ -349,13 +321,12 @@ internal sealed partial class DeclarationResolutionPass
                 bool isReceiver = param.Syntax.Declarator.IsReceiver;
                 var ownerParentH = param.ContainingSymbol switch
                 {
-                    { Kind: SymbolKind.Method } mh => context.GetMethodSymbol(mh)?.Parent,
+                    { Kind: SymbolKind.Function } mh => context.GetFunctionSymbol(mh)?.Parent,
                     { Kind: SymbolKind.Property } ph => context.GetPropertySymbol(ph)?.Parent,
                     _ => null
                 };
                 var parentType = ownerParentH is { } ptH ? context.GetSymbol(ptH) : null;
-                bool isInsideUnion = (parentType as TypeSymbol)?.TypeKind == TypeKind.Union
-                                  || (parentType as NestedTypeSymbol)?.TypeKind == TypeKind.Union;
+                bool isInsideUnion = (parentType as TypeSymbol)?.TypeKind == TypeKind.Union;
 
                 var allowed = new HashSet<MatchingKeywordKind> { MatchingKeywordKind.Mut };
                 if (isReceiver && isInsideUnion)

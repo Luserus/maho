@@ -45,17 +45,6 @@ internal sealed class ReflectionFlagPropagationPass : ResolutionPass
             }
         }
 
-        foreach (var method in context.MethodSymbols)
-        {
-            if (method.Syntax?.Body is { } body && body is not FunctionEmptyBody)
-            {
-                var callees = new List<SymbolHandle>();
-                CollectRefs(resolved, body, callees);
-                if (callees.Count > 0)
-                    nodes.Add(new CallerNode(method, callees));
-            }
-        }
-
         foreach (var prop in context.PropertySymbols)
         {
             if (prop.Syntax?.Body?.Accessors is not { Count: > 0 } accessors)
@@ -95,7 +84,7 @@ internal sealed class ReflectionFlagPropagationPass : ResolutionPass
                         fn.Flags |= propagated;
                         changed = true;
                         break;
-                    case MethodSymbol method when (method.Flags & propagated) != propagated:
+                    case FunctionSymbol method when (method.Flags & propagated) != propagated:
                         method.Flags |= propagated;
                         changed = true;
                         break;
@@ -137,7 +126,6 @@ internal sealed class ReflectionFlagPropagationPass : ResolutionPass
         return context.GetSymbol(handle) switch
         {
             FunctionSymbol fn => fn.Flags & EffectMask,
-            MethodSymbol method => method.Flags & EffectMask,
             PropertySymbol prop => prop.Flags & EffectMask,
             _ => FunctionFlags.None
         };

@@ -16,7 +16,7 @@ internal sealed class ConstantFoldingPass : ResolutionPass
     [ThreadStatic]
     private static FunctionSymbol? currentFunction;
     [ThreadStatic]
-    private static MethodSymbol? currentMethod;
+    private static FunctionSymbol? currentMethod;
     [ThreadStatic]
     private static int constContextDepth;
     [ThreadStatic]
@@ -109,13 +109,14 @@ internal sealed class ConstantFoldingPass : ResolutionPass
                     !fn.Flags.HasFlag(FunctionFlags.Const) &&
                     !fn.Flags.HasFlag(FunctionFlags.ConstOnly) &&
                     !fn.Flags.HasFlag(FunctionFlags.Intrinsic) &&
-                    fn.IntrinsicConstSignature is null)
+                    fn.IntrinsicConstSignature is null &&
+                    !(fn.Parent is { } mp && context.GetTypeSymbol(mp)?.Flags.HasFlag(TypeFlags.ConstOnly) == true))
                     continue;
 
                 if (fn.Syntax?.Body is { } body && activeInvalidConstNodes?.Contains(body) != true)
                 {
-                    currentFunction = fn;
-                    currentMethod = null;
+                    currentFunction = fn.IsFreeFunction ? fn : null;
+                    currentMethod = fn.IsFreeFunction ? null : fn;
                     try
                     {
                         EvaluateBody(body, context);
@@ -123,32 +124,6 @@ internal sealed class ConstantFoldingPass : ResolutionPass
                     finally
                     {
                         currentFunction = null;
-                    }
-                }
-            }
-
-            // 4. Evaluate methods
-            foreach (var method in context.MethodSymbols)
-            {
-                if (context.IsPhase1Staging &&
-                    !method.Flags.HasFlag(FunctionFlags.Const) &&
-                    !method.Flags.HasFlag(FunctionFlags.ConstOnly) &&
-                    !method.Flags.HasFlag(FunctionFlags.Intrinsic) &&
-                    method.IntrinsicConstSignature is null &&
-                    !(method.Parent is { } mp && context.GetTypeSymbol(mp)?.Flags.HasFlag(TypeFlags.ConstOnly) == true))
-                    continue;
-
-                if (method.Syntax?.Body is { } body && activeInvalidConstNodes?.Contains(body) != true)
-                {
-                    currentFunction = null;
-                    currentMethod = method;
-                    try
-                    {
-                        EvaluateBody(body, context);
-                    }
-                    finally
-                    {
-                        currentMethod = null;
                     }
                 }
             }
@@ -280,10 +255,10 @@ internal sealed class ConstantFoldingPass : ResolutionPass
                     Symbol? sym = null;
                     if (h.Kind == SymbolKind.Variable)
                     {
-                        if (currentFunction is not null && (int)h.ID >= 0 && (int)h.ID < currentFunction.LocalVariables.Count)
-                            sym = currentFunction.LocalVariables[(int)h.ID];
-                        else if (currentMethod is not null && (int)h.ID >= 0 && (int)h.ID < currentMethod.LocalVariables.Count)
-                            sym = currentMethod.LocalVariables[(int)h.ID];
+                        if (currentFunction is not null && h.RowIndex >= 0 && h.RowIndex < currentFunction.LocalVariables.Count)
+                            sym = currentFunction.LocalVariables[h.RowIndex];
+                        else if (currentMethod is not null && h.RowIndex >= 0 && h.RowIndex < currentMethod.LocalVariables.Count)
+                            sym = currentMethod.LocalVariables[h.RowIndex];
                     }
                     else
                     {
@@ -564,15 +539,16 @@ internal sealed class ConstantFoldingPass : ResolutionPass
                     var matches = scope[new SymbolName(part)];
                     if (matches.Count == 1)
                     {
-                        if (matches[0] is GenericParameterSymbol gpMatch && paramValues is not null &&
-                            paramValues.TryGetValue(ResolutionContext.GetHandle(gpMatch), out var gpVal))
+                        var (matchH, matchSym) = matches[0];
+                        if (matchSym is GenericParameterSymbol && paramValues is not null &&
+                            paramValues.TryGetValue(matchH, out var gpVal))
                         {
                             return gpVal;
                         }
-                        if (matches[0] is ConstantSymbol resolvedConst)
+                        if (matchSym is ConstantSymbol resolvedConst)
                         {
                             constSym = resolvedConst;
-                            context.ResolvedTree.AddReference(named, ResolutionContext.GetHandle(resolvedConst));
+                            context.ResolvedTree.AddReference(named, matchH);
                         }
                     }
                     else if (paramValues is not null)

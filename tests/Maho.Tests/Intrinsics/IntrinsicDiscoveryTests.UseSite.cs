@@ -558,7 +558,7 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.False(compilation.HasErrors);
         var int32Sym = compilation.Context.TypeSymbols.First(t => t.Name.Text == "Int32");
         var addMethodHandle = ((ProductTypeSymbol)int32Sym).Methods[0];
-        var addMethod = compilation.Context.GetMethodSymbol(addMethodHandle);
+        var addMethod = compilation.Context.GetFunctionSymbol(addMethodHandle);
         Assert.NotNull(addMethod);
         Assert.True(addMethod.Flags.HasFlag(FunctionFlags.Intrinsic));
         Assert.Equal("Int32.Add(Int32, Int32)", addMethod.IntrinsicSignature);

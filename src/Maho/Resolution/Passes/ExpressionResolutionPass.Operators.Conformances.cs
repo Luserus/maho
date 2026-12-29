@@ -15,8 +15,14 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef lhs,
         TypeRef rhs,
         SyntaxNode syntax,
+        out SymbolHandle matchedMethodHandle,
+        out SymbolHandle lhsCastHandle,
+        out SymbolHandle rhsCastHandle,
         out TypeRef resultType)
     {
+        matchedMethodHandle = default;
+        lhsCastHandle = default;
+        rhsCastHandle = default;
         resultType = TypeRef.Unresolved;
 
         if (!TryGetOperatorsForType(opKind, lhs, out var candidates) || candidates.Count == 0)
@@ -26,14 +32,14 @@ internal sealed partial class ExpressionResolutionPass
             return false;
 
         if (context.GetGenericParameterSymbol(unwrappedH) is { } gpSym)
-            return TryMatchBinaryConstraints(candidates, gpSym.Constraints, concreteLhs, lhs, rhs, syntax, out resultType);
+            return TryMatchBinaryConstraints(candidates, gpSym.Constraints, concreteLhs, lhs, rhs, syntax, out matchedMethodHandle, out lhsCastHandle, out rhsCastHandle, out resultType);
 
         var confs = new List<TraitConformance>();
         context.CollectConformancesForTarget(unwrappedH, confs);
         if (confs.Count > 1)
             confs = confs.OrderBy(c => c.InheritedFromTypeHandle is not null).ToList();
 
-        return TryMatchBinaryConformances(candidates, confs, concreteLhs, specialTypeArgs, lhs, rhs, syntax, out resultType);
+        return TryMatchBinaryConformances(candidates, confs, concreteLhs, specialTypeArgs, lhs, rhs, syntax, out matchedMethodHandle, out lhsCastHandle, out rhsCastHandle, out resultType);
     }
 
     /// <summary>
@@ -114,12 +120,18 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef lhs,
         TypeRef rhs,
         SyntaxNode syntax,
+        out SymbolHandle matchedMethodHandle,
+        out SymbolHandle lhsCastHandle,
+        out SymbolHandle rhsCastHandle,
         out TypeRef resultType)
     {
+        matchedMethodHandle = default;
+        lhsCastHandle = default;
+        rhsCastHandle = default;
         var expandedConstraints = ExpandTraitConstraints(constraints, selfType);
         foreach (var candidate in candidates)
         {
-            if (context.GetMethodSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
+            if (context.GetFunctionSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
                 ifaceMethod.Parameters.Count != 2)
                 continue;
 
@@ -133,10 +145,13 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
 
                 var typeArgs = BuildTraitSubstitutionMap(ifaceSym, constraint);
-                if (MatchesBinaryTraitSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
+                if (MatchesBinaryTraitSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCastH, out var lhsCast, out var rhsCastH, out var rhsCast))
                 {
-                    context.ResolvedTree.AddReference(syntax, candidate.MethodHandle);
-                    RecordBinaryOperandCasts(syntax, lhsCast, rhsCast);
+                    matchedMethodHandle = candidate.MethodHandle;
+                    lhsCastHandle = lhsCast is not null ? (lhsCastH != default ? lhsCastH : FindHandle(lhsCast)) : default;
+                    rhsCastHandle = rhsCast is not null ? (rhsCastH != default ? rhsCastH : FindHandle(rhsCast)) : default;
+                    context.ResolvedTree.AddReference(syntax, matchedMethodHandle);
+                    RecordBinaryOperandCastHandles(syntax, lhsCastHandle, rhsCastHandle);
                     resultType = resolvedRet;
                     return true;
                 }
@@ -167,11 +182,17 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef lhs,
         TypeRef rhs,
         SyntaxNode syntax,
+        out SymbolHandle matchedMethodHandle,
+        out SymbolHandle lhsCastHandle,
+        out SymbolHandle rhsCastHandle,
         out TypeRef resultType)
     {
+        matchedMethodHandle = default;
+        lhsCastHandle = default;
+        rhsCastHandle = default;
         foreach (var candidate in candidates)
         {
-            if (context.GetMethodSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
+            if (context.GetFunctionSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
                 ifaceMethod.Parameters.Count != 2)
                 continue;
 
@@ -186,13 +207,16 @@ internal sealed partial class ExpressionResolutionPass
 
                 var instantiatedIfaceType = InstantiateConformanceTypes(conf, operandType, specialTypeArgs, out var selfType);
                 var typeArgs = BuildTraitSubstitutionMap(ifaceSym, instantiatedIfaceType);
-                if (MatchesBinaryTraitSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCast, out var rhsCast))
+                if (MatchesBinaryTraitSignature(ifaceMethod, typeArgs, selfType, lhs, rhs, out var resolvedRet, out var lhsCastH, out var lhsCast, out var rhsCastH, out var rhsCast))
                 {
                     var targetMethodHandle = conf.MethodMap.TryGetValue(candidate.MethodHandle, out var mappedH)
                         ? mappedH
                         : candidate.MethodHandle;
+                    matchedMethodHandle = targetMethodHandle;
+                    lhsCastHandle = lhsCast is not null ? (lhsCastH != default ? lhsCastH : FindHandle(lhsCast)) : default;
+                    rhsCastHandle = rhsCast is not null ? (rhsCastH != default ? rhsCastH : FindHandle(rhsCast)) : default;
                     context.ResolvedTree.AddReference(syntax, targetMethodHandle);
-                    RecordBinaryOperandCasts(syntax, lhsCast, rhsCast);
+                    RecordBinaryOperandCastHandles(syntax, lhsCastHandle, rhsCastHandle);
                     resultType = resolvedRet;
                     return true;
                 }
@@ -216,47 +240,38 @@ internal sealed partial class ExpressionResolutionPass
         return map;
     }
 
-    /// <summary>Records any implicit cast methods required for the left and right operands of a binary or assignment node as secondary references.</summary>
-    private void RecordBinaryOperandCasts(SyntaxNode syntax, MethodSymbol? lhsCast, MethodSymbol? rhsCast)
+    /// <summary>Records any implicit cast method handles required for the left and right operands of a binary or assignment node as secondary references.</summary>
+    private void RecordBinaryOperandCastHandles(SyntaxNode syntax, SymbolHandle lhsCastHandle, SymbolHandle rhsCastHandle)
     {
-        if (lhsCast is not null)
+        if (lhsCastHandle != default)
         {
             SyntaxNode lhsNode = syntax is BinaryExpression bin ? bin.LeftExpression : syntax is AssignmentExpression assign ? assign.LhsExpression : syntax;
-            context.ResolvedTree.AddSecondaryReference(lhsNode, ResolutionContext.GetHandle(lhsCast));
+            context.ResolvedTree.AddSecondaryReference(lhsNode, lhsCastHandle);
         }
 
-        if (rhsCast is not null)
+        if (rhsCastHandle != default)
         {
             SyntaxNode rhsNode = syntax is BinaryExpression bin ? bin.RightExpression : syntax is AssignmentExpression assign ? assign.RhsExpression : syntax;
-            context.ResolvedTree.AddSecondaryReference(rhsNode, ResolutionContext.GetHandle(rhsCast));
+            context.ResolvedTree.AddSecondaryReference(rhsNode, rhsCastHandle);
         }
     }
 
-    /// <summary>
-    /// Checks whether <paramref name="ifaceMethod"/>'s substituted binary parameter types accept <paramref name="lhs"/> and <paramref name="rhs"/>
-    /// (directly or via implicit casts) and computes its substituted <paramref name="returnType"/>.
-    /// </summary>
-    /// <param name="ifaceMethod">The trait operator method symbol.</param>
-    /// <param name="typeArgs">Trait generic parameter substitutions.</param>
-    /// <param name="selfType">The concrete implementing <c>this</c> type.</param>
-    /// <param name="lhs">The actual left operand type.</param>
-    /// <param name="rhs">The actual right operand type.</param>
-    /// <param name="returnType">Receives the substituted return type on match.</param>
-    /// <param name="lhsCastMethod">Receives any implicit cast needed for the left operand.</param>
-    /// <param name="rhsCastMethod">Receives any implicit cast needed for the right operand.</param>
-    /// <returns><see langword="true"/> if both operands match; otherwise <see langword="false"/>.</returns>
     private bool MatchesBinaryTraitSignature(
-        MethodSymbol ifaceMethod,
+        FunctionSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         TypeRef selfType,
         TypeRef lhs,
         TypeRef rhs,
         out TypeRef returnType,
-        out MethodSymbol? lhsCastMethod,
-        out MethodSymbol? rhsCastMethod)
+        out SymbolHandle lhsCastHandle,
+        out FunctionSymbol? lhsCastMethod,
+        out SymbolHandle rhsCastHandle,
+        out FunctionSymbol? rhsCastMethod)
     {
         returnType = TypeRef.Unresolved;
+        lhsCastHandle = default;
         lhsCastMethod = null;
+        rhsCastHandle = default;
         rhsCastMethod = null;
 
         var p0Sym = context.GetParameterSymbol(ifaceMethod.Parameters[0]);
@@ -271,7 +286,8 @@ internal sealed partial class ExpressionResolutionPass
             p1 = p1.Substitute(typeArgs);
         }
 
-        if (!IsBinaryOperandCompatible(lhs, p0, out lhsCastMethod) || !IsBinaryOperandCompatible(rhs, p1, out rhsCastMethod))
+        if (!IsBinaryOperandCompatible(lhs, p0, out lhsCastHandle, out lhsCastMethod) ||
+            !IsBinaryOperandCompatible(rhs, p1, out rhsCastHandle, out rhsCastMethod))
             return false;
 
         returnType = typeArgs.Count > 0 ? ifaceMethod.ReturnType.Substitute(typeArgs) : ifaceMethod.ReturnType;
@@ -279,8 +295,9 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>Checks whether <paramref name="actual"/> (unwrapping aliases) is assignable to <paramref name="expected"/> or implicitly convertible via <paramref name="castMethod"/>.</summary>
-    private bool IsBinaryOperandCompatible(TypeRef actual, TypeRef expected, out MethodSymbol? castMethod)
+    private bool IsBinaryOperandCompatible(TypeRef actual, TypeRef expected, out SymbolHandle castMethodHandle, out FunctionSymbol? castMethod)
     {
+        castMethodHandle = default;
         castMethod = null;
         while (actual.SpecialType is AliasSemanticType al)
             actual = al.TargetType;
@@ -288,7 +305,7 @@ internal sealed partial class ExpressionResolutionPass
         if (actual.Equals(expected) || expected.IsAssignableFrom(actual, context))
             return true;
 
-        return TryResolveImplicitCast(actual, expected, out castMethod);
+        return TryResolveImplicitCast(actual, expected, out castMethodHandle, out castMethod);
     }
 
     /// <summary>
@@ -354,7 +371,7 @@ internal sealed partial class ExpressionResolutionPass
         var expandedConstraints = ExpandTraitConstraints(constraints, strippedOperand);
         foreach (var candidate in candidates)
         {
-            if (context.GetMethodSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
+            if (context.GetFunctionSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
                 ifaceMethod.Parameters.Count != 1)
                 continue;
 
@@ -375,7 +392,7 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         context.ResolvedTree.AddReference(unary, candidate.MethodHandle);
                         if (castMethod is not null)
-                            context.ResolvedTree.AddSecondaryReference(unary.Operand, ResolutionContext.GetHandle(castMethod));
+                            context.ResolvedTree.AddSecondaryReference(unary.Operand, FindHandle(castMethod));
                         resultType = resolvedRet;
                         return true;
                     }
@@ -415,7 +432,7 @@ internal sealed partial class ExpressionResolutionPass
                             : candidate.MethodHandle;
                         context.ResolvedTree.AddReference(unary, targetMethodHandle);
                         if (castMethod is not null)
-                            context.ResolvedTree.AddSecondaryReference(unary.Operand, ResolutionContext.GetHandle(castMethod));
+                            context.ResolvedTree.AddSecondaryReference(unary.Operand, FindHandle(castMethod));
                         resultType = resolvedRet;
                         return true;
                     }
@@ -451,7 +468,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         foreach (var candidate in candidates)
         {
-            if (context.GetMethodSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
+            if (context.GetFunctionSymbol(candidate.MethodHandle) is not { } ifaceMethod ||
                 ifaceMethod.Parameters.Count != 1)
                 continue;
 
@@ -473,7 +490,7 @@ internal sealed partial class ExpressionResolutionPass
                         : candidate.MethodHandle;
                     context.ResolvedTree.AddReference(unary, targetMethodHandle);
                     if (castMethod is not null)
-                        context.ResolvedTree.AddSecondaryReference(unary.Operand, ResolutionContext.GetHandle(castMethod));
+                        context.ResolvedTree.AddSecondaryReference(unary.Operand, FindHandle(castMethod));
                     resultType = resolvedRet;
                     return true;
                 }
@@ -578,11 +595,11 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="selfType">Optional instantiated concrete <c>this</c> type.</param>
     /// <returns><see langword="true"/> if the operand matches; otherwise <see langword="false"/>.</returns>
     private bool MatchesUnaryTraitSignature(
-        MethodSymbol ifaceMethod,
+        FunctionSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         TypeRef operand,
         out TypeRef returnType,
-        out MethodSymbol? castMethod,
+        out FunctionSymbol? castMethod,
         bool allowImplicitValueReceiver = false,
         TypeRef? selfType = null)
     {
@@ -597,7 +614,7 @@ internal sealed partial class ExpressionResolutionPass
                 return false;
 
             if (selfType is { } st && p0Sym.ReceiverKind == ReceiverKind.Value && !allowImplicitValueReceiver &&
-                !IsBinaryOperandCompatible(operand, st, out castMethod))
+                !IsBinaryOperandCompatible(operand, st, out _, out castMethod))
                 return false;
 
             returnType = typeArgs.Count > 0 ? ifaceMethod.ReturnType.Substitute(typeArgs) : ifaceMethod.ReturnType;
@@ -610,7 +627,7 @@ internal sealed partial class ExpressionResolutionPass
         if (typeArgs.Count > 0)
             p0 = p0.Substitute(typeArgs);
 
-        if (!IsBinaryOperandCompatible(operand, p0, out castMethod))
+        if (!IsBinaryOperandCompatible(operand, p0, out _, out castMethod))
             return false;
 
         returnType = typeArgs.Count > 0 ? ifaceMethod.ReturnType.Substitute(typeArgs) : ifaceMethod.ReturnType;
@@ -621,7 +638,6 @@ internal sealed partial class ExpressionResolutionPass
     private IReadOnlyList<SymbolHandle> GetTypeGenericParameters(SymbolHandle typeHandle) => context.GetSymbol(typeHandle) switch
     {
         TypeSymbol ts => ts.GenericParameters,
-        NestedTypeSymbol nts => nts.GenericParameters,
         _ => []
     };
 }

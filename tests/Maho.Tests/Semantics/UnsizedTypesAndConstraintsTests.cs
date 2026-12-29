@@ -140,7 +140,7 @@ public sealed class UnsizedTypesAndConstraintsTests
         var uPtr = Assert.IsType<PointerSemanticType>(ptrFields["untaggedChoicePtr"].SpecialType);
         var untaggedChoice = Assert.IsType<UntaggedSemanticType>(uPtr.ElementType.SpecialType);
         var choiceSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Choice");
-        Assert.Equal(ResolutionContext.GetHandle(choiceSym), untaggedChoice.InnerType.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(choiceSym), untaggedChoice.InnerType.Handle);
 
         var anonPtr = Assert.IsType<PointerSemanticType>(ptrFields["untaggedAnonUnionPtr"].SpecialType);
         var unionSem = Assert.IsType<UnionSemanticType>(anonPtr.ElementType.SpecialType);
@@ -425,9 +425,9 @@ public sealed class UnsizedTypesAndConstraintsTests
         var packetSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Packet");
         var outerSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "OuterPacket");
         var derivedSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "ZeroFieldDerived");
-        Assert.False(TypeRef.Resolved(ResolutionContext.GetHandle(packetSym)).IsSized(ctx));
-        Assert.False(TypeRef.Resolved(ResolutionContext.GetHandle(outerSym)).IsSized(ctx));
-        Assert.False(TypeRef.Resolved(ResolutionContext.GetHandle(derivedSym)).IsSized(ctx));
+        Assert.False(TypeRef.Resolved(ResolutionContext.FindHandleInScope(packetSym)).IsSized(ctx));
+        Assert.False(TypeRef.Resolved(ResolutionContext.FindHandleInScope(outerSym)).IsSized(ctx));
+        Assert.False(TypeRef.Resolved(ResolutionContext.FindHandleInScope(derivedSym)).IsSized(ctx));
 
         var invalidSource = Prelude + """
             public struct Packet : Throwable

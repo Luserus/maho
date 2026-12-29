@@ -134,18 +134,19 @@ internal sealed partial class IlLowerer
         var dstTrait = dstInner;
         while (dstTrait.SpecialType is AliasSemanticType or DynSemanticType)
             dstTrait = dstTrait.SpecialType is AliasSemanticType al ? al.TargetType : ((DynSemanticType)dstTrait.SpecialType!).TargetType;
-        if (dstTrait.Handle is not { } traitH || res.GetTypeSymbol(res.UnwrapAlias(traitH)) is not { TypeKind: Maho.Resolution.TypeKind.Trait })
+        if (dstTrait.Handle is not { } traitH || res.GetTypeSymbol(res.UnwrapAlias(traitH)) is not { TypeKind: TypeKind.Trait })
             return val;
 
         MetaToken ptrFieldTok = MetaToken.Null;
         MetaToken allocFieldTok = MetaToken.Null;
         foreach (var mod in res.GetAllModules())
         {
-            foreach (var fs in mod.FieldSymbols)
+            for (int fi = 0; fi < mod.FieldSymbols.Count; fi++)
             {
+                var fs = mod.FieldSymbols[fi];
                 if (fs.Parent is not { } fp || res.GetTypeSymbol(fp) != boxSym)
                     continue;
-                var fh = ResolutionContext.GetHandle(fs);
+                var fh = mod.MakeHandle(TableId.FieldDef, fi);
                 if (fs.Name.Text == "pointer")
                     ptrFieldTok = ResolveFieldToken(s.Ctx, fh);
                 else if (fs.Name.Text == "alloc")
@@ -824,9 +825,9 @@ internal sealed partial class IlLowerer
             {
                 EilOperand ev = elem.Kind switch
                 {
-                    Maho.Resolution.ConstantValueKind.Int => EilOperand.Constant(EilConst.Int(s.Ctx.I32TypeToken, (long)elem.AsInt)),
-                    Maho.Resolution.ConstantValueKind.Bool => EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, elem.AsBool ? 1 : 0)),
-                    Maho.Resolution.ConstantValueKind.Str => EilOperand.Constant(EilConst.Str(s.Ctx.StrTypeToken, s.Ctx.Builder.UserStrings.Add(elem.AsStr))),
+                    ConstantValueKind.Int => EilOperand.Constant(EilConst.Int(s.Ctx.I32TypeToken, (long)elem.AsInt)),
+                    ConstantValueKind.Bool => EilOperand.Constant(EilConst.Int(s.Ctx.BoolTypeToken, elem.AsBool ? 1 : 0)),
+                    ConstantValueKind.Str => EilOperand.Constant(EilConst.Str(s.Ctx.StrTypeToken, s.Ctx.Builder.UserStrings.Add(elem.AsStr))),
                     _ => EilOperand.Constant(EilConst.Null(s.Ctx.I32TypeToken))
                 };
                 s.Body.EmitAssign(bb, EilPlace.Var(loopVar), ev);

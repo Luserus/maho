@@ -156,7 +156,7 @@ public sealed class FunctionPointerAndDelegateTests
         var context = compilation.Context!;
 
         var host = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Host");
-        var fields = context.FieldSymbols.Where(f => f.Parent == ResolutionContext.GetHandle(host)).ToList();
+        var fields = context.FieldSymbols.Where(f => f.Parent == ResolutionContext.FindHandleInScope(host)).ToList();
         Assert.Equal(3, fields.Count);
 
         var fnField = fields.First(f => f.Name.ToString() == "fnVar");
@@ -170,7 +170,7 @@ public sealed class FunctionPointerAndDelegateTests
         Assert.Equal(TypeRefKind.Reference, readSem.ParameterTypes[0].Kind);
 
         var counterSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Counter");
-        var counterMethods = context.MethodSymbols.Where(m => m.Parent == ResolutionContext.GetHandle(counterSym)).ToList();
+        var counterMethods = context.FunctionSymbols.Where(m => m.Parent == ResolutionContext.FindHandleInScope(counterSym)).ToList();
         var readMethod = counterMethods.First(m => m.Name.ToString() == "Read");
         var createMethod = counterMethods.First(m => m.Name.ToString() == "Create");
         Assert.True(Assert.IsType<FunctionSemanticType>(readMethod.Type.SpecialType).IsMethod);

@@ -224,7 +224,6 @@ internal static class GeneratorLowerer
         IReadOnlyList<TypeRef> bases = retSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             GenericParameterSymbol gp => gp.Constraints,
             _ => []
         };
@@ -249,7 +248,6 @@ internal static class GeneratorLowerer
         var parameters = symbol switch
         {
             FunctionSymbol fs => fs.Parameters,
-            MethodSymbol ms => ms.Parameters,
             _ => []
         };
 
@@ -318,13 +316,11 @@ internal static class GeneratorLowerer
         var parameters = symbol switch
         {
             FunctionSymbol fs => fs.Parameters,
-            MethodSymbol ms => ms.Parameters,
             _ => []
         };
         var locals = symbol switch
         {
             FunctionSymbol fs => fs.LocalVariables,
-            MethodSymbol ms => ms.LocalVariables,
             _ => []
         };
 
@@ -373,7 +369,7 @@ internal static class GeneratorLowerer
                 {
                     var ls = locals[localIdx];
                     varSlots[ls.Name.Text] = nextSlot;
-                    varByHandle[ResolutionContext.GetHandle(ls)] = nextSlot;
+                    varByHandle[res.MakeHandle(SymbolKind.Variable, localIdx)] = nextSlot;
                     slotName = ls.Name.Text;
                     if (ls.Syntax is { } declSyntax)
                         varSlotsBySyntax[declSyntax] = nextSlot;

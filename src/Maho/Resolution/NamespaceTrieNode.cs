@@ -9,13 +9,14 @@ internal sealed class NamespaceTrieNode
     public SymbolPart Name { get; set; }
     public NamespaceTrieNode? Parent { get; set; }
     public Dictionary<SymbolPart, NamespaceTrieNode> Next { get; } = [];
-    public List<Symbol> Symbols { get; } = [];
-    public Dictionary<SymbolPart, List<Symbol>> SymbolsByName { get; } = [];
+    public List<SymbolEntry> Symbols { get; } = [];
+    public Dictionary<SymbolPart, List<SymbolEntry>> SymbolsByName { get; } = [];
 
-    /// <summary>Registers <paramref name="symbol"/> in this namespace node and indexes it by arity-stripped name.</summary>
-    public void RegisterSymbol(Symbol symbol)
+    /// <summary>Registers <paramref name="handle"/> and <paramref name="symbol"/> in this namespace node and indexes it by arity-stripped name.</summary>
+    public void RegisterSymbol(SymbolHandle handle, Symbol symbol)
     {
-        Symbols.Add(symbol);
+        var entry = new SymbolEntry(handle, symbol);
+        Symbols.Add(entry);
 
         var key = symbol.Name.WithoutSyntaxContext();
         if (!SymbolsByName.TryGetValue(key, out var list))
@@ -24,7 +25,35 @@ internal sealed class NamespaceTrieNode
             SymbolsByName[key] = list;
         }
 
-        list.Add(symbol);
+        list.Add(entry);
+    }
+
+    /// <summary>Removes the entry matching <paramref name="handle"/> from this namespace node.</summary>
+    public void RemoveSymbol(SymbolHandle handle, SymbolPart name)
+    {
+        for (int i = Symbols.Count - 1; i >= 0; i--)
+        {
+            if (Symbols[i].Handle == handle)
+            {
+                Symbols.RemoveAt(i);
+                break;
+            }
+        }
+
+        var key = name.WithoutSyntaxContext();
+        if (SymbolsByName.TryGetValue(key, out var list))
+        {
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (list[i].Handle == handle)
+                {
+                    list.RemoveAt(i);
+                    break;
+                }
+            }
+            if (list.Count == 0)
+                SymbolsByName.Remove(key);
+        }
     }
 
     /// <summary>
@@ -32,8 +61,8 @@ internal sealed class NamespaceTrieNode
     /// </summary>
     /// <param name="name">The symbol part (text, arity, and reference syntax context) to look up.</param>
     /// <param name="syntaxContexts">Optional syntax context table for hygiene-aware binder matching.</param>
-    /// <returns>The matching symbols visible in the reference syntax context.</returns>
-    public IReadOnlyList<Symbol> GetSymbols(SymbolPart name, SyntaxContextTable? syntaxContexts = null)
+    /// <returns>The matching symbol entries visible in the reference syntax context.</returns>
+    public IReadOnlyList<SymbolEntry> GetSymbols(SymbolPart name, SyntaxContextTable? syntaxContexts = null)
     {
         var keyPart = name.WithoutSyntaxContext();
         if (SymbolsByName.TryGetValue(keyPart, out var list))
@@ -41,16 +70,16 @@ internal sealed class NamespaceTrieNode
 
         if (keyPart.Arity > 0)
         {
-            foreach (var (key, symbols) in SymbolsByName)
+            foreach (var (key, entries) in SymbolsByName)
             {
                 if (key.Text == keyPart.Text && key.Arity != keyPart.Arity)
                 {
-                    foreach (var sym in symbols)
+                    foreach (var entry in entries)
                     {
-                        if (Scope.GetGenericParameterSyntaxList(sym) is { Count: > 0 } gp)
+                        if (Scope.GetGenericParameterSyntaxList(entry.Symbol) is { Count: > 0 } gp)
                         {
                             if (gp[^1].IsVariadic && keyPart.Arity >= gp.Count - 1)
-                                return FilterBySyntaxContext(symbols, name.SyntaxContext, syntaxContexts);
+                                return FilterBySyntaxContext(entries, name.SyntaxContext, syntaxContexts);
 
                             if (key.Arity > keyPart.Arity)
                             {
@@ -64,7 +93,7 @@ internal sealed class NamespaceTrieNode
                                     }
                                 }
                                 if (allDefaults)
-                                    return FilterBySyntaxContext(symbols, name.SyntaxContext, syntaxContexts);
+                                    return FilterBySyntaxContext(entries, name.SyntaxContext, syntaxContexts);
                             }
                         }
                     }
@@ -73,17 +102,17 @@ internal sealed class NamespaceTrieNode
         }
         else
         {
-            foreach (var (key, symbols) in SymbolsByName)
+            foreach (var (key, entries) in SymbolsByName)
             {
                 if (key.Text != keyPart.Text)
                     continue;
 
-                foreach (var sym in symbols)
+                foreach (var entry in entries)
                 {
-                    if (Scope.GetGenericParameterSyntaxList(sym) is { Count: > 0 } gp)
+                    if (Scope.GetGenericParameterSyntaxList(entry.Symbol) is { Count: > 0 } gp)
                     {
                         if (gp[^1].IsVariadic && gp.Count == 1)
-                            return FilterBySyntaxContext(symbols, name.SyntaxContext, syntaxContexts);
+                            return FilterBySyntaxContext(entries, name.SyntaxContext, syntaxContexts);
 
                         bool allDefaults = true;
                         for (int p = 0; p < gp.Count; p++)
@@ -95,7 +124,7 @@ internal sealed class NamespaceTrieNode
                             }
                         }
                         if (allDefaults)
-                            return FilterBySyntaxContext(symbols, name.SyntaxContext, syntaxContexts);
+                            return FilterBySyntaxContext(entries, name.SyntaxContext, syntaxContexts);
                     }
                 }
             }
@@ -107,103 +136,103 @@ internal sealed class NamespaceTrieNode
     /// <summary>
     /// Filters candidate symbols to those visible from <paramref name="referenceContext"/>, retaining only the highest-ranked binder matches.
     /// </summary>
-    private static IReadOnlyList<Symbol> FilterBySyntaxContext(IReadOnlyList<Symbol> candidates, SyntaxContextId referenceContext, SyntaxContextTable? syntaxContexts)
+    private static IReadOnlyList<SymbolEntry> FilterBySyntaxContext(IReadOnlyList<SymbolEntry> candidates, SyntaxContextId referenceContext, SyntaxContextTable? syntaxContexts)
     {
         if (candidates.Count == 0)
             return candidates;
 
         if (syntaxContexts is null)
         {
-            List<Symbol>? exact = null;
+            List<SymbolEntry>? exact = null;
             for (int i = 0; i < candidates.Count; i++)
             {
-                if (candidates[i].SyntaxContext == referenceContext || candidates[i].SyntaxContext.IsRoot)
+                if (candidates[i].Symbol.SyntaxContext == referenceContext || candidates[i].Symbol.SyntaxContext.IsRoot)
                 {
                     exact ??= [];
                     exact.Add(candidates[i]);
                 }
             }
-            return exact ?? (IReadOnlyList<Symbol>)[];
+            return exact ?? (IReadOnlyList<SymbolEntry>)[];
         }
 
         int bestRank = -1;
-        List<Symbol>? filtered = null;
+        List<SymbolEntry>? filtered = null;
         for (int i = 0; i < candidates.Count; i++)
         {
-            var sym = candidates[i];
-            if (!syntaxContexts.TryMatchBinder(sym.SyntaxContext, referenceContext, out int rank))
+            var entry = candidates[i];
+            if (!syntaxContexts.TryMatchBinder(entry.Symbol.SyntaxContext, referenceContext, out int rank))
                 continue;
 
             if (rank > bestRank)
             {
                 bestRank = rank;
-                filtered = [sym];
+                filtered = [entry];
             }
             else if (rank == bestRank)
             {
                 filtered ??= [];
-                filtered.Add(sym);
+                filtered.Add(entry);
             }
         }
 
-        return filtered ?? (IReadOnlyList<Symbol>)[];
+        return filtered ?? (IReadOnlyList<SymbolEntry>)[];
     }
 
     /// <summary>
-    /// Returns all <see cref="FunctionSymbol"/> and <see cref="MethodSymbol"/> entries matching <paramref name="name"/> across any arity, filtered to the highest-ranked syntax context match.
+    /// Returns all <see cref="FunctionSymbol"/> entries matching <paramref name="name"/> across any arity, filtered to the highest-ranked syntax context match.
     /// </summary>
     /// <param name="name">The callable symbol identifier text.</param>
     /// <param name="referenceContext">The call-site syntax context for hygiene filtering.</param>
     /// <param name="syntaxContexts">Optional syntax context table for binder matching.</param>
-    /// <returns>Matching callable symbols in the best-matching syntax context.</returns>
-    public IReadOnlyList<Symbol> GetCallableSymbolsAnyArity(string name, SyntaxContextId referenceContext = default, SyntaxContextTable? syntaxContexts = null)
+    /// <returns>Matching callable symbol entries in the best-matching syntax context.</returns>
+    public IReadOnlyList<SymbolEntry> GetCallableSymbolsAnyArity(string name, SyntaxContextId referenceContext = default, SyntaxContextTable? syntaxContexts = null)
     {
         int bestRank = -1;
-        List<Symbol>? matches = null;
-        foreach (var (key, symbols) in SymbolsByName)
+        List<SymbolEntry>? matches = null;
+        foreach (var (key, entries) in SymbolsByName)
         {
             if (key.Text != name)
                 continue;
 
-            foreach (var sym in symbols)
+            foreach (var entry in entries)
             {
-                if (sym is not (FunctionSymbol or MethodSymbol))
+                if (entry.Symbol is not FunctionSymbol)
                     continue;
 
                 if (syntaxContexts is null)
                 {
-                    if (sym.SyntaxContext != referenceContext && !sym.SyntaxContext.IsRoot)
+                    if (entry.Symbol.SyntaxContext != referenceContext && !entry.Symbol.SyntaxContext.IsRoot)
                         continue;
 
                     matches ??= [];
-                    matches.Add(sym);
+                    matches.Add(entry);
                     continue;
                 }
 
-                if (!syntaxContexts.TryMatchBinder(sym.SyntaxContext, referenceContext, out int rank))
+                if (!syntaxContexts.TryMatchBinder(entry.Symbol.SyntaxContext, referenceContext, out int rank))
                     continue;
 
                 if (rank > bestRank)
                 {
                     bestRank = rank;
-                    matches = [sym];
+                    matches = [entry];
                 }
                 else if (rank == bestRank)
                 {
                     matches ??= [];
-                    matches.Add(sym);
+                    matches.Add(entry);
                 }
             }
         }
-        return matches ?? (IReadOnlyList<Symbol>)[];
+        return matches ?? (IReadOnlyList<SymbolEntry>)[];
     }
 
     /// <summary>Finds the symbol in this node matching <paramref name="handle"/>, or <see langword="null"/> if absent.</summary>
     public Symbol? GetSymbol(SymbolHandle handle)
     {
         for (int i = 0; i < Symbols.Count; i++)
-            if (ResolutionContext.GetHandle(Symbols[i]) == handle)
-                return Symbols[i];
+            if (Symbols[i].Handle == handle)
+                return Symbols[i].Symbol;
 
         return null;
     }

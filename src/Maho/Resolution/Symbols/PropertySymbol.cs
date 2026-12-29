@@ -6,6 +6,7 @@ namespace Maho.Resolution;
 /// <summary>Symbol representing a property declaration with optional backing field and getter/setter accessors.</summary>
 internal sealed class PropertySymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.Property;
     public bool HasBacking { get; internal set; }
     public SymbolHandle? Parent { get; }
     public NamespaceTrieNode? ContainingNamespace { get; internal set; }
@@ -39,10 +40,9 @@ internal sealed class PropertySymbol : Symbol
     public MemberPropertyDeclaration? Syntax { get; }
 
     /// <summary> Initializes a new property symbol with <see cref="SymbolKind.Property"/> and empty accessor member lists. </summary>
-    public PropertySymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent, bool hasBacking,
-                        MemberPropertyDeclaration? syntax) : base(id, name, enclosingScope)
+    public PropertySymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent, bool hasBacking,
+                        MemberPropertyDeclaration? syntax) : base(name, enclosingScope)
     {
-        Kind = SymbolKind.Property;
         Parent = parent;
         HasBacking = hasBacking;
         GenericParameters = [];

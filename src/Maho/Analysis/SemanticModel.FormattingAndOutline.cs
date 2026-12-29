@@ -18,11 +18,9 @@ public sealed partial class SemanticModel
         return symbol switch
         {
             FunctionSymbol f => FormatCallableHover(f, f.GenericParameters, f.Parameters, f.ReturnType, f.Flags.HasFlag(FunctionFlags.Literal), typeArgs),
-            MethodSymbol m => FormatCallableHover(m, m.GenericParameters, m.Parameters, m.ReturnType, m.Flags.HasFlag(FunctionFlags.Literal), typeArgs),
             TypeSymbol t => t.SynthesizedClosureSignature is { } sig
                 ? $"(closure) closure({string.Join(", ", sig.ParameterTypes.Select(pt => FormatHoverTypeSub(pt, typeArgs)))}) -> {FormatHoverTypeSub(sig.ReturnType, typeArgs)}"
-                : $"{(t.TypeKind != Resolution.TypeKind.Class && t.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{t.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(t, ctx, includeModule: true)}{FormatGenericParameterList(t.GenericParameters, typeArgs)}{FormatWhereClauses(t.GenericParameters, typeArgs)}",
-            NestedTypeSymbol nt => $"{(nt.TypeKind != Resolution.TypeKind.Class && nt.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{nt.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(nt, ctx, includeModule: true)}{FormatGenericParameterList(nt.GenericParameters, typeArgs)}{FormatWhereClauses(nt.GenericParameters, typeArgs)}",
+                : $"{(t.TypeKind != TypeKind.Class && t.Flags.HasFlag(TypeFlags.Managed) ? "managed " : "")}{t.TypeKind.ToString().ToLowerInvariant()} {ResolutionContext.GetQualifiedSymbolName(t, ctx, includeModule: true)}{FormatGenericParameterList(t.GenericParameters, typeArgs)}{FormatWhereClauses(t.GenericParameters, typeArgs)}",
             GlobalVariableSymbol g => $"(global) {FormatVariableDeclaration(g.Flags, ApplyHoverSub(g.Type, typeArgs), ResolutionContext.GetQualifiedSymbolName(g, ctx, includeModule: true))}",
             LocalVariableSymbol lv => $"(local) {FormatVariableDeclaration(lv.Flags, ApplyHoverSub(lv.Type, typeArgs), lv.Name.Text)}",
             ConstantSymbol c => $"(constant) {ResolutionContext.GetQualifiedSymbolName(c, ctx, includeModule: true)}: {FormatHoverTypeSub(c.Type, typeArgs)}{(c.Value.Kind != ConstantValueKind.None ? $" = {c.Value}" : "")}",
@@ -35,7 +33,6 @@ public sealed partial class SemanticModel
             ProcMacroSymbol pm => FormatProcMacroSignature(pm),
             GenericParameterSymbol gp => FormatGenericParameterHover(gp),
             AttributeSymbol attr => $"attribute {ResolutionContext.GetQualifiedSymbolName(attr, ctx, includeModule: true)}",
-            NestedAttributeSymbol nattr => $"attribute {ResolutionContext.GetQualifiedSymbolName(nattr, ctx, includeModule: true)}",
             ExtensionSymbol ext => $"extension{FormatGenericParameterList(ext.GenericParameters, typeArgs)} {FormatHoverTypeSub(ext.TargetTypeRef, typeArgs)}{FormatWhereClauses(ext.GenericParameters, typeArgs)}",
             AliasSymbol a => a.IsAbstractAssociatedType
                 ? $"alias {ResolutionContext.GetAliasDeclarationQualifiedName(a, ctx, includeModule: true)}{FormatGenericParameterList(a.GenericParameters, typeArgs)}{(a.AssociatedBounds.Count > 0 ? $" : {string.Join(", ", a.AssociatedBounds.Select(b => FormatHoverTypeSub(b, typeArgs)))}" : "")}{FormatWhereClauses(a.GenericParameters, typeArgs)}"
@@ -91,23 +88,23 @@ public sealed partial class SemanticModel
         ExtensionSymbol? ownerExt = null;
         if (symbol.EnclosingScope?.OwnerSymbol is { Kind: SymbolKind.Extension } extH && ctx.GetSymbol(extH) is ExtensionSymbol es)
             ownerExt = es;
-        else if (symbol is MethodSymbol msExt && msExt.Parent is { Kind: SymbolKind.Extension } pExtH && ctx.GetSymbol(pExtH) is ExtensionSymbol es2)
+        else if (symbol is FunctionSymbol msExt && msExt.Parent is { Kind: SymbolKind.Extension } pExtH && ctx.GetSymbol(pExtH) is ExtensionSymbol es2)
             ownerExt = es2;
 
         // 1. Owner generic type substitutions (from receiver / collection / constructor / unary / index / binary / call target)
         SymbolHandle ownerHandle = symbol switch
         {
-            MethodSymbol m when m.Parent is { } mp && mp != default => mp,
+            FunctionSymbol m when m.Parent is { } mp && mp != default => mp,
             PropertySymbol p when p.Parent is { } pp && pp != default => pp,
             FieldSymbol f when f.Parent is { } fp && fp != default => fp,
             EnumVariantSymbol ev when ev.ContainingType != default => ev.ContainingType,
             UnionVariantSymbol uv when uv.ContainingType != default => uv.ContainingType,
-            NestedTypeSymbol nt when nt.Parent is { } ntp && ntp != default => ntp,
+            TypeSymbol nt when nt.Parent is { } ntp && ntp != default => ntp,
             _ => default
         };
 
         TypeRef? receiverType = null;
-        if (symbol is MethodSymbol or PropertySymbol or FieldSymbol or EnumVariantSymbol or UnionVariantSymbol or NestedTypeSymbol)
+        if (symbol is FunctionSymbol or PropertySymbol or FieldSymbol or EnumVariantSymbol or UnionVariantSymbol or TypeSymbol { IsNested: true })
         {
             if (withSite is not null && colSite is not null && ExpressionTypes.TryGetValue(colSite, out var wColTy))
                 receiverType = wColTy;
@@ -191,12 +188,11 @@ public sealed partial class SemanticModel
         }
 
         // 2. Direct hover on a TypeSymbol / NestedTypeSymbol at a ConstructorCallExpression or static member access site
-        if (symbol is TypeSymbol or NestedTypeSymbol)
+        if (symbol is TypeSymbol)
         {
             IReadOnlyList<SymbolHandle> typeGps = symbol switch
             {
                 TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
                 _ => []
             };
             if (typeGps.Count > 0)
@@ -209,7 +205,7 @@ public sealed partial class SemanticModel
 
                 if (concreteSelf is { IsError: false, IsUnresolved: false } cs &&
                     ctx.GetType(cs) is { } csH &&
-                    ctx.UnwrapAlias(csH) == ctx.UnwrapAlias(ResolutionContext.GetHandle(symbol)))
+                    ctx.UnwrapAlias(csH) == ctx.UnwrapAlias(FindSymbolHandle(symbol)))
                 {
                     foreach (var (k, v) in BuildGenericSubstitutionsForType(symbol, cs, ctx))
                     {
@@ -221,24 +217,21 @@ public sealed partial class SemanticModel
         }
 
         // 3. Method / function / extension generic parameter substitutions
-        if (symbol is FunctionSymbol or MethodSymbol)
+        if (symbol is FunctionSymbol)
         {
             IReadOnlyList<SymbolHandle> fnGps = symbol switch
             {
                 FunctionSymbol fs => fs.GenericParameters,
-                MethodSymbol ms => ms.GenericParameters,
                 _ => []
             };
             IReadOnlyList<SymbolHandle> fnParams = symbol switch
             {
                 FunctionSymbol fs => fs.Parameters,
-                MethodSymbol ms => ms.Parameters,
                 _ => []
             };
             TypeRef fnRet = symbol switch
             {
                 FunctionSymbol fs => fs.ReturnType,
-                MethodSymbol ms => ms.ReturnType,
                 _ => TypeRef.Unresolved
             };
 
@@ -256,7 +249,7 @@ public sealed partial class SemanticModel
 
             if (gpSet.Count > 0)
             {
-                bool isInstanceMethod = symbol is MethodSymbol msInst && !msInst.Flags.HasFlag(FunctionFlags.Static) &&
+                bool isInstanceMethod = symbol is FunctionSymbol msInst && !msInst.Flags.HasFlag(FunctionFlags.Static) &&
                     fnParams.Count > 0 && ctx.GetParameterSymbol(fnParams[0])?.IsReceiver == true;
 
                 // 3a. Indexer generic arguments from ResolvedTree (e.g. s[..] -> Get<RangeFull>)
@@ -302,7 +295,7 @@ public sealed partial class SemanticModel
                     if (isInstanceMethod &&
                         (maSite is null || maSite.Expression is null ||
                          !(NodeSymbols.TryGetValue(maSite.Expression, out var recvSymH) &&
-                           ctx.GetSymbol(recvSymH) is TypeSymbol or NestedTypeSymbol or AliasSymbol)))
+                           ctx.GetSymbol(recvSymH) is TypeSymbol or AliasSymbol)))
                     {
                         paramStart = 1;
                     }
@@ -565,7 +558,7 @@ public sealed partial class SemanticModel
         var ctx = Compilation.Context;
         if (typeArgs is { Count: > 0 })
         {
-            if (symbol is MethodSymbol m && m.Parent is { Kind: SymbolKind.Extension } mExtH && ctx.GetSymbol(mExtH) is ExtensionSymbol mExt)
+            if (symbol is FunctionSymbol m && m.Parent is { Kind: SymbolKind.Extension } mExtH && ctx.GetSymbol(mExtH) is ExtensionSymbol mExt)
                 return $"{FormatHoverTypeSub(mExt.TargetTypeRef, typeArgs)}.{m.Name.Text}";
             if (symbol is PropertySymbol prop && prop.Parent is { Kind: SymbolKind.Extension } pExtH && ctx.GetSymbol(pExtH) is ExtensionSymbol pExt)
                 return $"{FormatHoverTypeSub(pExt.TargetTypeRef, typeArgs)}.{prop.Name.Text}";
@@ -869,12 +862,10 @@ public sealed partial class SemanticModel
     /// <summary> Returns the fully module-qualified type string for a symbol, or <see langword="null"/> if not typed. </summary>
     private string? GetQualifiedSymbolType(Symbol symbol, Dictionary<SymbolHandle, TypeRef>? typeArgs = null) => symbol switch
     {
-        FunctionSymbol f => FormatFunctionFirstClassType(ApplyHoverSub(f.ReturnType, typeArgs), f.Parameters, f.EnclosingScope, isMethod: false, typeArgs),
-        MethodSymbol m => FormatFunctionFirstClassType(ApplyHoverSub(m.ReturnType, typeArgs), m.Parameters, m.EnclosingScope, isMethod: !m.Flags.HasFlag(FunctionFlags.Static), typeArgs),
+        FunctionSymbol f => FormatFunctionFirstClassType(ApplyHoverSub(f.ReturnType, typeArgs), f.Parameters, f.EnclosingScope, isMethod: f.IsMethod && !f.Flags.HasFlag(FunctionFlags.Static), typeArgs),
         TypeSymbol t => t.SynthesizedClosureSignature is { } sig
             ? $"closure({string.Join(", ", sig.ParameterTypes.Select(pt => ApplyHoverSub(pt, typeArgs).ToQualifiedString(Compilation.Context, includeModule: true)))}) -> {ApplyHoverSub(sig.ReturnType, typeArgs).ToQualifiedString(Compilation.Context, includeModule: true)}"
             : ResolutionContext.GetQualifiedSymbolName(t, Compilation.Context, includeModule: true),
-        NestedTypeSymbol nt => ResolutionContext.GetQualifiedSymbolName(nt, Compilation.Context, includeModule: true),
         GlobalVariableSymbol g => FormatValueSymbolQualifiedType(ApplyHoverSub(g.Type, typeArgs), g.EnclosingScope),
         LocalVariableSymbol lv => FormatValueSymbolQualifiedType(ApplyHoverSub(lv.Type, typeArgs), lv.EnclosingScope),
         ConstantSymbol c => ApplyHoverSub(c.Type, typeArgs).ToQualifiedString(Compilation.Context, includeModule: true),
@@ -1346,12 +1337,12 @@ public sealed partial class SemanticModel
 
                 if (enclosingSym == default && FindDeclaredSymbol(node) is { } declSym)
                 {
-                    if (declSym is FunctionSymbol or MethodSymbol or PropertySymbol or TypeSymbol or NestedTypeSymbol or ExtensionSymbol)
+                    if (declSym is FunctionSymbol or PropertySymbol or TypeSymbol or ExtensionSymbol)
                     {
-                        enclosingSym = ResolutionContext.GetHandle(declSym);
+                        enclosingSym = FindSymbolHandle(declSym);
                         isStatic = declSym switch
                         {
-                            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.Static),
+                            FunctionSymbol m when m.IsMethod => m.Flags.HasFlag(FunctionFlags.Static),
                             PropertySymbol p => p.Flags.HasFlag(FunctionFlags.Static),
                             _ => true
                         };
@@ -1708,7 +1699,7 @@ public sealed partial class SemanticModel
             if (receiver is not null)
             {
                 if (NodeSymbols.TryGetValue(receiver, out var symH) &&
-                    Compilation.Context.GetSymbol(symH) is TypeSymbol or NestedTypeSymbol or AliasSymbol)
+                    Compilation.Context.GetSymbol(symH) is TypeSymbol or AliasSymbol)
                 {
                     receiverType = ExpressionTypes.TryGetValue(receiver, out var staticTyped) && !staticTyped.IsUnresolved && !staticTyped.IsError
                         ? staticTyped
@@ -1849,9 +1840,9 @@ public sealed partial class SemanticModel
             if (ReferenceEquals(scope, rootScope))
                 scope = context.GetSyntaxScope(anc, scope);
             if (enclosingSym == default && FindDeclaredSymbol(anc) is { } decl &&
-                decl is FunctionSymbol or MethodSymbol or PropertySymbol or TypeSymbol or NestedTypeSymbol or ExtensionSymbol)
+                decl is FunctionSymbol or PropertySymbol or TypeSymbol or ExtensionSymbol)
             {
-                enclosingSym = ResolutionContext.GetHandle(decl);
+                enclosingSym = FindSymbolHandle(decl);
             }
         }
 
@@ -1941,9 +1932,9 @@ public sealed partial class SemanticModel
         var part = new SymbolPart(ident);
         for (Scope? s = cursorScope; s is not null; s = s.Parent)
         {
-            foreach (var sym in s.GetLocalSymbols(part))
+            foreach (var (_, sym) in s.GetLocalSymbols(part))
             {
-                if (sym is TypeSymbol or NestedTypeSymbol or AliasSymbol)
+                if (sym is TypeSymbol or AliasSymbol)
                     continue;
                 if (TryGetSymbolValueType(sym, out var valType))
                 {
@@ -1958,7 +1949,7 @@ public sealed partial class SemanticModel
             Compilation.Context.GetSymbol(enclosingTypeH) is { } ownerSym)
         {
             var ownerScope = ownerSym.EnclosingScope.GetChildScope(enclosingTypeH) ?? ownerSym.EnclosingScope;
-            foreach (var memSym in ownerScope.GetLocalSymbols(part))
+            foreach (var (_, memSym) in ownerScope.GetLocalSymbols(part))
             {
                 if (VisibilityAnalysisPass.IsSymbolAccessibleFrom(Compilation.Context, memSym, currentType, currentExtension) &&
                     TryGetSymbolValueType(memSym, out var memType))

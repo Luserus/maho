@@ -67,18 +67,22 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
 
         // 1. Collect all callable/accessor CFG work items
         var items = new List<CfgWorkItem>(
-            context.FunctionSymbols.Count + context.MethodSymbols.Count + context.PropertySymbols.Count);
+            context.FunctionSymbols.Count + context.PropertySymbols.Count);
 
-        foreach (var function in context.FunctionSymbols)
+        for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
         {
+            var function = context.FunctionSymbols[fi];
             if (function.Flags.HasFlag(FunctionFlags.Intrinsic))
+                continue;
+
+            if (function.Parent is { } parentHandle && context.GetTypeSymbol(parentHandle) is { TypeKind: TypeKind.Trait })
                 continue;
 
             if (function.Syntax is { } fnDecl && fnDecl.Body is not FunctionEmptyBody && fnDecl.Body is { } body)
             {
                 items.Add(new CfgWorkItem
                 {
-                    Handle = ResolutionContext.GetHandle(function),
+                    Handle = context.MakeHandle(EishoCodec.TableId.FuncDef, fi),
                     Body = body,
                     VerifyReturns = true,
                     Name = function.Name.Text,
@@ -89,34 +93,12 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             }
         }
 
-        foreach (var method in context.MethodSymbols)
+        for (int pi = 0; pi < context.PropertySymbols.Count; pi++)
         {
-            if (method.Flags.HasFlag(FunctionFlags.Intrinsic))
-                continue;
-
-            if (method.Parent is { } parentHandle && context.GetTypeSymbol(parentHandle) is { TypeKind: TypeKind.Trait })
-                continue;
-
-            if (method.Syntax is { } methodDecl && methodDecl.Body is not FunctionEmptyBody && methodDecl.Body is { } body)
-            {
-                items.Add(new CfgWorkItem
-                {
-                    Handle = ResolutionContext.GetHandle(method),
-                    Body = body,
-                    VerifyReturns = true,
-                    Name = method.Name.Text,
-                    ReturnType = method.ReturnType,
-                    Span = methodDecl.Signature.Identifier.GetSpan() ?? default,
-                    Source = methodDecl.GetSource()
-                });
-            }
-        }
-
-        foreach (var prop in context.PropertySymbols)
-        {
+            var prop = context.PropertySymbols[pi];
             if (prop.Syntax is { } syntax)
             {
-                var handle = ResolutionContext.GetHandle(prop);
+                var handle = context.MakeHandle(EishoCodec.TableId.PropertyDef, pi);
                 foreach (var accessor in syntax.Body.Accessors)
                 {
                     if (accessor.Body is not FunctionEmptyBody && accessor.Body is { } body)

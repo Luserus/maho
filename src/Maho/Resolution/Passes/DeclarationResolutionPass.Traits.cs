@@ -11,16 +11,22 @@ internal sealed partial class DeclarationResolutionPass
     /// Validates trait conformance obligations across all top-level types, nested types, and extensions.
     /// </summary>
     private Dictionary<SymbolHandle, List<TraitConformance>>? directConformancesByOwner;
-    private Dictionary<Scope, Dictionary<SymbolPart, List<MethodSymbol>>>? scopeMethodIndexCache;
+    private Dictionary<SymbolHandle, List<(SymbolHandle Handle, ExtensionSymbol Symbol)>>? extensionsByTargetCache;
+    private HashSet<(SymbolHandle ExtHandle, SymbolHandle TraitHandle)>? extensionConformancePairs;
+    private Dictionary<Scope, Dictionary<SymbolPart, List<(SymbolHandle Handle, FunctionSymbol Symbol)>>>? scopeMethodIndexCache;
 
     private void ValidateTraitImplementations()
     {
         var validatedTypes = new HashSet<SymbolHandle>();
         var byOwner = new Dictionary<SymbolHandle, List<TraitConformance>>();
+        var extConfPairs = new HashSet<(SymbolHandle, SymbolHandle)>();
         foreach (var conf in context.Conformances)
         {
             if (conf.IsExtension)
+            {
+                extConfPairs.Add((conf.OwnerHandle, conf.TraitHandle));
                 continue;
+            }
             var ownerH = context.UnwrapAlias(conf.OwnerHandle);
             if (!byOwner.TryGetValue(ownerH, out var list))
             {
@@ -30,18 +36,30 @@ internal sealed partial class DeclarationResolutionPass
             list.Add(conf);
         }
 
+        var extByTarget = new Dictionary<SymbolHandle, List<(SymbolHandle, ExtensionSymbol)>>();
+        for (int ei = 0; ei < context.ExtensionSymbols.Count; ei++)
+        {
+            var ext = context.ExtensionSymbols[ei];
+            if (ext.TargetTypeHandle is not { } targetH)
+                continue;
+            if (!extByTarget.TryGetValue(targetH, out var extList))
+            {
+                extList = [];
+                extByTarget[targetH] = extList;
+            }
+            extList.Add((context.MakeHandle(EishoCodec.TableId.ExtensionDef, ei), ext));
+        }
+
         directConformancesByOwner = byOwner;
+        extensionsByTargetCache = extByTarget;
+        extensionConformancePairs = extConfPairs;
         scopeMethodIndexCache = [];
         try
         {
-            foreach (var type in context.TypeSymbols)
+            for (int ti = 0; ti < context.TypeSymbols.Count; ti++)
             {
-                ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
-            }
-
-            foreach (var type in context.NestedTypeSymbols)
-            {
-                ValidateTypeTraitImplementations(type, ResolutionContext.GetHandle(type), validatedTypes);
+                var type = context.TypeSymbols[ti];
+                ValidateTypeTraitImplementations(type, context.MakeHandle(EishoCodec.TableId.TypeDef, ti), validatedTypes);
             }
 
             ValidateExtensionConformances();
@@ -50,19 +68,21 @@ internal sealed partial class DeclarationResolutionPass
         finally
         {
             directConformancesByOwner = null;
+            extensionsByTargetCache = null;
+            extensionConformancePairs = null;
             scopeMethodIndexCache = null;
         }
     }
 
-    private IReadOnlyList<MethodSymbol> GetIndexedMethodsByName(Scope scope, SymbolPart methodName)
+    private IReadOnlyList<(SymbolHandle Handle, FunctionSymbol Symbol)> GetIndexedMethodsByName(Scope scope, SymbolPart methodName)
     {
         if (scopeMethodIndexCache is null)
         {
-            var fallback = new List<MethodSymbol>();
-            foreach (var s in scope.Symbols.Values)
+            var fallback = new List<(SymbolHandle Handle, FunctionSymbol Symbol)>();
+            foreach (var (h, s) in scope.Symbols)
             {
-                if (s is MethodSymbol m && m.Name.MatchesName(methodName))
-                    fallback.Add(m);
+                if (s is FunctionSymbol m && m.Name.MatchesName(methodName))
+                    fallback.Add((h, m));
             }
             return fallback;
         }
@@ -70,16 +90,16 @@ internal sealed partial class DeclarationResolutionPass
         if (!scopeMethodIndexCache.TryGetValue(scope, out var index))
         {
             index = [with(SymbolPart.NameOnlyComparer.Instance)];
-            foreach (var s in scope.Symbols.Values)
+            foreach (var (h, s) in scope.Symbols)
             {
-                if (s is not MethodSymbol m)
+                if (s is not FunctionSymbol m)
                     continue;
                 if (!index.TryGetValue(m.Name, out var list))
                 {
                     list = [];
                     index[m.Name] = list;
                 }
-                list.Add(m);
+                list.Add((h, m));
             }
             scopeMethodIndexCache[scope] = index;
         }
@@ -105,7 +125,7 @@ internal sealed partial class DeclarationResolutionPass
 
             var unwrappedTargetH = context.UnwrapAlias(targetH);
 
-            var targetSym = (Symbol?)context.GetTypeSymbol(unwrappedTargetH) ?? context.GetNestedTypeSymbol(unwrappedTargetH);
+            var targetSym = context.GetTypeSymbol(unwrappedTargetH);
             if (targetSym is null)
                 continue;
 
@@ -119,6 +139,7 @@ internal sealed partial class DeclarationResolutionPass
             {
                 ValidateConformanceMembers(
                     targetSym,
+                    unwrappedTargetH,
                     conf.OwnerHandle,
                     conf.TargetType,
                     extSym.Scope,
@@ -147,7 +168,6 @@ internal sealed partial class DeclarationResolutionPass
         TypeKind typeKind = typeSymbol switch
         {
             TypeSymbol ts => ts.TypeKind,
-            NestedTypeSymbol nts => nts.TypeKind,
             _ => TypeKind.Struct
         };
 
@@ -157,7 +177,6 @@ internal sealed partial class DeclarationResolutionPass
         var rootSelf = typeSymbol switch
         {
             TypeSymbol ts => BuildSelfTypeRef(typeHandle, ts.Name.Text, ts.GenericParameters),
-            NestedTypeSymbol nts => BuildSelfTypeRef(typeHandle, nts.Name.Text, nts.GenericParameters),
             _ => TypeRef.Resolved(typeHandle)
         };
 
@@ -206,10 +225,8 @@ internal sealed partial class DeclarationResolutionPass
         if (obligations.Count == 0)
             return;
 
-        var typeSpan = (typeSymbol as TypeSymbol)?.Syntax?.Name.GetSpan() ??
-                       (typeSymbol as NestedTypeSymbol)?.Syntax?.Name.GetSpan() ?? default;
-        var typeSource = (typeSymbol as TypeSymbol)?.Syntax?.GetSource() ??
-                         (typeSymbol as NestedTypeSymbol)?.Syntax?.GetSource();
+        var typeSpan = (typeSymbol as TypeSymbol)?.Syntax?.Name.GetSpan() ?? default;
+        var typeSource = (typeSymbol as TypeSymbol)?.Syntax?.GetSource();
 
         foreach (var (ifaceHandle, typeArgs, directConf) in obligations)
         {
@@ -217,6 +234,7 @@ internal sealed partial class DeclarationResolutionPass
 
             ValidateConformanceMembers(
                 typeSymbol,
+                typeHandle,
                 typeHandle,
                 rootSelf,
                 extensionScope: null,
@@ -250,6 +268,7 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private void ValidateConformanceMembers(
         Symbol typeSymbol,
+        SymbolHandle typeHandle,
         SymbolHandle ownerHandle,
         TypeRef ownerSelfType,
         Scope? extensionScope,
@@ -264,19 +283,18 @@ internal sealed partial class DeclarationResolutionPass
         if (ifaceSym is null)
             return;
 
-        var ifaceScope = GetOwnedScope(ifaceSym);
+        var ifaceScope = GetOwnedScope(ifaceHandle, ifaceSym);
 
         // 0. Validate Associated Types (must run before Methods/Properties so projections normalize against AssociatedTypeMap)
-        foreach (var sym in ifaceScope.Symbols.Values)
+        foreach (var (ifacePropHandle, sym) in ifaceScope.Symbols)
         {
             if (sym is not AliasSymbol ifaceAlias)
                 continue;
 
-            var ifaceAliasHandle = ResolutionContext.GetHandle(ifaceAlias);
-            if (TryFindImplementingAssociatedType(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceAlias, typeArgs, typeSpan, typeSource, ownerName, out var implAlias))
+            if (TryFindImplementingAssociatedType(typeSymbol, typeHandle, ownerHandle, ownerSelfType, extensionScope, ifaceHandle, ifaceSym, ifaceAlias, typeArgs, typeSpan, typeSource, ownerName, out var implAliasHandle, out var implAlias))
             {
                 if (conformance is not null && implAlias is not null)
-                    conformance.AssociatedTypeMap[ifaceAliasHandle] = ResolutionContext.GetHandle(implAlias);
+                    conformance.AssociatedTypeMap[ifacePropHandle] = implAliasHandle;
                 continue;
             }
 
@@ -295,26 +313,24 @@ internal sealed partial class DeclarationResolutionPass
             }
             else if (conformance is not null)
             {
-                conformance.AssociatedTypeMap[ifaceAliasHandle] = ifaceAliasHandle;
+                conformance.AssociatedTypeMap[ifacePropHandle] = ifacePropHandle;
             }
         }
 
         // 1. Validate Methods
-        foreach (var sym in ifaceScope.Symbols.Values)
+        foreach (var (ifacePropHandle, sym) in ifaceScope.Symbols)
         {
-            if (sym is MethodSymbol ifaceMethod)
+            if (sym is FunctionSymbol ifaceMethod)
             {
-                var ifaceMethodHandle = ResolutionContext.GetHandle(ifaceMethod);
                 bool hasDefault = ifaceMethod.Flags.HasFlag(FunctionFlags.Intrinsic) ||
                                   (ifaceMethod.Syntax?.Body is not null && ifaceMethod.Syntax.Body is not FunctionEmptyBody);
 
-                if (IsTraitMethodImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceMethod, typeArgs, conformance?.InheritedFromTypeHandle, out var implementingMethod, out var selfReturnNeedsOverride))
+                if (IsTraitMethodImplemented(typeSymbol, typeHandle, ownerHandle, ownerSelfType, extensionScope, ifaceHandle, ifaceSym, ifaceMethod, typeArgs, conformance?.InheritedFromTypeHandle, out var implMethodHandle, out var implementingMethod, out var selfReturnNeedsOverride))
                 {
                     if (implementingMethod is not null)
                     {
-                        var implMethodHandle = ResolutionContext.GetHandle(implementingMethod);
                         if (conformance is not null)
-                            conformance.MethodMap[ifaceMethodHandle] = implMethodHandle;
+                            conformance.MethodMap[ifacePropHandle] = implMethodHandle;
 
                         if (HasOperatorOnTrait(ifaceHandle, OperatorKind.Constructor) ||
                             HasOperatorOnTrait(ifaceHandle, OperatorKind.ManagedConstructor))
@@ -328,7 +344,7 @@ internal sealed partial class DeclarationResolutionPass
                                 HasOperatorOnTrait(ifaceHandle, OperatorKind.ManagedStaticConstructor))
                             {
                                 var mHandle = implMethodHandle;
-                                if (context.StaticConstructors.Any(existing => context.GetMethodSymbol(existing)?.Parent == ownerHandle))
+                                if (context.StaticConstructors.Any(existing => context.GetFunctionSymbol(existing)?.Parent == ownerHandle))
                                 {
                                     var span = implementingMethod.Syntax?.Signature.Identifier.GetSpan() ?? default;
                                     context.Diagnostics.ReportDuplicateStaticConstructor(span, ownerName, implementingMethod.Syntax?.GetSource());
@@ -366,7 +382,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (hasDefault)
                 {
                     if (conformance is not null)
-                        conformance.MethodMap[ifaceMethodHandle] = ifaceMethodHandle;
+                        conformance.MethodMap[ifacePropHandle] = ifacePropHandle;
                     continue;
                 }
 
@@ -378,7 +394,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     if (conformance is not null)
                     {
-                        conformance.MethodMap[ifaceMethodHandle] = ifaceMethodHandle;
+                        conformance.MethodMap[ifacePropHandle] = ifacePropHandle;
                         conformance.IsCompilerSynthesized = true;
                     }
                     continue;
@@ -424,7 +440,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (!requiresGetter && !requiresSetter)
                     continue;
 
-                var (isImplemented, detail) = CheckTraitPropertyImplemented(typeSymbol, ownerHandle, ownerSelfType, extensionScope, ifaceSym, ifaceProp, typeArgs, requiresGetter, requiresSetter, out var matchedProp);
+                var (isImplemented, detail) = CheckTraitPropertyImplemented(typeSymbol, typeHandle, ownerHandle, ownerSelfType, extensionScope, ifaceHandle, ifaceSym, ifaceProp, typeArgs, requiresGetter, requiresSetter, out var matchedPropHandle, out var matchedProp);
                 if (!isImplemented)
                 {
                     var ifaceMemberSpan = ifaceProp.Syntax?.Identifier.GetSpan() ??
@@ -443,7 +459,7 @@ internal sealed partial class DeclarationResolutionPass
                 }
                 else if (conformance is not null && matchedProp is not null)
                 {
-                    conformance.MethodMap[ResolutionContext.GetHandle(ifaceProp)] = ResolutionContext.GetHandle(matchedProp);
+                    conformance.MethodMap[ifacePropHandle] = matchedPropHandle;
                 }
             }
         }
@@ -453,37 +469,32 @@ internal sealed partial class DeclarationResolutionPass
     /// Collects candidate member scopes (extension scope, type scope, matching non-conflicting extensions,
     /// and inheritable non-trait base scopes) to search for trait implementations.
     /// </summary>
-    private List<Scope> BuildCandidateImplementationScopes(Symbol typeSymbol, SymbolHandle ownerHandle, Scope? extensionScope, SymbolHandle ifaceHandle)
+    private List<Scope> BuildCandidateImplementationScopes(Symbol typeSymbol, SymbolHandle typeHandle, SymbolHandle ownerHandle, Scope? extensionScope, SymbolHandle ifaceHandle)
     {
         var candidateScopes = new List<Scope>();
         if (extensionScope is not null)
             candidateScopes.Add(extensionScope);
 
-        candidateScopes.Add(GetOwnedScope(typeSymbol));
+        var typeH = typeHandle;
+        candidateScopes.Add(GetOwnedScope(typeHandle, typeSymbol));
 
-        var typeH = ResolutionContext.GetHandle(typeSymbol);
-        foreach (var ext in context.ExtensionSymbols)
+        if (extensionsByTargetCache is not null && extensionsByTargetCache.TryGetValue(typeH, out var targetExts))
         {
-            if (ext.TargetTypeHandle != typeH)
-                continue;
+            for (int ei = 0; ei < targetExts.Count; ei++)
+            {
+                var (extH, ext) = targetExts[ei];
+                if (extH == ownerHandle)
+                    continue;
 
-            var extH = ResolutionContext.GetHandle(ext);
-            if (extH == ownerHandle)
-                continue;
-
-            // Do not pull methods from extensions that declare their own separate conformance to this trait.
-            bool extHasOwnConf = context.Conformances.Any(c =>
-                c.IsExtension &&
-                c.OwnerHandle == extH &&
-                c.TraitHandle == ifaceHandle);
-            if (!extHasOwnConf)
-                candidateScopes.Add(ext.Scope);
+                // Do not pull methods from extensions that declare their own separate conformance to this trait.
+                if (extensionConformancePairs is null || !extensionConformancePairs.Contains((extH, ifaceHandle)))
+                    candidateScopes.Add(ext.Scope);
+            }
         }
 
         IReadOnlyList<SymbolHandle> bases = typeSymbol switch
         {
             TypeSymbol ts => ts.LinearizedBases,
-            NestedTypeSymbol nts => nts.LinearizedBases,
             _ => []
         };
 
@@ -493,7 +504,7 @@ internal sealed partial class DeclarationResolutionPass
             {
                 var baseSym = context.GetTypeSymbol(bh);
                 if (baseSym is not null && baseSym.TypeKind != TypeKind.Trait)
-                    candidateScopes.Add(GetOwnedScope(baseSym));
+                    candidateScopes.Add(GetOwnedScope(bh, baseSym));
             }
         }
 
@@ -506,20 +517,23 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private bool IsTraitMethodImplemented(
         Symbol typeSymbol,
+        SymbolHandle typeHandle,
         SymbolHandle ownerHandle,
         TypeRef ownerSelfType,
         Scope? extensionScope,
+        SymbolHandle ifaceHandle,
         TypeSymbol ifaceSym,
-        MethodSymbol ifaceMethod,
+        FunctionSymbol ifaceMethod,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         SymbolHandle? derivedOriginHandle,
-        out MethodSymbol? implementingMethod,
-        out MethodSymbol? selfReturnNeedsOverride)
+        out SymbolHandle implementingMethodHandle,
+        out FunctionSymbol? implementingMethod,
+        out FunctionSymbol? selfReturnNeedsOverride)
     {
+        implementingMethodHandle = default;
         implementingMethod = null;
         selfReturnNeedsOverride = null;
-        var ifaceHandle = ResolutionContext.GetHandle(ifaceSym);
-        var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, ownerHandle, extensionScope, ifaceHandle);
+        var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, typeHandle, ownerHandle, extensionScope, ifaceHandle);
 
         bool isStatic = ifaceMethod.Flags.HasFlag(FunctionFlags.Static);
         var expectedReturn = ifaceMethod.ReturnType.Substitute(typeArgs, ownerSelfType, context);
@@ -558,7 +572,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var scope in candidateScopes)
         {
-            foreach (var method in GetIndexedMethodsByName(scope, ifaceMethod.Name))
+            foreach (var (methodHandle, method) in GetIndexedMethodsByName(scope, ifaceMethod.Name))
             {
                 // Match static-ness
                 if (method.Flags.HasFlag(FunctionFlags.Static) != isStatic)
@@ -662,6 +676,7 @@ internal sealed partial class DeclarationResolutionPass
 
                 if (paramsMatch && returnMatch)
                 {
+                    implementingMethodHandle = methodHandle;
                     implementingMethod = method;
                     return true;
                 }
@@ -680,6 +695,7 @@ internal sealed partial class DeclarationResolutionPass
 
                     if (derivedMatch == DerivedMethodMatchResult.Compatible)
                     {
+                        implementingMethodHandle = methodHandle;
                         implementingMethod = method;
                         return true;
                     }
@@ -698,25 +714,28 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private (bool IsImplemented, string? Detail) CheckTraitPropertyImplemented(
         Symbol typeSymbol,
+        SymbolHandle typeHandle,
         SymbolHandle ownerHandle,
         TypeRef ownerSelfType,
         Scope? extensionScope,
+        SymbolHandle ifaceHandle,
         TypeSymbol ifaceSym,
         PropertySymbol ifaceProp,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         bool requiresGetter,
         bool requiresSetter,
+        out SymbolHandle matchedPropHandle,
         out PropertySymbol? matchedProp)
     {
-        var ifaceHandle = ResolutionContext.GetHandle(ifaceSym);
-        var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, ownerHandle, extensionScope, ifaceHandle);
+        var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, typeHandle, ownerHandle, extensionScope, ifaceHandle);
 
         var expectedType = ifaceProp.Type.Substitute(typeArgs, ownerSelfType, context);
+        matchedPropHandle = default;
         matchedProp = null;
 
         foreach (var scope in candidateScopes)
         {
-            foreach (var s in scope.Symbols.Values)
+            foreach (var (propH, s) in scope.Symbols)
             {
                 if (s is not PropertySymbol prop)
                     continue;
@@ -750,6 +769,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (requiresSetter && !prop.Type.IsAssignableFrom(expectedType, context))
                     continue;
 
+                matchedPropHandle = propH;
                 matchedProp = prop;
                 break;
             }
@@ -812,7 +832,6 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<TypeRef> rootBases = typeSymbol switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
 
@@ -838,14 +857,13 @@ internal sealed partial class DeclarationResolutionPass
             return;
 
         var unwrappedH = context.UnwrapAlias(h);
-        var sym = (Symbol?)context.GetTypeSymbol(unwrappedH) ?? context.GetNestedTypeSymbol(unwrappedH);
+        var sym = context.GetTypeSymbol(unwrappedH);
         if (sym is null || !visited.Add(unwrappedH))
             return;
 
         TypeKind? ifaceKind = sym switch
         {
             TypeSymbol ts => ts.TypeKind,
-            NestedTypeSymbol nts => nts.TypeKind,
             _ => null
         };
 
@@ -855,7 +873,6 @@ internal sealed partial class DeclarationResolutionPass
         bool traitIsManaged = sym switch
         {
             TypeSymbol tsTrait => tsTrait.Flags.HasFlag(TypeFlags.Managed),
-            NestedTypeSymbol ntsTrait => ntsTrait.Flags.HasFlag(TypeFlags.Managed),
             _ => false
         };
         if (ifaceKind == TypeKind.Trait &&
@@ -870,7 +887,6 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<SymbolHandle> genericParams = sym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             _ => []
         };
 
@@ -889,7 +905,7 @@ internal sealed partial class DeclarationResolutionPass
                         context.GetGenericParameterSymbol(genericParams[i]) is { DefaultType: { } dt } &&
                         dt.ContainsSelf() &&
                         subArg.Handle is { } argH &&
-                        context.GetSymbol(context.UnwrapAlias(argH)) is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
+                        context.GetSymbol(context.UnwrapAlias(argH)) is TypeSymbol { TypeKind: TypeKind.Trait })
                     {
                         subArg = dt.SubstituteSelf(rst, context);
                     }
@@ -913,7 +929,6 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<TypeRef> baseTypes = sym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
 
@@ -1032,9 +1047,9 @@ internal sealed partial class DeclarationResolutionPass
     {
         var implementedByOwnerCache = new Dictionary<SymbolHandle, HashSet<SymbolHandle>>();
 
-        foreach (var method in context.MethodSymbols)
+        foreach (var method in context.FunctionSymbols)
         {
-            if (method.ExplicitTraitName is not { } ein || method.Name.IsWildcard || method.EnclosingScope.IsSink)
+            if (!method.IsMethod || method.ExplicitTraitName is not { } ein || method.Name.IsWildcard || method.EnclosingScope.IsSink)
                 continue;
 
             var span = method.Syntax?.Signature.Identifier.GetSpan() ?? method.Syntax?.GetSpan() ?? default;
@@ -1131,7 +1146,7 @@ internal sealed partial class DeclarationResolutionPass
             if ((extSym.TargetTypeRef.Handle ?? extSym.TargetTypeHandle) is { } targetH)
             {
                 var unwrappedTargetH = context.UnwrapAlias(targetH);
-                var targetSym = (Symbol?)context.GetTypeSymbol(unwrappedTargetH) ?? context.GetNestedTypeSymbol(unwrappedTargetH);
+                var targetSym = context.GetTypeSymbol(unwrappedTargetH);
                 if (targetSym is not null)
                 {
                     foreach (var th in GetAvailableTraitsForExplicitMember(unwrappedTargetH, targetSym, cache))
@@ -1148,10 +1163,9 @@ internal sealed partial class DeclarationResolutionPass
             return cachedType;
 
         var implemented = new HashSet<SymbolHandle>();
-        var parts = CollectTypeParts(ownerSym);
-        foreach (var part in parts)
+        var parts = CollectTypeParts(ownerHandle, ownerSym);
+        foreach (var (partH, part) in parts)
         {
-            var partH = ResolutionContext.GetHandle(part);
             var visited = new HashSet<SymbolHandle>();
             var chain = new List<(SymbolHandle IfaceHandle, Dictionary<SymbolHandle, TypeRef> TypeArgs)>();
 
@@ -1172,32 +1186,20 @@ internal sealed partial class DeclarationResolutionPass
         return implemented;
     }
 
-    private List<Symbol> CollectTypeParts(Symbol ownerSym)
+    private List<(SymbolHandle Handle, Symbol Symbol)> CollectTypeParts(SymbolHandle ownerHandle, Symbol ownerSym)
     {
-        var parts = new List<Symbol> { ownerSym };
+        var parts = new List<(SymbolHandle Handle, Symbol Symbol)> { (ownerHandle, ownerSym) };
         if (ownerSym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.Partial))
         {
-            foreach (var sibling in context.TypeSymbols)
+            for (int ti = 0; ti < context.TypeSymbols.Count; ti++)
             {
+                var sibling = context.TypeSymbols[ti];
                 if (!ReferenceEquals(sibling, ts) &&
                     sibling.Flags.HasFlag(TypeFlags.Partial) &&
                     sibling.ContainingNamespace == ts.ContainingNamespace &&
                     sibling.Name.Equals(ts.Name))
                 {
-                    parts.Add(sibling);
-                }
-            }
-        }
-        else if (ownerSym is NestedTypeSymbol nts && nts.Flags.HasFlag(TypeFlags.Partial))
-        {
-            foreach (var sibling in context.NestedTypeSymbols)
-            {
-                if (!ReferenceEquals(sibling, nts) &&
-                    sibling.Flags.HasFlag(TypeFlags.Partial) &&
-                    ReferenceEquals(sibling.EnclosingScope, nts.EnclosingScope) &&
-                    sibling.Name.Equals(nts.Name))
-                {
-                    parts.Add(sibling);
+                    parts.Add((context.MakeHandle(EishoCodec.TableId.TypeDef, ti), sibling));
                 }
             }
         }
@@ -1207,7 +1209,7 @@ internal sealed partial class DeclarationResolutionPass
 
     private bool ExplicitTraitNameMatches(SymbolName explicitIfaceName, SymbolHandle ifaceHandle)
     {
-        var ifaceSym = (Symbol?)context.GetTypeSymbol(ifaceHandle) ?? context.GetNestedTypeSymbol(ifaceHandle);
+        var ifaceSym = context.GetTypeSymbol(ifaceHandle);
         if (ifaceSym is null)
             return false;
 
@@ -1220,7 +1222,6 @@ internal sealed partial class DeclarationResolutionPass
             int genCount = ifaceSym switch
             {
                 TypeSymbol ts => ts.GenericParameters.Count,
-                NestedTypeSymbol nts => nts.GenericParameters.Count,
                 _ => 0
             };
             if (genCount != lastPart.Arity)
@@ -1248,7 +1249,7 @@ internal sealed partial class DeclarationResolutionPass
     private List<SymbolPart> CollectQualifierChain(Symbol ifaceSym)
     {
         var chain = new List<SymbolPart>();
-        if (ifaceSym is NestedTypeSymbol nts && nts.Parent is { } parentH)
+        if (ifaceSym is TypeSymbol nts && nts.Parent is { } parentH)
         {
             if (context.GetSymbol(parentH) is { } parentSym)
             {
@@ -1278,30 +1279,35 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private bool TryFindImplementingAssociatedType(
         Symbol typeSymbol,
+        SymbolHandle typeHandle,
         SymbolHandle ownerHandle,
         TypeRef ownerSelfType,
         Scope? extensionScope,
+        SymbolHandle ifaceHandle,
         TypeSymbol ifaceSym,
         AliasSymbol ifaceAlias,
         Dictionary<SymbolHandle, TypeRef> typeArgs,
         TextSpan typeSpan,
         SourceText? typeSource,
         string ownerName,
+        out SymbolHandle implementingAliasHandle,
         out AliasSymbol? implementingAlias)
     {
+        implementingAliasHandle = default;
         implementingAlias = null;
-        var ifaceHandle = ResolutionContext.GetHandle(ifaceSym);
-        var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, ownerHandle, extensionScope, ifaceHandle);
+        var candidateScopes = BuildCandidateImplementationScopes(typeSymbol, typeHandle, ownerHandle, extensionScope, ifaceHandle);
 
+        SymbolHandle foundHandle = default;
         AliasSymbol? found = null;
         foreach (var scope in candidateScopes)
         {
+            SymbolHandle arityMismatchHandle = default;
             AliasSymbol? arityMismatchCand = null;
-            IEnumerable<Symbol> candidates = scope.SymbolsByName.TryGetValue(ifaceAlias.Name, out var list)
-                ? list
-                : scope.Symbols.Values;
+            IEnumerable<(SymbolHandle Handle, Symbol Symbol)> candidates = scope.SymbolsByName.TryGetValue(ifaceAlias.Name, out var list)
+                ? list.Select(static e => (e.Handle, e.Symbol))
+                : scope.Symbols.Select(static kv => (kv.Key, kv.Value));
 
-            foreach (var sym in candidates)
+            foreach (var (candH, sym) in candidates)
             {
                 if (sym is not AliasSymbol aliasCand || aliasCand.IsAbstractAssociatedType ||
                     !aliasCand.Name.MatchesName(ifaceAlias.Name))
@@ -1314,10 +1320,15 @@ internal sealed partial class DeclarationResolutionPass
 
                 if (aliasCand.Name.Arity == ifaceAlias.Name.Arity)
                 {
+                    foundHandle = candH;
                     found = aliasCand;
                     break;
                 }
-                arityMismatchCand ??= aliasCand;
+                if (arityMismatchCand is null)
+                {
+                    arityMismatchHandle = candH;
+                    arityMismatchCand = aliasCand;
+                }
             }
 
             if (found is not null)
@@ -1325,6 +1336,7 @@ internal sealed partial class DeclarationResolutionPass
 
             if (arityMismatchCand is not null)
             {
+                foundHandle = arityMismatchHandle;
                 found = arityMismatchCand;
                 break;
             }
@@ -1333,6 +1345,7 @@ internal sealed partial class DeclarationResolutionPass
         if (found is null)
             return false;
 
+        implementingAliasHandle = foundHandle;
         implementingAlias = found;
         var ifaceSpan = ifaceAlias.Syntax?.Name.GetSpan() ?? ifaceAlias.Syntax?.GetSpan();
         var ifaceSource = ifaceAlias.Syntax?.GetSource();

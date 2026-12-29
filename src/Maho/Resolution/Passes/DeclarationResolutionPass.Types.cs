@@ -20,11 +20,11 @@ internal sealed partial class DeclarationResolutionPass
     {
         selfOutlives?.Clear();
         List<Expression>? valueConstraints = null;
-        foreach (var (Kind, ID) in parameters)
+        foreach (var gpHandle in parameters)
         {
-            if (Kind is SymbolKind.GenericParameter)
+            if (gpHandle.Table == EishoCodec.TableId.GenericParamDef)
             {
-                var gp = context.GenericParameterSymbols[ID];
+                var gp = context.GenericParameterSymbols[gpHandle.RowIndex];
                 gp.Constraints = [];
                 gp.HasExplicitLayout = false;
                 gp.HasExplicitSized = false;
@@ -79,11 +79,12 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
             }
 
-            var parameter = FindGenericParameter(parameters, context.GetScopedSymbolName(clause.GenericParameter).Last);
-            if (parameter is null)
+            var found = FindGenericParameter(parameters, context.GetScopedSymbolName(clause.GenericParameter).Last);
+            if (found is not { } gpEntry)
                 continue;
+            var (handle, parameter) = gpEntry;
 
-            context.ResolvedTree.AddReference(clause.GenericParameter, ResolutionContext.GetHandle(parameter));
+            context.ResolvedTree.AddReference(clause.GenericParameter, handle);
 
             if (parameter.ParameterKind is not (GenericParameterKind.Type or GenericParameterKind.Lifetime))
             {
@@ -106,7 +107,7 @@ internal sealed partial class DeclarationResolutionPass
                             clause.GetSource());
                         continue;
                     }
-                    var paramSelfRef = TypeRef.Resolved(ResolutionContext.GetHandle(parameter));
+                    var paramSelfRef = TypeRef.Resolved(handle);
                     var resolved = ResolveType(typeConstraint.Type, scope, isTraitBoundContext: true, implicitThisTarget: paramSelfRef, isConformanceOrConstraintContext: true);
                     parameter.Constraints.Add(resolved);
                     if (resolved.Handle is { } ch)
@@ -143,12 +144,12 @@ internal sealed partial class DeclarationResolutionPass
             context.SetGenericValueConstraints(ownerHandle, valueConstraints);
     }
 
-    /// <summary>Finds a generic parameter symbol matching <paramref name="name"/> in <paramref name="handles"/>.</summary>
-    private GenericParameterSymbol? FindGenericParameter(IReadOnlyList<SymbolHandle> handles, SymbolPart name)
+    /// <summary>Finds a generic parameter symbol and its handle matching <paramref name="name"/> in <paramref name="handles"/>.</summary>
+    private (SymbolHandle Handle, GenericParameterSymbol Symbol)? FindGenericParameter(IReadOnlyList<SymbolHandle> handles, SymbolPart name)
     {
-        foreach (var (Kind, ID) in handles)
-            if (Kind is SymbolKind.GenericParameter && context.GenericParameterSymbols[ID].Name == name)
-                return context.GenericParameterSymbols[ID];
+        foreach (var gpHandle in handles)
+            if (gpHandle.Table == EishoCodec.TableId.GenericParamDef && context.GenericParameterSymbols[gpHandle.RowIndex].Name == name)
+                return (gpHandle, context.GenericParameterSymbols[gpHandle.RowIndex]);
 
         return null;
     }
@@ -182,7 +183,7 @@ internal sealed partial class DeclarationResolutionPass
             context.ResolvedTree.AddReference(paramSyntax, handle);
             if (paramSyntax.OutlivesLifetimes.Count > 0)
             {
-                var gpSym = context.GenericParameterSymbols[handle.ID];
+                var gpSym = context.GenericParameterSymbols[handle.RowIndex];
                 foreach (var boundTok in paramSyntax.OutlivesLifetimes)
                 {
                     var lt = context.ResolveLifetimeToken(boundTok, scope, paramSyntax);
@@ -192,12 +193,12 @@ internal sealed partial class DeclarationResolutionPass
             }
             if (paramSyntax.ConstantType is { } constantTypeSyntax)
             {
-                context.GenericParameterSymbols[handle.ID].ConstantType = ResolveType(constantTypeSyntax, scope);
+                context.GenericParameterSymbols[handle.RowIndex].ConstantType = ResolveType(constantTypeSyntax, scope);
             }
             if (paramSyntax.DefaultType is { } defaultTypeSyntax)
             {
                 var defType = ResolveType(defaultTypeSyntax, scope);
-                context.GenericParameterSymbols[handle.ID].DefaultType = defType;
+                context.GenericParameterSymbols[handle.RowIndex].DefaultType = defType;
             }
         }
     }
@@ -210,7 +211,8 @@ internal sealed partial class DeclarationResolutionPass
         foreach (var list in attributes)
             foreach (var attribute in list.Attributes)
             {
-                Symbol? resolvedAttrSym = ResolveSingle(scope, context.GetScopedSymbolName(attribute.Name));
+                SymbolEntry? resolvedAttrEntry = ResolveSingle(scope, context.GetScopedSymbolName(attribute.Name));
+                Symbol? resolvedAttrSym = resolvedAttrEntry?.Symbol;
                 bool isDeriveHelperDecl = resolvedAttrSym is not null &&
                     ReferenceEquals(resolvedAttrSym, context.DiscoveredOperators.DeriveHelperAttribute);
                 bool isHelperName = isDeriveHelperDecl ||
@@ -222,18 +224,18 @@ internal sealed partial class DeclarationResolutionPass
 
                 if (isHelperName)
                 {
-                    if (resolvedAttrSym is not null)
+                    if (resolvedAttrEntry is { Handle: var helperHandle })
                     {
                         ResolveNamed(attribute.Name, scope, attribute);
-                        result.Add(ResolutionContext.GetHandle(resolvedAttrSym));
+                        result.Add(helperHandle);
                     }
                     continue;
                 }
 
                 ResolveNamed(attribute.Name, scope, attribute);
 
-                if (resolvedAttrSym is not null)
-                    result.Add(ResolutionContext.GetHandle(resolvedAttrSym));
+                if (resolvedAttrEntry is { Handle: var attrHandle })
+                    result.Add(attrHandle);
 
                 foreach (var argument in attribute.Arguments)
                     ResolveExpression(argument, scope, default);
@@ -578,8 +580,7 @@ internal sealed partial class DeclarationResolutionPass
                     if (!isUnionType && inner.Handle is { } h)
                     {
                         var sym = context.GetSymbol(context.UnwrapAlias(h));
-                        isUnionType = (sym is TypeSymbol ts && ts.TypeKind == TypeKind.Union) ||
-                                      (sym is NestedTypeSymbol nts && nts.TypeKind == TypeKind.Union);
+                        isUnionType = sym is TypeSymbol ts && ts.TypeKind == TypeKind.Union;
                     }
                     if (!isUnionType)
                     {
@@ -1092,7 +1093,7 @@ internal sealed partial class DeclarationResolutionPass
                 return TypeRef.Error;
             }
 
-            handle = ResolutionContext.GetHandle(syms[0]);
+            handle = syms[0].Handle;
             context.ResolvedTree.AddReference(scopeQualified, handle);
             context.ResolvedTree.AddReference(scopeQualified.MemberType, handle);
         }
@@ -1136,7 +1137,6 @@ internal sealed partial class DeclarationResolutionPass
         return sym switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
             _ => false
         };
     }
@@ -1161,13 +1161,13 @@ internal sealed partial class DeclarationResolutionPass
     {
         var name = context.GetScopedSymbolName(syntax);
         var symbols = scope.ResolveType(name);
-        if (symbols.Count > 1 && !ResolutionContext.AreSamePartialType(symbols))
+        if (symbols.Count > 1 && !ResolutionContext.AreSamePartialType(symbols.Select(static e => e.Symbol).ToList()))
         {
             if (reportDiagnostics)
             {
                 var span = syntax.GetSpan() ?? default;
                 var source = syntax.GetSource();
-                var candidates = ResolutionContext.BuildAmbiguityCandidates(context, symbols);
+                var candidates = ResolutionContext.BuildAmbiguityCandidates(context, symbols.Select(static e => e.Symbol));
                 context.Diagnostics.ReportAmbiguousTypeReference(span, name.ToDisplayString(), source, syntax.ExpansionOrigin, candidates);
             }
 
@@ -1187,7 +1187,8 @@ internal sealed partial class DeclarationResolutionPass
             return TypeRef.Error;
         }
 
-        var symbol = symbols[0];
+        var entry = symbols[0];
+        var symbol = entry.Symbol;
 
         if (symbol is AliasSymbol aliasSymbol && aliasSymbol.IsGlobalAlias && !aliasSymbol.Target.IsResolved)
         {
@@ -1207,7 +1208,7 @@ internal sealed partial class DeclarationResolutionPass
 
             try
             {
-                ResolveAlias(aliasSymbol);
+                ResolveAlias(entry.Handle, aliasSymbol);
             }
             finally
             {
@@ -1228,7 +1229,7 @@ internal sealed partial class DeclarationResolutionPass
             }
         }
 
-        var handle = ResolutionContext.GetHandle(symbol);
+        var handle = entry.Handle;
         context.ResolvedTree.AddReference(syntax, handle);
 
         return TypeRef.Resolved(handle);
@@ -1314,11 +1315,11 @@ internal sealed partial class DeclarationResolutionPass
     {
         var partName = new SymbolName(context.GetScopedSymbolPart(expression.Identifier));
         var typeSyms = scope.ResolveType(partName);
-        var symbol = typeSyms.Count > 0 ? typeSyms[0] : ResolveSingle(scope, partName);
-        if (symbol is null)
+        var entry = typeSyms.Count > 0 ? typeSyms[0] : ResolveSingle(scope, partName);
+        if (entry is null)
             return null;
 
-        var handle = ResolutionContext.GetHandle(symbol);
+        var handle = entry.Value.Handle;
         context.ResolvedTree.AddReference(expression, handle);
 
         return handle;
@@ -1331,13 +1332,12 @@ internal sealed partial class DeclarationResolutionPass
             return false;
 
         if (context.DiscoveredIntrinsics.TryGet(intrinsicName, out var handle) &&
-            ResolutionContext.GetHandle(currentTypeSymbol) == handle)
+            currentTypeHandle == handle)
             return true;
 
         IReadOnlyList<AttributeListSyntax>? attrLists = currentTypeSymbol switch
         {
             TypeSymbol ts => ts.Syntax?.Attributes,
-            NestedTypeSymbol nts => nts.Syntax?.Attributes,
             _ => null
         };
 
@@ -1391,7 +1391,7 @@ internal sealed partial class DeclarationResolutionPass
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var h))
             optionalHandle = h;
         else if (currentTypeSymbol is not null && IsInsideIntrinsicDeclaration(KnownIntrinsics.Optional))
-            optionalHandle = ResolutionContext.GetHandle(currentTypeSymbol);
+            optionalHandle = currentTypeHandle;
 
         context.RecordIntrinsicTypeReference(modified.Modifier, KnownIntrinsics.Optional);
         return TypeRef.Optional(innerType, optionalHandle);
@@ -1542,7 +1542,7 @@ internal sealed partial class DeclarationResolutionPass
                 var part = new SymbolPart(expr.Identifier, 0, context.GetSyntaxContext(expr));
                 if (ResolveSingle(scope, new SymbolName(part)) is { } resolved)
                 {
-                    h = ResolutionContext.GetHandle(resolved);
+                    h = resolved.Handle;
                     context.ResolvedTree.AddReference(expr, h);
                 }
                 else
@@ -1657,7 +1657,7 @@ internal sealed partial class DeclarationResolutionPass
                 var name = new SymbolPart(named.Identifier, named is GenericNameExpression g ? g.GenericArguments.Count : 0, context.GetSyntaxContext(named));
                 if (ResolveSingle(scope, new SymbolName(name)) is { } resolved)
                 {
-                    h = ResolutionContext.GetHandle(resolved);
+                    h = resolved.Handle;
                     context.ResolvedTree.AddReference(named, h);
                 }
                 else

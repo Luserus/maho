@@ -43,7 +43,6 @@ internal static class TypeContiguityAnalyzer
             IReadOnlyList<TypeRef>? directBases = sym switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => null
             };
 
@@ -67,7 +66,6 @@ internal static class TypeContiguityAnalyzer
         IReadOnlyList<TypeRef>? rootDirectBases = rootSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => null
         };
 
@@ -153,12 +151,12 @@ internal static class TypeContiguityAnalyzer
         if (sym is null)
             return result;
 
-        var scope = sym.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(sym)) ?? sym.EnclosingScope;
-        foreach (var s in scope.Symbols.Values)
+        var scope = sym.EnclosingScope.GetChildScope(typeHandle) ?? sym.EnclosingScope;
+        foreach (var (fh, s) in scope.Symbols)
         {
             if (s is FieldSymbol fs && !fs.Flags.HasFlag(VariableFlags.Static))
             {
-                result.Add(ResolutionContext.GetHandle(fs));
+                result.Add(fh);
             }
         }
 

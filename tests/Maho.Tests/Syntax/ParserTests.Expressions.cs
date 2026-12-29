@@ -110,7 +110,7 @@ public sealed partial class ParserTests
         Assert.Equal("Inner", Assert.IsType<SimpleType>(secondBaseType.Right).Name.Value);
 
         TypeConstraintClause constraintClause = Assert.Single(type.Constraints);
-        Assert.Equal("T", constraintClause.GenericParameter.Name.Value);
+        Assert.Equal("T", constraintClause.GenericParameter!.Name.Value);
         Assert.Equal(2, constraintClause.Constraints.Count);
 
         TypeTypeConstraint firstConstraint = Assert.IsType<TypeTypeConstraint>(constraintClause.Constraints[0]);
@@ -158,12 +158,12 @@ public sealed partial class ParserTests
         Assert.Equal(2, function.Signature.Constraints.Count);
 
         TypeConstraintClause inputConstraint = function.Signature.Constraints[0];
-        Assert.Equal("TInput", inputConstraint.GenericParameter.Name.Value);
+        Assert.Equal("TInput", inputConstraint.GenericParameter!.Name.Value);
         TypeTypeConstraint inputTypeConstraint = Assert.IsType<TypeTypeConstraint>(Assert.Single(inputConstraint.Constraints));
         Assert.Equal("Source", Assert.IsType<SimpleType>(inputTypeConstraint.Type).Name.Value);
 
         TypeConstraintClause resultConstraint = function.Signature.Constraints[1];
-        Assert.Equal("TResult", resultConstraint.GenericParameter.Name.Value);
+        Assert.Equal("TResult", resultConstraint.GenericParameter!.Name.Value);
         TypeTypeConstraint resultTypeConstraint = Assert.IsType<TypeTypeConstraint>(Assert.Single(resultConstraint.Constraints));
         GenericType resultConstraintType = Assert.IsType<GenericType>(resultTypeConstraint.Type);
         Assert.Equal("Output", resultConstraintType.Name.Value);
@@ -228,7 +228,7 @@ public sealed partial class ParserTests
         Assert.Equal(3, name.GenericParameters[4].Ellipsis.Count);
 
         TypeConstraintClause constraint = Assert.Single(declaration.Constraints);
-        Assert.Equal("T", constraint.GenericParameter.Name.Value);
+        Assert.Equal("T", constraint.GenericParameter!.Name.Value);
         Assert.IsType<QualifiedType>(Assert.IsType<TypeTypeConstraint>(Assert.Single(constraint.Constraints)).Type);
     }
 

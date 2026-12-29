@@ -43,10 +43,10 @@ internal sealed partial class DeclarationResolutionPass
             }
 
             // Resolve attribute argument expressions so diagnostics/types/hover work even in types-only modules (zero functions).
-            var dummyOwner = context.FunctionSymbols.FirstOrDefault() is { } df
-                ? ResolutionContext.GetHandle(df)
-                : context.TypeSymbols.FirstOrDefault() is { } dt
-                    ? ResolutionContext.GetHandle(dt)
+            var dummyOwner = context.FunctionSymbols.Count > 0
+                ? context.MakeHandle(EishoCodec.TableId.FuncDef, 0)
+                : context.TypeSymbols.Count > 0
+                    ? context.MakeHandle(EishoCodec.TableId.TypeDef, 0)
                     : default;
             foreach (var arg in app.Arguments)
             {
@@ -80,8 +80,6 @@ internal sealed partial class DeclarationResolutionPass
         // Reject [module: ...] on non-module declarations and reject [CallingConvention]/[Export] on non-callables.
         foreach (var type in context.TypeSymbols)
             RejectMisplacedAttributes(type.Syntax?.Attributes, type.EnclosingScope, "type");
-        foreach (var type in context.NestedTypeSymbols)
-            RejectMisplacedAttributes(type.Syntax?.Attributes, type.EnclosingScope, "type");
         foreach (var prop in context.PropertySymbols)
             RejectMisplacedAttributes(prop.Syntax?.Attributes, prop.EnclosingScope, "property");
         foreach (var field in context.FieldSymbols)
@@ -93,7 +91,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var fn in context.FunctionSymbols)
         {
-            if (fn.Syntax is null)
+            if (!fn.IsFreeFunction || fn.Syntax is null)
                 continue;
 
             ValidateCallableCallingConventionAndExport(
@@ -115,9 +113,9 @@ internal sealed partial class DeclarationResolutionPass
                 exportedNames);
         }
 
-        foreach (var method in context.MethodSymbols)
+        foreach (var method in context.FunctionSymbols)
         {
-            if (method.Syntax is null)
+            if (!method.IsMethod || method.Syntax is null)
                 continue;
 
             ValidateCallableCallingConventionAndExport(
@@ -189,7 +187,7 @@ internal sealed partial class DeclarationResolutionPass
         bool seenCC = false;
         bool seenExport = false;
         string? exportSymbol = null;
-        CallingConventionKind abi = CallingConventionKind.Maho;
+        CallingConventionKind abi = CallingConventionKind.Default;
 
         foreach (var list in attributeLists)
         {
@@ -390,7 +388,7 @@ internal sealed partial class DeclarationResolutionPass
 
     private bool TryExtractCallingAbi(AttributeApplication app, Scope scope, out CallingConventionKind abi)
     {
-        abi = CallingConventionKind.Maho;
+        abi = CallingConventionKind.Default;
         var span = app.GetSpan() ?? default;
         var source = app.GetSource();
 
@@ -408,7 +406,7 @@ internal sealed partial class DeclarationResolutionPass
             return false;
         }
 
-        if (!Enum.IsDefined(typeof(CallingConventionKind), discriminant))
+        if (discriminant > (uint)CallingConventionKind.VectorCall || !Enum.IsDefined((CallingConventionKind)(byte)discriminant))
         {
             context.Diagnostics.ReportInvalidCallingConvention(arg.GetSpan() ?? span, $"unknown calling convention discriminant value '{discriminant}'", source);
             return false;
@@ -421,11 +419,11 @@ internal sealed partial class DeclarationResolutionPass
     private bool TryResolveEnumVariantDiscriminant(MemberAccessExpression access, Scope scope, out uint value)
     {
         value = 0;
-        var enumSym = ResolveEnumPathSymbol(access.Expression, scope);
-        if (enumSym is null)
+        var enumEntry = ResolveEnumPathSymbol(access.Expression, scope);
+        if (enumEntry is not { Handle: var enumHandle, Symbol: var enumSym })
             return false;
 
-        var enumType = TypeRef.Resolved(ResolutionContext.GetHandle(enumSym));
+        var enumType = TypeRef.Resolved(enumHandle);
         if (!IsUInt32DiscriminantEnum(enumType))
             return false;
 
@@ -457,7 +455,7 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
-    private Symbol? ResolveEnumPathSymbol(Expression expr, Scope scope)
+    private SymbolEntry? ResolveEnumPathSymbol(Expression expr, Scope scope)
     {
         var parts = new List<SymbolPart>();
         Expression? cur = expr;

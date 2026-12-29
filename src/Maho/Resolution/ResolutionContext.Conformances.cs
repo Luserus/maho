@@ -110,7 +110,6 @@ internal sealed partial class ResolutionContext
         return GetSymbol(unwrapped) switch
         {
             TypeSymbol { TypeKind: TypeKind.Trait } ts => ts.Flags.HasFlag(TypeFlags.NonInherit),
-            NestedTypeSymbol { TypeKind: TypeKind.Trait } nts => nts.Flags.HasFlag(TypeFlags.NonInherit),
             _ => false
         };
     }
@@ -130,10 +129,6 @@ internal sealed partial class ResolutionContext
             case TypeSymbol ts:
                 flags = ts.Flags;
                 kind = ts.TypeKind;
-                break;
-            case NestedTypeSymbol nts:
-                flags = nts.Flags;
-                kind = nts.TypeKind;
                 break;
             default:
                 return false;
@@ -178,7 +173,7 @@ internal sealed partial class ResolutionContext
             var uth = UnwrapAlias(th);
             if (uth.Kind == SymbolKind.GenericParameter)
                 return null;
-            if (GetSymbol(uth) is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
+            if (GetSymbol(uth) is TypeSymbol { TypeKind: TypeKind.Trait })
                 return null;
             if (DiscoveredIntrinsics.TryGetKind(uth, out var intrKind) &&
                 intrKind is IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
@@ -311,7 +306,6 @@ internal sealed partial class ResolutionContext
             IReadOnlyList<TypeRef> bases = (GetSymbol(h)) switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
             foreach (var b in bases)
@@ -319,7 +313,7 @@ internal sealed partial class ResolutionContext
                 if (b.Handle is { } bh)
                 {
                     var unwrappedBh = UnwrapAlias(bh);
-                    bool bIsTrait = GetSymbol(unwrappedBh) is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+                    bool bIsTrait = GetSymbol(unwrappedBh) is TypeSymbol { TypeKind: TypeKind.Trait };
                     if (CheckRecursive(unwrappedBh, isInheritedAncestor || !bIsTrait))
                         return true;
                 }
@@ -352,7 +346,7 @@ internal sealed partial class ResolutionContext
     {
         if (containingFunction != default && GetSymbol(containingFunction) is { } fnSym)
         {
-            if (fnSym is MethodSymbol m && m.Parent is { } mParent)
+            if (fnSym is FunctionSymbol m && m.Parent is { } mParent)
                 return mParent;
             if (fnSym is PropertySymbol p && p.Parent is { } pParent)
                 return pParent;
@@ -362,9 +356,9 @@ internal sealed partial class ResolutionContext
         {
             if (cur.OwnerSymbol is { } directOwner && GetSymbol(directOwner) is { } directSym)
             {
-                if (directSym is ExtensionSymbol or TypeSymbol or NestedTypeSymbol)
+                if (directSym is ExtensionSymbol or TypeSymbol)
                     return directOwner;
-                if (directSym is MethodSymbol m && m.Parent is { } mp)
+                if (directSym is FunctionSymbol m && m.Parent is { } mp)
                     return mp;
                 if (directSym is PropertySymbol p && p.Parent is { } pp)
                     return pp;
@@ -379,9 +373,9 @@ internal sealed partial class ResolutionContext
 
                     if (GetSymbol(assoc) is { } sym)
                     {
-                        if (sym is ExtensionSymbol or TypeSymbol or NestedTypeSymbol)
+                        if (sym is ExtensionSymbol or TypeSymbol)
                             return assoc;
-                        if (sym is MethodSymbol m && m.Parent is { } mp)
+                        if (sym is FunctionSymbol m && m.Parent is { } mp)
                             return mp;
                         if (sym is PropertySymbol p && p.Parent is { } pp)
                             return pp;
@@ -389,10 +383,10 @@ internal sealed partial class ResolutionContext
                 }
             }
 
-            foreach (var ext in ExtensionSymbols)
+            for (int i = 0; i < ExtensionSymbols.Count; i++)
             {
-                if (ReferenceEquals(ext.Scope, cur))
-                    return GetHandle(ext);
+                if (ReferenceEquals(ExtensionSymbols[i].Scope, cur))
+                    return MakeHandle(EishoCodec.TableId.ExtensionDef, i);
             }
         }
 
@@ -439,12 +433,6 @@ internal sealed partial class ResolutionContext
                     ? TypeRef.Self(rawH)
                     : BuildOwnerSelfTypeRef(rawH, ts.Name.Text, ts.GenericParameters);
 
-            case NestedTypeSymbol nts:
-                isTrait = nts.TypeKind == TypeKind.Trait;
-                return isTrait
-                    ? TypeRef.Self(rawH)
-                    : BuildOwnerSelfTypeRef(rawH, nts.Name.Text, nts.GenericParameters);
-
             default:
                 ownerHandle = default;
                 isTrait = false;
@@ -480,7 +468,6 @@ internal sealed partial class ResolutionContext
         bool isIfaceTarget = ifaceSym switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
             _ => false
         };
         if (!isIfaceTarget)
@@ -558,7 +545,6 @@ internal sealed partial class ResolutionContext
                 IReadOnlyList<SymbolHandle> tGps = confTargetSym switch
                 {
                     TypeSymbol ts => ts.GenericParameters,
-                    NestedTypeSymbol nts => nts.GenericParameters,
                     _ => []
                 };
                 var subst = BuildGenericSubstitutionForVariadic(tGps, actualTargetGen.TypeArguments);
@@ -687,7 +673,6 @@ internal sealed partial class ResolutionContext
         IReadOnlyList<SymbolHandle> bases = sym switch
         {
             TypeSymbol ts => ts.LinearizedBases,
-            NestedTypeSymbol nts => nts.LinearizedBases,
             _ => []
         };
         foreach (var bh in bases.Skip(1))
@@ -814,7 +799,7 @@ internal sealed partial class ResolutionContext
         // whereas extensions have distinct OwnerHandles and do NOT match unless c.OwnerHandle == enclosingOwner.
         for (var cur = enclosingOwner.Value; ;)
         {
-            if (GetSymbol(cur) is NestedTypeSymbol nts && nts.Parent is { } pH)
+            if (GetSymbol(cur) is TypeSymbol nts && nts.Parent is { } pH)
             {
                 if (pH == c.OwnerHandle)
                     return true;
@@ -1027,7 +1012,7 @@ internal sealed partial class ResolutionContext
             if (found.Count == 0)
                 continue;
 
-            var h = GetHandle(found[0]);
+            var h = found[0].Handle;
             if (resolvedHandle is null)
                 resolvedHandle = h;
             else if (resolvedHandle.Value != h)
@@ -1312,7 +1297,7 @@ internal sealed partial class ResolutionContext
         if (ifaceUnwrapped.Handle is not { } rawIfaceH)
             return null;
         var ifaceH = UnwrapAlias(rawIfaceH);
-        if (GetSymbol(ifaceH) is not (TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
+        if (GetSymbol(ifaceH) is not (TypeSymbol { TypeKind: TypeKind.Trait }))
             return null;
 
         var check = CheckGenericConstraint(unwrappedSource, traitType, scope, containingFunction);
@@ -1387,6 +1372,7 @@ internal sealed partial class ResolutionContext
         string name,
         int genericArity,
         out SymbolHandle declaringIfaceHandle,
+        out SymbolHandle assocHandle,
         out AliasSymbol? assocSymbol)
     {
         var visited = new HashSet<SymbolHandle>();
@@ -1408,9 +1394,10 @@ internal sealed partial class ResolutionContext
                 {
                     foreach (var hit in hits)
                     {
-                        if (hit is AliasSymbol aliasHit)
+                        if (hit.Symbol is AliasSymbol aliasHit)
                         {
                             declaringIfaceHandle = curH;
+                            assocHandle = hit.Handle;
                             assocSymbol = aliasHit;
                             return true;
                         }
@@ -1420,9 +1407,10 @@ internal sealed partial class ResolutionContext
                 {
                     foreach (var hit in arityMismatchHits)
                     {
-                        if (hit is AliasSymbol aliasHit)
+                        if (hit.Symbol is AliasSymbol aliasHit)
                         {
                             declaringIfaceHandle = curH;
+                            assocHandle = hit.Handle;
                             assocSymbol = aliasHit;
                             return true;
                         }
@@ -1438,6 +1426,7 @@ internal sealed partial class ResolutionContext
         }
 
         declaringIfaceHandle = default;
+        assocHandle = default;
         assocSymbol = null;
         return false;
     }
@@ -1478,6 +1467,7 @@ internal sealed partial class ResolutionContext
             }
         }
 
+        SymbolHandle implHandle = default;
         if (implAlias is null)
         {
             var ifaceAlias = GetAliasSymbol(proj.AssociatedTypeHandle);
@@ -1485,18 +1475,34 @@ internal sealed partial class ResolutionContext
             {
                 var receiverSym = GetTypeSymbol(targetHandle);
                 var receiverScope = receiverSym?.EnclosingScope.GetChildScope(targetHandle);
-                implAlias = FindMatchingMemberAliasInScope(receiverScope, ifaceAlias, declaringIfaceH);
+                if (FindMatchingMemberAliasInScope(receiverScope, ifaceAlias, declaringIfaceH) is { } directEntry)
+                {
+                    implHandle = directEntry.Handle;
+                    implAlias = directEntry.Symbol as AliasSymbol;
+                }
                 if (implAlias is null)
                 {
                     foreach (var ext in ExtensionSymbols)
                     {
                         if (ext.TargetTypeHandle is { } eth && UnwrapAlias(eth) == targetHandle &&
-                            FindMatchingMemberAliasInScope(ext.Scope, ifaceAlias, declaringIfaceH) is { } extAlias)
+                            FindMatchingMemberAliasInScope(ext.Scope, ifaceAlias, declaringIfaceH) is { } extEntry)
                         {
-                            implAlias = extAlias;
+                            implHandle = extEntry.Handle;
+                            implAlias = extEntry.Symbol as AliasSymbol;
                             break;
                         }
                     }
+                }
+            }
+        }
+        else
+        {
+            foreach (var (h, s) in implAlias.EnclosingScope.Symbols)
+            {
+                if (ReferenceEquals(s, implAlias))
+                {
+                    implHandle = h;
+                    break;
                 }
             }
         }
@@ -1504,7 +1510,6 @@ internal sealed partial class ResolutionContext
         if (implAlias is null || implAlias.Target.IsUnresolved || implAlias.Target.IsError)
             return false;
 
-        var implHandle = GetHandle(implAlias);
         activeNormalization ??= [];
         if (!activeNormalization.Add(implHandle))
             return false;
@@ -1518,7 +1523,6 @@ internal sealed partial class ResolutionContext
                 IReadOnlyList<SymbolHandle> targetGps = targetSym switch
                 {
                     TypeSymbol ts => ts.GenericParameters,
-                    NestedTypeSymbol nts => nts.GenericParameters,
                     _ => []
                 };
                 for (int i = 0; i < targetGps.Count && i < genRecv.TypeArguments.Count; i++)
@@ -1537,7 +1541,7 @@ internal sealed partial class ResolutionContext
         }
     }
 
-    private AliasSymbol? FindMatchingMemberAliasInScope(Scope? scope, AliasSymbol ifaceAlias, SymbolHandle declaringIfaceH)
+    private SymbolEntry? FindMatchingMemberAliasInScope(Scope? scope, AliasSymbol ifaceAlias, SymbolHandle declaringIfaceH)
     {
         if (scope is null)
             return null;
@@ -1546,18 +1550,18 @@ internal sealed partial class ResolutionContext
             return null;
 
         var ifaceSym = GetTypeSymbol(declaringIfaceH);
-        foreach (var sym in list)
+        foreach (var entry in list)
         {
-            if (sym is not AliasSymbol cand || cand.IsAbstractAssociatedType)
+            if (entry.Symbol is not AliasSymbol cand || cand.IsAbstractAssociatedType)
                 continue;
             if (cand.ExplicitTraitName is { } expName)
             {
                 if (ifaceSym is not null && expName.Last.MatchesName(ifaceSym.Name))
-                    return cand;
+                    return entry;
             }
             else
             {
-                return cand;
+                return entry;
             }
         }
         return null;
@@ -1581,7 +1585,7 @@ internal sealed partial class ResolutionContext
         {
             var scopedName = GetScopedSymbolName(qualified);
             var directHits = scope.ResolveType(scopedName);
-            if (directHits.Count > 0 && directHits[0] is not AliasSymbol { IsAbstractAssociatedType: true })
+            if (directHits.Count > 0 && directHits[0].Symbol is not AliasSymbol { IsAbstractAssociatedType: true })
                 return false;
         }
 
@@ -1630,6 +1634,7 @@ internal sealed partial class ResolutionContext
         TypeRef rawReceiver = TypeRef.UnwrapDyn(leftType);
         SymbolHandle ifaceH = default;
         TypeRef? ifaceType = null;
+        SymbolHandle assocHandle = default;
         AliasSymbol? foundAssoc = null;
 
         if (rawReceiver.SpecialType is ConformanceSemanticType confRecv)
@@ -1637,32 +1642,32 @@ internal sealed partial class ResolutionContext
             rawReceiver = confRecv.TargetType;
             ifaceType = confRecv.TraitType;
             if (confRecv.Conformance.TraitHandle != default)
-                FindAssociatedTypeInTrait(confRecv.Conformance.TraitHandle, assocName, resolvedArgs.Count, out ifaceH, out foundAssoc);
+                FindAssociatedTypeInTrait(confRecv.Conformance.TraitHandle, assocName, resolvedArgs.Count, out ifaceH, out assocHandle, out foundAssoc);
         }
         else if (rawReceiver.SpecialType is SelfSemanticType selfRecv)
         {
             if (selfRecv.TraitHandle != default)
-                FindAssociatedTypeInTrait(selfRecv.TraitHandle, assocName, resolvedArgs.Count, out ifaceH, out foundAssoc);
+                FindAssociatedTypeInTrait(selfRecv.TraitHandle, assocName, resolvedArgs.Count, out ifaceH, out assocHandle, out foundAssoc);
         }
         else if (rawReceiver.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
                  GetGenericParameterSymbol(gpH) is { } gpSym)
         {
-            var candidates = new List<(SymbolHandle IfaceH, TypeRef IfaceType, AliasSymbol Assoc)>();
+            var candidates = new List<(SymbolHandle IfaceH, TypeRef IfaceType, SymbolHandle AssocH, AliasSymbol Assoc)>();
             var seenAssocHandles = new HashSet<SymbolHandle>();
             foreach (var c in gpSym.Constraints)
             {
                 if (c.Handle is { } ch &&
-                    FindAssociatedTypeInTrait(ch, assocName, resolvedArgs.Count, out var candIfaceH, out var candAssoc) &&
+                    FindAssociatedTypeInTrait(ch, assocName, resolvedArgs.Count, out var candIfaceH, out var candAssocH, out var candAssoc) &&
                     candAssoc is not null &&
-                    seenAssocHandles.Add(GetHandle(candAssoc)))
+                    seenAssocHandles.Add(candAssocH))
                 {
-                    candidates.Add((candIfaceH, c, candAssoc));
+                    candidates.Add((candIfaceH, c, candAssocH, candAssoc));
                 }
             }
 
             if (candidates.Count == 1)
             {
-                (ifaceH, ifaceType, foundAssoc) = candidates[0];
+                (ifaceH, ifaceType, assocHandle, foundAssoc) = candidates[0];
             }
             else if (candidates.Count > 1)
             {
@@ -1685,25 +1690,25 @@ internal sealed partial class ResolutionContext
             var uConcH = UnwrapAlias(concH);
             if (GetTypeSymbol(uConcH) is { TypeKind: TypeKind.Trait })
             {
-                FindAssociatedTypeInTrait(uConcH, assocName, resolvedArgs.Count, out ifaceH, out foundAssoc);
+                FindAssociatedTypeInTrait(uConcH, assocName, resolvedArgs.Count, out ifaceH, out assocHandle, out foundAssoc);
             }
             else
             {
                 var confs = new List<TraitConformance>();
                 CollectConformancesForTarget(uConcH, confs);
-                var candidates = new List<(SymbolHandle IfaceH, TypeRef IfaceType, AliasSymbol Assoc)>();
+                var candidates = new List<(SymbolHandle IfaceH, TypeRef IfaceType, SymbolHandle AssocH, AliasSymbol Assoc)>();
                 var seenAssoc = new HashSet<SymbolHandle>();
                 foreach (var conf in confs)
                 {
-                    if (FindAssociatedTypeInTrait(conf.TraitHandle, assocName, resolvedArgs.Count, out var candIfaceH, out var candAssoc) &&
+                    if (FindAssociatedTypeInTrait(conf.TraitHandle, assocName, resolvedArgs.Count, out var candIfaceH, out var candAssocH, out var candAssoc) &&
                         candAssoc is not null &&
-                        seenAssoc.Add(GetHandle(candAssoc)))
+                        seenAssoc.Add(candAssocH))
                     {
-                        candidates.Add((candIfaceH, conf.TraitType, candAssoc));
+                        candidates.Add((candIfaceH, conf.TraitType, candAssocH, candAssoc));
                     }
                 }
                 if (candidates.Count == 1)
-                    (ifaceH, ifaceType, foundAssoc) = candidates[0];
+                    (ifaceH, ifaceType, assocHandle, foundAssoc) = candidates[0];
                 else if (candidates.Count > 1)
                 {
                     if (reportDiagnostics)
@@ -1754,7 +1759,6 @@ internal sealed partial class ResolutionContext
             return true;
         }
 
-        var assocHandle = GetHandle(foundAssoc);
         ResolvedTree.AddReference(qualified, assocHandle);
         ResolvedTree.AddReference(memberSyntax, assocHandle);
 

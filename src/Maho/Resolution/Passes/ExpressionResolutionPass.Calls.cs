@@ -129,7 +129,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        bool hasExplicitReceiverParam = resolvedCalleeSym is MethodSymbol mRecv &&
+        bool hasExplicitReceiverParam = resolvedCalleeSym is FunctionSymbol mRecv &&
             !mRecv.Flags.HasFlag(FunctionFlags.Static) &&
             mRecv.Parameters.Count > 0 &&
             context.GetParameterSymbol(mRecv.Parameters[0])?.IsReceiver == true;
@@ -140,7 +140,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (isBoundMethodCall &&
             call.Callee is not MemberAccessExpression &&
-            resolvedCalleeSym is MethodSymbol unqualifiedMethod &&
+            resolvedCalleeSym is FunctionSymbol unqualifiedMethod &&
             context.GetParameterSymbol(unqualifiedMethod.Parameters[0]) is { IsReceiver: true } unqualifiedRecv &&
             IsMutableReceiverKind(unqualifiedRecv.ReceiverKind) &&
             !IsCurrentInstanceThisMutable(containingFunction))
@@ -170,7 +170,6 @@ internal sealed partial class ExpressionResolutionPass
             : resolvedCalleeSym switch
             {
                 FunctionSymbol fs => fs.GenericParameters,
-                MethodSymbol ms => ms.GenericParameters,
                 _ => []
             };
 
@@ -203,7 +202,6 @@ internal sealed partial class ExpressionResolutionPass
                 IReadOnlyList<SymbolHandle>? nonGenParams = resolvedCalleeSym switch
                 {
                     FunctionSymbol fs => fs.Parameters,
-                    MethodSymbol ms => ms.Parameters,
                     _ => null
                 };
                 for (int i = 0; i < call.Arguments.Count && i < effectiveParamTypes.Count; i++)
@@ -230,7 +228,7 @@ internal sealed partial class ExpressionResolutionPass
         }
         else
         {
-            if ((resolvedCalleeSym is null or not (FunctionSymbol or MethodSymbol)) &&
+            if ((resolvedCalleeSym is null or not (FunctionSymbol)) &&
                 TryGetCallableExpectedParameters(calleeType, out var callableExpParams))
             {
                 for (int i = 0; i < call.Arguments.Count && i < callableExpParams.Count; i++)
@@ -269,7 +267,7 @@ internal sealed partial class ExpressionResolutionPass
 
             if (isUnboundStaticTypeInstanceCall && hasExplicitReceiverParam && call.Arguments.Count == 0)
             {
-                var typeSymObj = resolvedCalleeSym is MethodSymbol msOwner && msOwner.Parent is { } parentH
+                var typeSymObj = resolvedCalleeSym is FunctionSymbol msOwner && msOwner.Parent is { } parentH
                     ? (Symbol?)context.GetTypeSymbol(parentH) ?? context.GetSymbol(parentH)
                     : null;
                 string typeDisplay = typeSymObj?.Name.Text ?? (call.Callee is MemberAccessExpression maRecv
@@ -290,7 +288,6 @@ internal sealed partial class ExpressionResolutionPass
             IReadOnlyList<SymbolHandle>? calleeParamHandles = resolvedCalleeSym switch
             {
                 FunctionSymbol fs => fs.Parameters,
-                MethodSymbol ms => ms.Parameters,
                 _ => null
             };
             int callRecvSkip = (isBoundMethodCall || (fnCallee.IsMethod && !isUnboundStaticTypeInstanceCall)) && fnCallee.ParameterTypes.Count > 0 ? 1 : 0;
@@ -702,7 +699,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (call.Callee is NamedExpression &&
-            context.GetMethodSymbol(containingFunction) is { Parameters.Count: > 0 } enclosingMethod &&
+            context.GetFunctionSymbol(containingFunction) is { Parameters.Count: > 0 } enclosingMethod &&
             context.GetParameterSymbol(enclosingMethod.Parameters[0]) is { IsReceiver: true } recvParam)
         {
             return recvParam.Type;
@@ -828,7 +825,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         // 2. Direct trait / dyn callable (e.g., dyn Callable<int32, int32>& or CallableMut<int32> mut&)
-        if (typeSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
+        if (typeSym is TypeSymbol { TypeKind: TypeKind.Trait })
         {
             foreach (var kind in allowedKinds)
             {
@@ -874,7 +871,6 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<TypeRef> baseTypes = typeSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
 
@@ -892,7 +888,7 @@ internal sealed partial class ExpressionResolutionPass
 
                 foreach (var sym in typeScope.Symbols.Values)
                 {
-                    if (sym is not MethodSymbol method)
+                    if (sym is not FunctionSymbol method)
                         continue;
 
                     bool isCandidate = false;
@@ -903,7 +899,7 @@ internal sealed partial class ExpressionResolutionPass
                     }
                     else if (baseTypes.Any(b => b.Handle is { } bh && context.UnwrapAlias(bh) == ifaceHandle))
                     {
-                        if (context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod &&
+                        if (context.GetFunctionSymbol(candidate.MethodHandle) is { } opMethod &&
                             (method.Name.MatchesName(opMethod.Name) || method.Name.MatchesText("Invoke") || method.Name.MatchesText("Call")))
                         {
                             isCandidate = true;
@@ -932,7 +928,7 @@ internal sealed partial class ExpressionResolutionPass
 
                     if (TryMatchCallableArguments(call, paramTypes, typeArgs, argTypes, scope, containingFunction))
                     {
-                        context.ResolvedTree.AddReference(call, ResolutionContext.GetHandle(method));
+                        context.ResolvedTree.AddReference(call, FindHandle(method));
                         var rawRet = method.ReturnType;
                         result = typeArgs is not null ? SubstituteTypeRef(rawRet, typeArgs) : rawRet;
                         return true;
@@ -959,7 +955,7 @@ internal sealed partial class ExpressionResolutionPass
         if (expectedParamTypes.Count != argTypes.Count)
             return false;
 
-        List<(Expression Arg, MethodSymbol CastMethod)>? pendingCasts = null;
+        List<(Expression Arg, FunctionSymbol CastMethod)>? pendingCasts = null;
 
         for (int i = 0; i < argTypes.Count; i++)
         {
@@ -1001,7 +997,7 @@ internal sealed partial class ExpressionResolutionPass
         if (pendingCasts is not null)
         {
             foreach (var (argExpr, castMethod) in pendingCasts)
-                context.ResolvedTree.AddSecondaryReference(argExpr, ResolutionContext.GetHandle(castMethod));
+                context.ResolvedTree.AddSecondaryReference(argExpr, FindHandle(castMethod));
         }
 
         return true;
@@ -1173,12 +1169,12 @@ internal sealed partial class ExpressionResolutionPass
             return;
 
         var scope = GetOwnedScope(typeSym);
-        MethodSymbol? chosen = null;
+        FunctionSymbol? chosen = null;
         int bestPriority = int.MaxValue;
 
         foreach (var sym in scope.Symbols.Values)
         {
-            if (sym is not MethodSymbol method)
+            if (sym is not FunctionSymbol method)
                 continue;
 
             int priority = method.Flags.HasFlag(FunctionFlags.TraitScoped)
@@ -1201,7 +1197,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (chosen is not null)
-            context.ResolvedTree.AddSecondaryReference(call, ResolutionContext.GetHandle(chosen));
+            context.ResolvedTree.AddSecondaryReference(call, FindHandle(chosen));
     }
 
     /// <summary>Extracts a <see cref="FunctionSemanticType"/> from a function/method semantic type or a <c>Function</c> intrinsic instantiation.</summary>

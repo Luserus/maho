@@ -5,6 +5,7 @@ namespace Maho.Resolution;
 
 internal sealed class GenericParameterSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.GenericParameter;
     public Symbol GenericSymbol { get; }
     public GenericParameterKind ParameterKind { get; }
     public GenericParameterVariance Variance { get; internal set; }
@@ -50,7 +51,7 @@ internal sealed class GenericParameterSymbol : Symbol
         if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyHandle))
             return false;
 
-        return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), copyHandle, []);
+        return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.FindHandleInScope(this), copyHandle, []);
     }
 
     /// <summary> Returns <see langword="true"/> if this generic parameter requires <c>Move</c> without implementing <c>Copy</c>. </summary>
@@ -62,7 +63,7 @@ internal sealed class GenericParameterSymbol : Symbol
         if (!context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveHandle))
             return false;
 
-        return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.GetHandle(this), moveHandle, []);
+        return DeclarationResolutionPass.SatisfiesConstraint(context, ResolutionContext.FindHandleInScope(this), moveHandle, []);
     }
 
     /// <summary> Returns <see langword="true"/> if this generic parameter requires <c>Unmanaged</c> (implicitly or via explicit constraints). </summary>
@@ -155,16 +156,14 @@ internal sealed class GenericParameterSymbol : Symbol
     /// <summary>
     /// Initializes a new <see cref="GenericParameterSymbol"/> declared on a generic type, function, or extension.
     /// </summary>
-    /// <param name="id">The unique symbol identifier.</param>
     /// <param name="enclosingScope">The enclosing lexical scope.</param>
     /// <param name="name">The generic parameter name part.</param>
     /// <param name="genericSymbol">The declaring generic symbol.</param>
     /// <param name="parameterKind">The kind of generic parameter (type, constant, lifetime, or <c>This</c>).</param>
     /// <param name="isVariadic">Whether the parameter accepts variadic arguments.</param>
     /// <param name="syntax">The declaring generic parameter syntax node, if any.</param>
-    public GenericParameterSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, Symbol genericSymbol, GenericParameterKind parameterKind, bool isVariadic, GenericParameterSyntax? syntax = null) : base(id, name, enclosingScope)
+    public GenericParameterSymbol(Scope enclosingScope, SymbolPart name, Symbol genericSymbol, GenericParameterKind parameterKind, bool isVariadic, GenericParameterSyntax? syntax = null) : base(name, enclosingScope)
     {
-        Kind = SymbolKind.GenericParameter;
         GenericSymbol = genericSymbol;
         ParameterKind = parameterKind;
         IsVariadic = isVariadic;

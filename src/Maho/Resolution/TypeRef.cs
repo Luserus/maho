@@ -186,7 +186,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         TypeKind? rawKind = rawSym switch
         {
             TypeSymbol ts => ts.TypeKind,
-            NestedTypeSymbol nts => nts.TypeKind,
             _ => null
         };
         if (rawKind is TypeKind.Enum or TypeKind.Class)
@@ -213,7 +212,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             IReadOnlyList<SymbolHandle> gpHandles = context.GetSymbol(handle) switch
             {
                 TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
                 _ => []
             };
             if (gpHandles.Count > 0)
@@ -235,7 +233,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return sym switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
             _ => false
         };
     }
@@ -565,9 +562,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
     /// <summary>Implicitly wraps a <see cref="SymbolHandle"/> as a resolved <see cref="TypeRef"/>.</summary>
     public static implicit operator TypeRef(SymbolHandle handle) => Resolved(handle);
-
-    /// <summary>Implicitly wraps a <c>(Kind, ID)</c> tuple as a resolved <see cref="TypeRef"/>.</summary>
-    public static implicit operator TypeRef((SymbolKind Kind, SymbolID ID) tuple) => Resolved(new SymbolHandle(tuple.Kind, tuple.ID));
 
     /// <summary>Determines structural equality between this <see cref="TypeRef"/> and <paramref name="other"/>.</summary>
     public bool Equals(TypeRef other)
@@ -934,10 +928,8 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     return true;
                 }
 
-                bool targetIsTrait = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Trait }
-                    or NestedTypeSymbol { TypeKind: TypeKind.Trait };
-                bool targetIsClass = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Class }
-                    or NestedTypeSymbol { TypeKind: TypeKind.Class };
+                bool targetIsTrait = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Trait };
+                bool targetIsClass = context.GetSymbol(unwrappedTargetH) is TypeSymbol { TypeKind: TypeKind.Class };
                 if ((allowConcreteSubtypeUpcast || targetIsTrait || targetIsClass) &&
                     IsSubtypeOf(unwrappedSrcH2, unwrappedTargetH, context, superGen: SpecialType as GenericSemanticType))
                 {
@@ -964,7 +956,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                     {
                         if (targetIsNonInherit &&
                             constraint.Handle is { } ch &&
-                            context.GetSymbol(context.UnwrapAlias(ch)) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait } &&
+                            context.GetSymbol(context.UnwrapAlias(ch)) is TypeSymbol { TypeKind: not TypeKind.Trait } &&
                             !context.IsSealedConcreteType(ch))
                         {
                             continue;
@@ -1153,7 +1145,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         IReadOnlyList<TypeRef>? bases = sym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => null
         };
 
@@ -1164,8 +1155,7 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 if (b.Handle is { } bHandle)
                 {
                     var unwrappedBHandle = context.UnwrapAlias(bHandle);
-                    bool bIsTrait = context.GetSymbol(unwrappedBHandle) is TypeSymbol { TypeKind: TypeKind.Trait }
-                        or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+                    bool bIsTrait = context.GetSymbol(unwrappedBHandle) is TypeSymbol { TypeKind: TypeKind.Trait };
                     bool nextInherited = isInheritedBase || !bIsTrait;
 
                     if (unwrappedBHandle == superHandle)
@@ -1259,7 +1249,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         IReadOnlyList<SymbolHandle> gpHandles = ownerSym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             _ => []
         };
         if ((uint)index >= (uint)gpHandles.Count)
@@ -1460,7 +1449,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Trait && !ts.Flags.HasFlag(TypeFlags.Managed),
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait && !nts.Flags.HasFlag(TypeFlags.Managed),
             _ => false
         };
     }
@@ -1495,7 +1483,6 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             IReadOnlyList<SymbolHandle> gpHandles = context.GetSymbol(tHandle) switch
             {
                 TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
                 _ => []
             };
             if (gpHandles.Count == 0)

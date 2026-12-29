@@ -12,8 +12,18 @@ internal sealed class ProductTypeSymbol : TypeSymbol
     public List<SymbolHandle> NestedTypes { get; internal set; }
 
     /// <summary> Initializes a new top-level product type symbol (struct, class, trait, or module-like type). </summary>
-    public ProductTypeSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace, TypeDeclaration? syntax)
-    : base(id, enclosingScope, name, typeKind, containingNamespace, syntax)
+    public ProductTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace, TypeDeclaration? syntax)
+    : base(enclosingScope, name, typeKind, containingNamespace, syntax)
+    {
+        Fields = [];
+        Properties = [];
+        Methods = [];
+        NestedTypes = [];
+    }
+
+    /// <summary> Initializes a new nested or local product type symbol (struct, class, trait, or module-like type). </summary>
+    public ProductTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, bool isLocal, TypeDeclaration? syntax)
+    : base(enclosingScope, name, typeKind, parent, isLocal, syntax)
     {
         Fields = [];
         Properties = [];

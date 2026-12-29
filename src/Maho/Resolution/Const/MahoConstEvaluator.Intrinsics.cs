@@ -11,7 +11,7 @@ internal sealed partial class MahoConstEvaluator
     /// <summary> Evaluates a compile-time property getter on a receiver cell, handling bound const property hooks, intrinsic length properties, and user getters. </summary>
     private ConstVal EvalPropertyGet(PropertySymbol prop, ConstCell receiverCell, SyntaxNode site)
     {
-        var propHandle = ResolutionContext.GetHandle(prop);
+        var propHandle = ResolutionContext.FindHandleInScope(prop);
         if (propHandle != default &&
             context.DiscoveredOperators.TryGetBoundConstContract(propHandle, out var boundContract))
         {

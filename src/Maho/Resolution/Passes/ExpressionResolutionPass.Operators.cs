@@ -70,9 +70,8 @@ internal sealed partial class ExpressionResolutionPass
                 return res;
         }
 
-        // 4. Operator overload lookup through DiscoveredOperators for concrete operands
-        if (TryResolveOperatorOverload(opKind, lhs, rhs, binary, out var overloadResult) ||
-            TryResolveBinaryOperatorViaConformances(opKind, lhs, rhs, binary, out overloadResult))
+        // 4. Operator overload lookup through DiscoveredOperators for concrete operands (cached per (opKind, lhs, rhs))
+        if (TryResolveBinaryOperatorCached(opKind, lhs, rhs, binary, out var overloadResult))
             return overloadResult;
 
         // 5. No compatible operator overload found: report MH2001
@@ -126,10 +125,30 @@ internal sealed partial class ExpressionResolutionPass
         out TypeRef result)
     {
         result = TypeRef.Unresolved;
-        if (!TryGetOperatorsForType(kind, concreteType, out var candidates))
-            return false;
+        CompileTimeLiteralKind? litKind = literalType.SpecialType is CompileTimeLiteralType clt ? clt.LiteralKind : null;
+        if (litKind is { } lk)
+        {
+            var litKey = (kind, lk, concreteType, isLhsLiteral);
+            if (literalBinaryOpCache.TryGetValue(litKey, out var cached))
+            {
+                if (!cached.Found)
+                    return false;
+                CollapseExpression(literalExpr, cached.LitParam, scope, containingFunction);
+                context.ResolvedTree.AddReference(syntax, cached.MethodHandle);
+                result = cached.ResultType;
+                return true;
+            }
+        }
 
-        MethodSymbol? fallbackMethod = null;
+        if (!TryGetOperatorsForType(kind, concreteType, out var candidates))
+        {
+            if (litKind is { } lkMiss)
+                literalBinaryOpCache[(kind, lkMiss, concreteType, isLhsLiteral)] = default;
+            return false;
+        }
+
+        SymbolHandle fallbackMethodHandle = default;
+        FunctionSymbol? fallbackMethod = null;
         TypeRef fallbackLitParam = TypeRef.Unresolved;
         TypeRef fallbackResult = TypeRef.Unresolved;
 
@@ -141,9 +160,9 @@ internal sealed partial class ExpressionResolutionPass
                 if (ifaceSym is null)
                     continue;
 
-                foreach (var sym in candidateScope.Scope.Symbols.Values)
+                foreach (var (methodH, sym) in candidateScope.Scope.Symbols)
                 {
-                    if (sym is not MethodSymbol method ||
+                    if (sym is not FunctionSymbol method ||
                         method.Parameters.Count != 2 ||
                         !IsOperatorCandidateMethod(method, ifaceSym, candidate, candidateScope.BaseTypes))
                     {
@@ -167,14 +186,17 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         if (litParam.Equals(concreteType))
                         {
-                            CollapseExpression(literalExpr, litParam, scope, containingFunction);
-                            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
                             result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
+                            if (litKind is { } lkHit)
+                                literalBinaryOpCache[(kind, lkHit, concreteType, isLhsLiteral)] = (true, methodH, litParam, result);
+                            CollapseExpression(literalExpr, litParam, scope, containingFunction);
+                            context.ResolvedTree.AddReference(syntax, methodH);
                             return true;
                         }
 
                         if (fallbackMethod is null)
                         {
+                            fallbackMethodHandle = methodH;
                             fallbackMethod = method;
                             fallbackLitParam = litParam;
                             fallbackResult = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
@@ -186,12 +208,16 @@ internal sealed partial class ExpressionResolutionPass
 
         if (fallbackMethod is not null)
         {
+            if (litKind is { } lkFb)
+                literalBinaryOpCache[(kind, lkFb, concreteType, isLhsLiteral)] = (true, fallbackMethodHandle, fallbackLitParam, fallbackResult);
             CollapseExpression(literalExpr, fallbackLitParam, scope, containingFunction);
-            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(fallbackMethod));
+            context.ResolvedTree.AddReference(syntax, fallbackMethodHandle);
             result = fallbackResult;
             return true;
         }
 
+        if (litKind is { } lkNone)
+            literalBinaryOpCache[(kind, lkNone, concreteType, isLhsLiteral)] = default;
         return false;
     }
 
@@ -238,13 +264,66 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="syntax">The syntax node to bind in the resolution tree if matched.</param>
     /// <param name="result">The return type of the matching operator method.</param>
     /// <returns><see langword="true"/> if a matching operator overload was found and bound; otherwise <see langword="false"/>.</returns>
-    private bool TryResolveOperatorOverload(
+    private readonly Dictionary<(OperatorKind Kind, TypeRef From, TypeRef To, bool IncludePointee), (bool Found, SymbolHandle Handle, FunctionSymbol? Method)> castOperatorCache = [];
+    private readonly Dictionary<(OperatorKind Kind, TypeRef Lhs, TypeRef Rhs), (bool Found, SymbolHandle MethodHandle, TypeRef ResultType, SymbolHandle LhsCast, SymbolHandle RhsCast)> binaryOpCache = [];
+    private readonly Dictionary<(OperatorKind Kind, CompileTimeLiteralKind LitKind, TypeRef ConcreteType, bool IsLhsLiteral), (bool Found, SymbolHandle MethodHandle, TypeRef LitParam, TypeRef ResultType)> literalBinaryOpCache = [];
+    private readonly Dictionary<SymbolHandle, TypeRef> scratchExtSubs = [];
+
+    private readonly Dictionary<(TypeRef TargetType, CompileTimeLiteralKind Kind), List<FunctionSymbol>> literalMethodsCache = [];
+
+    private void ResetOperatorCaches()
+    {
+        castOperatorCache.Clear();
+        binaryOpCache.Clear();
+        literalBinaryOpCache.Clear();
+        literalMethodsCache.Clear();
+        scratchExtSubs.Clear();
+    }
+
+    private bool TryResolveBinaryOperatorCached(
         OperatorKind kind,
         TypeRef lhs,
         TypeRef rhs,
         SyntaxNode syntax,
         out TypeRef result)
     {
+        bool canCache = !lhs.IsLiteral && !rhs.IsLiteral &&
+                        !lhs.IsInferred && !rhs.IsInferred &&
+                        !lhs.IsUnresolved && !rhs.IsUnresolved &&
+                        !lhs.IsError && !rhs.IsError;
+        var key = (kind, lhs, rhs);
+        if (canCache && binaryOpCache.TryGetValue(key, out var cached))
+        {
+            if (!cached.Found)
+            {
+                result = TypeRef.Unresolved;
+                return false;
+            }
+            context.ResolvedTree.AddReference(syntax, cached.MethodHandle);
+            RecordBinaryOperandCastHandles(syntax, cached.LhsCast, cached.RhsCast);
+            result = cached.ResultType;
+            return true;
+        }
+
+        SymbolHandle matchedMethod = default;
+        SymbolHandle lhsCastH = default;
+        SymbolHandle rhsCastH = default;
+        bool found = TryResolveOperatorOverload(kind, lhs, rhs, syntax, out matchedMethod, out result) ||
+                     TryResolveBinaryOperatorViaConformances(kind, lhs, rhs, syntax, out matchedMethod, out lhsCastH, out rhsCastH, out result);
+        if (canCache)
+            binaryOpCache[key] = found ? (true, matchedMethod, result, lhsCastH, rhsCastH) : default;
+        return found;
+    }
+
+    private bool TryResolveOperatorOverload(
+        OperatorKind kind,
+        TypeRef lhs,
+        TypeRef rhs,
+        SyntaxNode syntax,
+        out SymbolHandle matchedMethodHandle,
+        out TypeRef result)
+    {
+        matchedMethodHandle = default;
         result = TypeRef.Unresolved;
 
         if (!TryGetOperatorsForType(kind, lhs, out var candidates))
@@ -260,9 +339,9 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var candidateScope in candidateScopes)
             {
-                foreach (var sym in candidateScope.Scope.Symbols.Values)
+                foreach (var (methodH, sym) in candidateScope.Scope.Symbols)
                 {
-                    if (sym is not MethodSymbol method ||
+                    if (sym is not FunctionSymbol method ||
                         method.Parameters.Count != 2 ||
                         !IsOperatorCandidateMethod(method, ifaceSym, candidate, candidateScope.BaseTypes))
                     {
@@ -278,7 +357,8 @@ internal sealed partial class ExpressionResolutionPass
                     var p1Type = SubstituteIfNeeded(p1.Type, candidateScope.TypeArgs);
                     if (ReceiverMatchesOperator(kind, p0, p0Type, lhs) && p1Type.IsAssignableFrom(rhs, context))
                     {
-                        context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
+                        matchedMethodHandle = methodH;
+                        context.ResolvedTree.AddReference(syntax, methodH);
                         result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
                         return true;
                     }
@@ -369,7 +449,7 @@ internal sealed partial class ExpressionResolutionPass
 
             bool isManagedTarget = DeclarationResolutionPass.IsManagedType(context, operand) ||
                                    IsPlaceRootManaged(unary.Operand);
-            bool inManagedContext = DeclarationResolutionPass.IsOwnerHandleManaged(context, containingFunction != default ? context.GetSymbol(containingFunction) switch { MethodSymbol ms => ms.Parent, PropertySymbol ps => ps.Parent, _ => null } : null);
+            bool inManagedContext = DeclarationResolutionPass.IsOwnerHandleManaged(context, containingFunction != default ? context.GetSymbol(containingFunction) switch { FunctionSymbol ms => ms.Parent, PropertySymbol ps => ps.Parent, _ => null } : null);
 
             if (isManagedTarget)
             {
@@ -648,9 +728,9 @@ internal sealed partial class ExpressionResolutionPass
 
             foreach (var candidateScope in candidateScopes)
             {
-                foreach (var sym in candidateScope.Scope.Symbols.Values)
+                foreach (var (methodH, sym) in candidateScope.Scope.Symbols)
                 {
-                    if (sym is not MethodSymbol method ||
+                    if (sym is not FunctionSymbol method ||
                         !IsOperatorCandidateMethod(method, ifaceSym, candidate, candidateScope.BaseTypes))
                     {
                         continue;
@@ -659,7 +739,7 @@ internal sealed partial class ExpressionResolutionPass
                     // Check if instance method on receiver or static unary accepting operand
                     if (method.Parameters.Count == 0)
                     {
-                        context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
+                        context.ResolvedTree.AddReference(syntax, methodH);
                         result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
                         return true;
                     }
@@ -679,13 +759,13 @@ internal sealed partial class ExpressionResolutionPass
                                 continue;
                             }
 
-                            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
+                            context.ResolvedTree.AddReference(syntax, methodH);
                             result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
                             return true;
                         }
                         else if (SubstituteIfNeeded(p.Type, candidateScope.TypeArgs).IsAssignableFrom(operand, context))
                         {
-                            context.ResolvedTree.AddReference(syntax, ResolutionContext.GetHandle(method));
+                            context.ResolvedTree.AddReference(syntax, methodH);
                             result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
                             return true;
                         }
@@ -796,7 +876,7 @@ internal sealed partial class ExpressionResolutionPass
                 context.GetUnionVariantSymbol(lhsUnionVarH) is not null &&
                 (lhsUnionMae.Expression is TypeAsExpression or TypeExpression ||
                  (context.ResolvedTree.TryGetReference(lhsUnionMae.Expression, out var recvTypeSymH) &&
-                  context.GetSymbol(recvTypeSymH) is TypeSymbol or NestedTypeSymbol)))
+                  context.GetSymbol(recvTypeSymH) is TypeSymbol)))
             {
                 unionConstructType = context.GetExpressionType(lhsUnionMae.Expression) ?? TypeRef.Unresolved;
                 if (unionConstructType.IsUnresolved && context.ResolvedTree.TryGetReference(lhsUnionMae.Expression, out var fallbackUnionH))
@@ -948,8 +1028,7 @@ internal sealed partial class ExpressionResolutionPass
             }
             else if (!targetType.IsLiteral && !rhs.IsLiteral)
             {
-                opResolved = TryResolveOperatorOverload(compoundOp, targetType, rhs, assignment, out _)
-                    || TryResolveBinaryOperatorViaConformances(compoundOp, targetType, rhs, assignment, out _);
+                opResolved = TryResolveBinaryOperatorCached(compoundOp, targetType, rhs, assignment, out _);
             }
             else
             {
@@ -1209,7 +1288,7 @@ internal sealed partial class ExpressionResolutionPass
                     if (allowUninitLocal &&
                         (member.Expression is TypeAsExpression or TypeExpression ||
                          (context.ResolvedTree.TryGetReference(member.Expression, out var uTypeH) &&
-                          context.GetSymbol(uTypeH) is TypeSymbol or NestedTypeSymbol)))
+                          context.GetSymbol(uTypeH) is TypeSymbol)))
                     {
                         return PlaceWritabilityResult.Writable();
                     }
@@ -1500,7 +1579,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         ParameterSymbol? recvParam = context.GetSymbol(containingFunction) switch
         {
-            MethodSymbol m when m.Parameters.Count > 0 => context.GetParameterSymbol(m.Parameters[0]),
+            FunctionSymbol m when m.IsMethod && m.Parameters.Count > 0 => context.GetParameterSymbol(m.Parameters[0]),
             PropertySymbol p => (currentAccessorKind == PropertyAccessorKind.Set ? p.SetterReceiver : p.GetterReceiver) is { } rh
                 ? context.GetParameterSymbol(rh)
                 : null,
@@ -1519,7 +1598,7 @@ internal sealed partial class ExpressionResolutionPass
     private bool IsCurrentInstanceThisMutable(SymbolHandle containingFunction)
     {
         var sym = context.GetSymbol(containingFunction);
-        if (sym is MethodSymbol m)
+        if (sym is FunctionSymbol m)
         {
             if (m.Parameters.Count > 0 && context.GetParameterSymbol(m.Parameters[0]) is { IsReceiver: true } rp)
                 return IsThisReceiverMutable(rp);
@@ -1542,16 +1621,15 @@ internal sealed partial class ExpressionResolutionPass
         if (context.GetSymbol(handle) is LocalVariableSymbol directLocal)
             return directLocal;
 
-        if (handle.ID >= 0)
+        if (handle.RowIndex >= 0)
         {
             IReadOnlyList<LocalVariableSymbol>? locals = context.GetSymbol(containingFunction) switch
             {
                 FunctionSymbol f => f.LocalVariables,
-                MethodSymbol m => m.LocalVariables,
                 _ => null
             };
-            if (locals is not null && handle.ID < locals.Count)
-                return locals[handle.ID];
+            if (locals is not null && handle.RowIndex < locals.Count)
+                return locals[handle.RowIndex];
         }
 
         for (Scope? cur = scope; cur is not null; cur = cur.Parent)
@@ -1602,24 +1680,102 @@ internal sealed partial class ExpressionResolutionPass
             IReadOnlyList<TypeRef> baseTypes = operandTypeSym switch
             {
                 TypeSymbol tSym => tSym.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
-            yield return new OperatorCandidateScope(operandTypeSym, GetOwnedScope(operandTypeSym), baseTypes, typeArgs);
+            yield return new OperatorCandidateScope(operandTypeSym, GetOwnedScope(oh, operandTypeSym), baseTypes, typeArgs);
         }
 
-        foreach (var ext in GetAllVisibleExtensions())
+        var extCandidates = GetCandidateExtensionsForTarget(unwrappedHandle);
+        for (int i = 0; i < extCandidates.Count; i++)
         {
+            var ext = extCandidates[i];
             if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
                 continue;
 
-            var extSubs = new Dictionary<SymbolHandle, TypeRef>();
-            if (TryUnifyExtensionTarget(ext.TargetTypeRef, concreteOperand, ext.GenericParameters, extSubs))
-                yield return new OperatorCandidateScope(ext, GetOwnedScope(ext), ext.BaseTraits, extSubs.Count > 0 ? extSubs : null);
+            scratchExtSubs.Clear();
+            if (TryUnifyExtensionTarget(ext.TargetTypeRef, concreteOperand, ext.GenericParameters, scratchExtSubs))
+            {
+                var subs = scratchExtSubs.Count > 0 ? new Dictionary<SymbolHandle, TypeRef>(scratchExtSubs) : null;
+                yield return new OperatorCandidateScope(ext, ext.Scope, ext.BaseTraits, subs);
+            }
         }
     }
 
-    private IEnumerable<ExtensionSymbol> GetAllVisibleExtensions() => GetAllVisibleExtensions(context);
+    private List<ExtensionSymbol>? cachedVisibleExtensions;
+    private Dictionary<SymbolHandle, List<ExtensionSymbol>>? cachedExtensionsByTarget;
+    private List<ExtensionSymbol>? cachedUnindexedExtensions;
+
+    private void ResetExtensionCache()
+    {
+        cachedVisibleExtensions = null;
+        cachedExtensionsByTarget = null;
+        cachedUnindexedExtensions = null;
+    }
+
+    private void EnsureExtensionCache()
+    {
+        if (cachedVisibleExtensions is not null)
+            return;
+
+        var all = new List<ExtensionSymbol>();
+        var byTarget = new Dictionary<SymbolHandle, List<ExtensionSymbol>>();
+        var unindexed = new List<ExtensionSymbol>();
+
+        foreach (var ext in GetAllVisibleExtensions(context))
+        {
+            all.Add(ext);
+            if (ext.TargetTypeRef.IsError || ext.TargetTypeRef.IsUnresolved)
+                continue;
+
+            if (ext.TargetTypeRef.SpecialType is null or GenericSemanticType &&
+                ext.TargetTypeRef.Handle is { Kind: not SymbolKind.GenericParameter } rawTargetH)
+            {
+                var key = context.UnwrapAlias(rawTargetH);
+                if (!byTarget.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    byTarget[key] = list;
+                }
+                list.Add(ext);
+            }
+            else
+            {
+                unindexed.Add(ext);
+            }
+        }
+
+        cachedVisibleExtensions = all;
+        cachedExtensionsByTarget = byTarget;
+        cachedUnindexedExtensions = unindexed;
+    }
+
+    private List<ExtensionSymbol> GetAllVisibleExtensions()
+    {
+        EnsureExtensionCache();
+        return cachedVisibleExtensions!;
+    }
+
+    private List<ExtensionSymbol> GetCandidateExtensionsForTarget(SymbolHandle? unwrappedTargetHandle)
+    {
+        EnsureExtensionCache();
+        if (unwrappedTargetHandle is { } h)
+        {
+            if (cachedExtensionsByTarget!.TryGetValue(h, out var indexed))
+            {
+                if (cachedUnindexedExtensions!.Count == 0)
+                    return indexed;
+
+                var combined = new List<ExtensionSymbol>(indexed.Count + cachedUnindexedExtensions.Count);
+                combined.AddRange(indexed);
+                combined.AddRange(cachedUnindexedExtensions);
+                return combined;
+            }
+
+            return cachedUnindexedExtensions!;
+        }
+
+        return cachedVisibleExtensions!;
+    }
 
     internal static IEnumerable<ExtensionSymbol> GetAllVisibleExtensions(ResolutionContext context)
     {
@@ -1788,7 +1944,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="ownerBaseTypes">The base types implemented by the owner type or extension.</param>
     /// <returns><see langword="true"/> if <paramref name="method"/> implements the operator candidate; otherwise <see langword="false"/>.</returns>
     private bool IsOperatorCandidateMethod(
-        MethodSymbol method,
+        FunctionSymbol method,
         TypeSymbol ifaceSym,
         DiscoveredOperatorMethod candidate,
         IReadOnlyList<TypeRef> ownerBaseTypes)
@@ -1797,7 +1953,7 @@ internal sealed partial class ExpressionResolutionPass
             return method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name);
 
         return ownerBaseTypes.Any(b => b.Handle == candidate.TraitHandle) &&
-               context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod &&
+               context.GetFunctionSymbol(candidate.MethodHandle) is { } opMethod &&
                method.Name.MatchesName(opMethod.Name);
     }
 
@@ -1830,7 +1986,7 @@ internal sealed partial class ExpressionResolutionPass
     {
         if (containingFunction == default || fieldSym.Parent is not { } fieldOwnerH)
             return false;
-        if (context.GetMethodSymbol(containingFunction) is not { } method)
+        if (context.GetFunctionSymbol(containingFunction) is not { } method)
             return false;
         if (method.Parent is not { } methodOwnerH ||
             context.UnwrapAlias(methodOwnerH) != context.UnwrapAlias(fieldOwnerH))
@@ -1846,7 +2002,7 @@ internal sealed partial class ExpressionResolutionPass
         return false;
     }
 
-    private bool IsMethodMatchingAnyOperator(MethodSymbol method, IReadOnlyList<DiscoveredOperatorMethod> candidates)
+    private bool IsMethodMatchingAnyOperator(FunctionSymbol method, IReadOnlyList<DiscoveredOperatorMethod> candidates)
     {
         foreach (var candidate in candidates)
         {
@@ -1856,7 +2012,7 @@ internal sealed partial class ExpressionResolutionPass
 
             bool isMatch = method.Flags.HasFlag(FunctionFlags.TraitScoped)
                 ? method.ExplicitTraitName is { } ein && ein.Last.MatchesName(traitSym.Name)
-                : context.GetMethodSymbol(candidate.MethodHandle) is { } opM && method.Name.MatchesName(opM.Name);
+                : context.GetFunctionSymbol(candidate.MethodHandle) is { } opM && method.Name.MatchesName(opM.Name);
             if (isMatch)
                 return true;
         }

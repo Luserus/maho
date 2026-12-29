@@ -1,14 +1,5 @@
 namespace Maho.Resolution;
 
-/// <summary>Declared visibility level ordered from most restrictive (<see cref="Private"/>) to least (<see cref="Public"/>).</summary>
-public enum Accessibility : byte
-{
-    Private,
-    Protected,
-    Internal,
-    Public
-}
-
 /// <summary>Helpers mapping modifier flag enums to <see cref="Accessibility"/>.</summary>
 internal static class AccessibilityExtensions
 {

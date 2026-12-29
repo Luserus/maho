@@ -33,7 +33,6 @@ internal static class C3Linearizer
         IReadOnlyList<TypeRef>? directBases = sym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => null
         };
 

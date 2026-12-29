@@ -38,7 +38,7 @@ internal sealed partial class IlLowerer
         foreach (var (funcTok, symbol) in ctx.LoweredFunctions)
         {
             if (symbol is FunctionSymbol modInitSym &&
-                modInitSym.SpecialKind == Maho.Syntax.SpecialFunctionKind.ModuleInit &&
+                modInitSym.SpecialKind == SpecialFunctionKind.ModuleInit &&
                 modInitSym.Syntax is null)
             {
                 LowerModuleInit(ctx, classifier, funcTok, modInitSym, callableByName, pendingOpenOffsets);
@@ -48,25 +48,20 @@ internal sealed partial class IlLowerer
             FunctionDeclaration? syntax = symbol switch
             {
                 FunctionSymbol fs => fs.Syntax,
-                MethodSymbol ms => ms.Syntax,
                 _ => null
             };
             if (syntax is null || syntax.Body is FunctionEmptyBody)
                 continue;
 
-            bool isOpenGeneric = symbol switch
-            {
-                FunctionSymbol fs => fs.GenericParameters.Count > 0,
-                MethodSymbol ms => ms.GenericParameters.Count > 0 || IsOwnerGeneric(res, ms.Parent),
-                _ => false
-            };
+            bool isOpenGeneric = symbol is FunctionSymbol fnSym &&
+                                 (fnSym.GenericParameters.Count > 0 || IsOwnerGeneric(res, fnSym.Parent));
 
             if (isOpenGeneric && !includeOpenGenerics)
                 continue;
 
-            bool callModuleInit = symbol is FunctionSymbol ef &&
-                                  res.EntryPoint is { } ep &&
-                                  ResolutionContext.GetHandle(ef) == ep &&
+            bool callModuleInit = res.EntryPoint is { } ep &&
+                                  ctx.SymbolTokens.TryGetValue(ep, out var epTok) &&
+                                  epTok == funcTok &&
                                   !ctx.ModuleInitFuncToken.IsNull &&
                                   funcTok != ctx.ModuleInitFuncToken;
 
@@ -144,26 +139,22 @@ internal sealed partial class IlLowerer
         var parameters = symbol switch
         {
             FunctionSymbol fs => fs.Parameters,
-            MethodSymbol ms => ms.Parameters,
             _ => []
         };
         var locals = symbol switch
         {
             FunctionSymbol fs => fs.LocalVariables,
-            MethodSymbol ms => ms.LocalVariables,
             _ => []
         };
         var gpHandles = symbol switch
         {
             FunctionSymbol fs => fs.GenericParameters,
-            MethodSymbol ms => ms.GenericParameters,
             _ => []
         };
 
         bool isUnsafe = symbol switch
         {
             FunctionSymbol fs => fs.Flags.HasFlag(FunctionFlags.Unsafe) || fs.Flags.HasFlag(FunctionFlags.UnsafeOnly),
-            MethodSymbol ms => ms.Flags.HasFlag(FunctionFlags.Unsafe) || ms.Flags.HasFlag(FunctionFlags.UnsafeOnly),
             _ => false
         };
 
@@ -181,7 +172,7 @@ internal sealed partial class IlLowerer
         for (int i = 0; i < gpHandles.Count; i++)
         {
             if (res.GetGenericParameterSymbol(gpHandles[i]) is { } gp &&
-                gp.ParameterKind is Maho.Syntax.GenericParameterKind.Constant or Maho.Syntax.GenericParameterKind.Integer or Maho.Syntax.GenericParameterKind.Float)
+                gp.ParameterKind is GenericParameterKind.Constant or GenericParameterKind.Integer or GenericParameterKind.Float)
             {
                 var tTok = gp.ConstantType.Handle is { } ch && ctx.SymbolTokens.TryGetValue(ch, out var ct)
                     ? ct
@@ -208,7 +199,7 @@ internal sealed partial class IlLowerer
             uint slot = (uint)(parameters.Count + i);
             var localSym = locals[i];
             varSlots[localSym.Name.Text] = slot;
-            varByHandle[ResolutionContext.GetHandle(localSym)] = slot;
+            varByHandle[res.MakeHandle(SymbolKind.Variable, i)] = slot;
             localNames!.Add(localSym.Name.Text);
             if (localSym.Syntax is { } lDecl)
             {
@@ -233,7 +224,6 @@ internal sealed partial class IlLowerer
         var fnRetType = symbol switch
         {
             FunctionSymbol fs => fs.ReturnType,
-            MethodSymbol ms => ms.ReturnType,
             _ => TypeRef.Unresolved
         };
         var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric)
@@ -399,7 +389,7 @@ internal sealed partial class IlLowerer
             uint slot = (uint)i;
             var ls = locals[i];
             varSlots[ls.Name.Text] = slot;
-            varByHandle[ResolutionContext.GetHandle(ls)] = slot;
+            varByHandle[res.MakeHandle(SymbolKind.Variable, i)] = slot;
             varTypes[slot] = ls.Type;
             modLocalNames!.Add(ls.Name.Text);
             b.LocalVarDefs.Add(new LocalVarDefRow
@@ -414,13 +404,14 @@ internal sealed partial class IlLowerer
         state.PushScope();
 
         // Initialize non-generic static fields with initializers (e.g., Console.stdinBacking / outBacking) in declaration order.
-        foreach (var f in res.FieldSymbols)
+        for (int fi = 0; fi < res.FieldSymbols.Count; fi++)
         {
+            var f = res.FieldSymbols[fi];
             if (!f.Flags.HasFlag(VariableFlags.Static) || f.Syntax?.Declarator.Initializer is not { } fInit)
                 continue;
             if (f.Parent is { } fp && res.GetTypeSymbol(fp) is { GenericParameters.Count: > 0 })
                 continue;
-            var fHandle = ResolutionContext.GetHandle(f);
+            var fHandle = res.MakeHandle(TableId.FieldDef, fi);
             if (!ctx.SymbolTokens.TryGetValue(fHandle, out var fTok))
                 continue;
 
@@ -445,10 +436,11 @@ internal sealed partial class IlLowerer
         }
 
         // Initialize any non-const global variables with dynamic initializers next.
-        foreach (var g in res.GlobalVariableSymbols)
+        for (int gi = 0; gi < res.GlobalVariableSymbols.Count; gi++)
         {
+            var g = res.GlobalVariableSymbols[gi];
             if (g.Syntax?.Declarator.Initializer is { } init &&
-                ctx.SymbolTokens.TryGetValue(ResolutionContext.GetHandle(g), out var gTok))
+                ctx.SymbolTokens.TryGetValue(res.MakeHandle(TableId.GlobalDef, gi), out var gTok))
             {
                 var val = LowerExpr(state, ref curBb, init.Initializer);
                 if (body.IsBlockTerminated(curBb))
@@ -502,7 +494,7 @@ internal sealed partial class IlLowerer
         traitHandle = default;
         var cur = type;
         if (cur.SpecialType is ReferenceSemanticType r) cur = r.ElementType;
-        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: Maho.Resolution.TypeKind.Trait })
+        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: TypeKind.Trait })
         {
             traitHandle = h;
             return true;
@@ -531,7 +523,7 @@ internal sealed partial class IlLowerer
             return false;
         var cur = t;
         if (cur.SpecialType is ReferenceSemanticType r) cur = r.ElementType;
-        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: not Maho.Resolution.TypeKind.Trait })
+        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: not TypeKind.Trait })
         {
             concreteHandle = h;
             return true;

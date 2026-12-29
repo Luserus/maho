@@ -21,11 +21,8 @@ internal sealed partial class ResolutionContext
     public DiscoveredOperators DiscoveredOperators { get; }
 
     public List<AttributeSymbol> AttributeSymbols { get; } = [];
-    public List<NestedAttributeSymbol> NestedAttributeSymbols { get; } = [];
     public List<TypeSymbol> TypeSymbols { get; } = [];
-    public List<NestedTypeSymbol> NestedTypeSymbols { get; } = [];
     public List<FunctionSymbol> FunctionSymbols { get; } = [];
-    public List<MethodSymbol> MethodSymbols { get; } = [];
     public List<GlobalVariableSymbol> GlobalVariableSymbols { get; } = [];
     public List<ConstantSymbol> ConstantSymbols { get; } = [];
     public List<FieldSymbol> FieldSymbols { get; } = [];
@@ -37,9 +34,9 @@ internal sealed partial class ResolutionContext
     internal void RegisterConstructorMethod(SymbolHandle methodHandle) => ConstructorMethods.Add(methodHandle);
 
     /// <summary> Returns whether <paramref name="method"/> is a registered <c>Constructor</c> or <c>ManagedConstructor</c> method. </summary>
-    internal static bool IsConstructorMethod(ResolutionContext context, MethodSymbol method)
+    internal static bool IsConstructorMethod(ResolutionContext context, FunctionSymbol method)
     {
-        var handle = GetHandle(method);
+        var handle = FindHandleInScope(method);
         if (context.ConstructorMethods.Contains(handle))
             return true;
         foreach (var mod in context.GetAllModules())
@@ -54,10 +51,9 @@ internal sealed partial class ResolutionContext
     private readonly List<LocalVariableSymbol> standaloneLocalVariables = [];
     public IEnumerable<LocalVariableSymbol> LocalVariableSymbols =>
         FunctionSymbols.SelectMany(f => f.LocalVariables)
-            .Concat(MethodSymbols.SelectMany(m => m.LocalVariables))
             .Concat(ProcMacroSymbols.SelectMany(p => p.LocalVariables))
             .Concat(standaloneLocalVariables);
-    private int standaloneLocalID;
+    private int sinkID = -1;
     public List<PropertySymbol> PropertySymbols { get; } = [];
     public List<GenericParameterSymbol> GenericParameterSymbols { get; } = [];
     public List<LabelSymbol> LabelSymbols { get; } = [];
@@ -77,12 +73,9 @@ internal sealed partial class ResolutionContext
     public IReadOnlyList<LocalVariableSymbol> SinkLocalVariables => sinkLocalVariables;
     public IEnumerable<LocalVariableSymbol> SinkLocalVariableSymbols =>
         SinkSymbols.FunctionSymbols.SelectMany(f => f.LocalVariables)
-            .Concat(SinkSymbols.MethodSymbols.SelectMany(m => m.LocalVariables))
             .Concat(sinkLocalVariables);
     private readonly Dictionary<SymbolHandle, Symbol> sinkSymbolsByHandle = [];
-    private int sinkID = -1;
-    private int enumVariantID;
-    private int unionVariantID;
+
 
     /// <summary>
     /// Gets or sets the file path of the syntax tree currently being processed by the resolver.
@@ -149,7 +142,7 @@ internal sealed partial class ResolutionContext
                 };
                 if (ns != null && sym != null)
                 {
-                    ns.Symbols.Remove(sym);
+                    ns.RemoveSymbol(h, sym.Name);
                 }
             }
             treeSymbols.Remove(filePath);
@@ -473,12 +466,8 @@ internal sealed partial class ResolutionContext
     public bool TryGetReferencedContext(int projectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? context) =>
         referencedContextsByProjectId.TryGetValue(projectId, out context);
 
-    /// <summary> Tags <paramref name="symbol"/> with this context's <see cref="ProjectId"/> and returns it. </summary>
-    private T TrackSymbol<T>(T symbol) where T : Symbol
-    {
-        symbol.ProjectId = ProjectId;
-        return symbol;
-    }
+    /// <summary> Returns <paramref name="symbol"/> (project identity now lives on <see cref="Scope.OwnerContext"/>). </summary>
+    private static T TrackSymbol<T>(T symbol) where T : Symbol => symbol;
 
     /// <summary>Optional opt-in profiler collecting per-pass and sub-stage timings when <see cref="CompilationOptions.Profile"/> is enabled.</summary>
     internal CompilationProfiler? Profiler { get; set; }
@@ -492,22 +481,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Module-level attributes collected from <c>[module: ...]</c> lists across all compilation units.</summary>
     internal List<(AttributeApplication Application, Scope Scope)> ModuleAttributes { get; } = [];
 
-    private int attributeID;
-    private int nestedAttributeID;
-    private int typeID;
-    private int nestedTypeID;
-    private int functionID;
-    private int methodID;
-    private int globalVariableID;
-    private int constantID;
-    private int fieldID;
-    private int parameterID;
-    private int propertyID;
-    private int genericParameterID;
-    private int labelID;
-    private int aliasID;
-    private int macroID;
-    private int procMacroID;
+
 
     /// <summary>
     /// Initializes a new <see cref="ResolutionContext"/> for resolving a set of syntax trees, optionally seeding state from a <paramref name="baseContext"/> and initializing referenced projects.
@@ -551,11 +525,8 @@ internal sealed partial class ResolutionContext
         if (baseContext is not null)
         {
             AttributeSymbols.AddRange(baseContext.AttributeSymbols);
-            NestedAttributeSymbols.AddRange(baseContext.NestedAttributeSymbols);
             TypeSymbols.AddRange(baseContext.TypeSymbols);
-            NestedTypeSymbols.AddRange(baseContext.NestedTypeSymbols);
             FunctionSymbols.AddRange(baseContext.FunctionSymbols);
-            MethodSymbols.AddRange(baseContext.MethodSymbols);
             GlobalVariableSymbols.AddRange(baseContext.GlobalVariableSymbols);
             ConstantSymbols.AddRange(baseContext.ConstantSymbols);
             FieldSymbols.AddRange(baseContext.FieldSymbols);
@@ -591,25 +562,7 @@ internal sealed partial class ResolutionContext
                 ExternAliasesByName[k] = v;
         }
 
-        attributeID = AttributeSymbols.Count;
-        nestedAttributeID = NestedAttributeSymbols.Count;
-        typeID = TypeSymbols.Count;
-        nestedTypeID = NestedTypeSymbols.Count;
-        functionID = FunctionSymbols.Count;
-        methodID = MethodSymbols.Count;
-        globalVariableID = GlobalVariableSymbols.Count;
-        constantID = ConstantSymbols.Count;
-        fieldID = FieldSymbols.Count;
-        parameterID = ParameterSymbols.Count;
-        propertyID = PropertySymbols.Count;
-        genericParameterID = GenericParameterSymbols.Count;
-        labelID = LabelSymbols.Count;
-        aliasID = AliasSymbols.Count;
-        macroID = MacroSymbols.Count;
-        procMacroID = ProcMacroSymbols.Count;
-        enumVariantID = EnumVariantSymbols.Count;
-        unionVariantID = UnionVariantSymbols.Count;
-        extensionID = ExtensionSymbols.Count;
+
 
         ResolvedTree.OnReferenceAdded = (syntax, symbol) =>
         {
@@ -663,7 +616,7 @@ internal sealed partial class ResolutionContext
                     exportedUnaliasedReferencedProjects.Add(project);
             }
 
-            var defaultSym = new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, customAliases.FirstOrDefault(), project);
+            var defaultSym = new ModuleSymbol(GlobalScope, project.ModuleName, customAliases.FirstOrDefault(), project);
             if (!ModulesByName.TryGetValue(project.ModuleName, out var list))
             {
                 list = [];
@@ -675,7 +628,7 @@ internal sealed partial class ResolutionContext
             {
                 var aliasSym = customAliases.Count == 1
                     ? defaultSym
-                    : new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, customAlias, project);
+                    : new ModuleSymbol(GlobalScope, project.ModuleName, customAlias, project);
                 ExternAliasesByName[customAlias] = aliasSym;
             }
 
@@ -723,7 +676,7 @@ internal sealed partial class ResolutionContext
 
     /// <summary> Returns <see langword="true"/> if <paramref name="s"/> represents a type, nested type, generic parameter, or alias symbol. </summary>
     internal static bool IsTypeSymbol(Symbol s) =>
-        s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
+        s is TypeSymbol or GenericParameterSymbol or AliasSymbol;
 
     /// <summary>
     /// Enumerates this context and global-visible referenced project contexts in breadth-first order without duplicates.
@@ -806,7 +759,7 @@ internal sealed partial class ResolutionContext
     /// <param name="reportAmbiguity">Whether to emit an ambiguity diagnostic when multiple modules contain matches.</param>
     /// <param name="isAmbiguousAcrossModules">Outputs <see langword="true"/> if matches were found in more than one target module.</param>
     /// <returns>The resolved symbols from the uniquely matching module, or an empty list on failure or ambiguity.</returns>
-    internal IReadOnlyList<Symbol> ResolveScopedSymbols(
+    internal IReadOnlyList<SymbolEntry> ResolveScopedSymbols(
         Token qualifier,
         SymbolName memberPath,
         Scope scope,
@@ -821,7 +774,7 @@ internal sealed partial class ResolutionContext
         if (targets.Count == 0 || memberPath.Count == 0)
             return [];
 
-        List<List<Symbol>> matchingGroups = [];
+        List<List<SymbolEntry>> matchingGroups = [];
         foreach (var targetMod in targets)
         {
             var matches = ResolveInModuleRoot(targetMod, memberPath, typesOnly);
@@ -834,7 +787,7 @@ internal sealed partial class ResolutionContext
             isAmbiguousAcrossModules = true;
             if (reportAmbiguity)
             {
-                var candidates = BuildAmbiguityCandidates(this, matchingGroups.Select(static g => g[0]), includeParamSignature: false);
+                var candidates = BuildAmbiguityCandidates(this, matchingGroups.Select(static g => g[0].Symbol), includeParamSignature: false);
                 Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, memberPath.ToDisplayString(), diagnosticSource, candidates);
             }
             return [];
@@ -929,9 +882,7 @@ internal sealed partial class ResolutionContext
         IReadOnlyList<SymbolHandle> genericParams = targetSym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             FunctionSymbol fn => fn.GenericParameters,
-            MethodSymbol ms => ms.GenericParameters,
             AliasSymbol al => al.GenericParameters,
             _ => []
         };
@@ -1342,9 +1293,7 @@ internal sealed partial class ResolutionContext
                 IReadOnlyList<SymbolHandle> genericParams = GetSymbol(targetHandle) switch
                 {
                     TypeSymbol ts => ts.GenericParameters,
-                    NestedTypeSymbol nts => nts.GenericParameters,
                     FunctionSymbol fn => fn.GenericParameters,
-                    MethodSymbol ms => ms.GenericParameters,
                     AliasSymbol al => al.GenericParameters,
                     _ => []
                 };
@@ -1478,9 +1427,9 @@ internal sealed partial class ResolutionContext
     /// <summary> Returns <see langword="true"/> if <paramref name="node"/> or any descendant namespace contains a symbol owned by <paramref name="projectId"/>. </summary>
     internal static bool HasOwnedSymbolsInSubtree(NamespaceTrieNode node, int projectId)
     {
-        foreach (var sym in node.Symbols)
+        foreach (var entry in node.Symbols)
         {
-            if (sym.ProjectId == projectId)
+            if (entry.Handle.ProjectId == projectId)
                 return true;
         }
         foreach (var child in node.Next.Values)
@@ -1494,16 +1443,16 @@ internal sealed partial class ResolutionContext
     /// <summary>
     /// Resolves <paramref name="path"/> starting from <paramref name="targetMod"/>'s own root scope or namespace trie, filtering strictly to symbols owned by that module.
     /// </summary>
-    private static List<Symbol> ResolveInModuleRoot(ResolutionContext targetMod, SymbolName path, bool typesOnly)
+    private static List<SymbolEntry> ResolveInModuleRoot(ResolutionContext targetMod, SymbolName path, bool typesOnly)
     {
         int projectId = targetMod.ProjectId;
 
         // 1. Check module's own root GlobalScope (filtered strictly to targetMod.ProjectId so external imports are bypassed!)
-        var rootMatches = new List<Symbol>();
-        foreach (var s in targetMod.GlobalScope.GetLocalSymbols(path[0]))
+        var rootMatches = new List<SymbolEntry>();
+        foreach (var entry in targetMod.GlobalScope.GetLocalSymbols(path[0]))
         {
-            if (s.ProjectId == projectId && (path.Count > 1 || !typesOnly || IsTypeSymbol(s)))
-                rootMatches.Add(s);
+            if (entry.Handle.ProjectId == projectId && (path.Count > 1 || !typesOnly || IsTypeSymbol(entry.Symbol)))
+                rootMatches.Add(entry);
         }
 
         if (rootMatches.Count > 0)
@@ -1525,11 +1474,11 @@ internal sealed partial class ResolutionContext
                 continue;
             }
 
-            var nsMatches = new List<Symbol>();
-            foreach (var s in nsNode.GetSymbols(part))
+            var nsMatches = new List<SymbolEntry>();
+            foreach (var entry in nsNode.GetSymbols(part))
             {
-                if (s.ProjectId == projectId && (index < path.Count - 1 || !typesOnly || IsTypeSymbol(s)))
-                    nsMatches.Add(s);
+                if (entry.Handle.ProjectId == projectId && (index < path.Count - 1 || !typesOnly || IsTypeSymbol(entry.Symbol)))
+                    nsMatches.Add(entry);
             }
 
             if (nsMatches.Count == 0)
@@ -1547,22 +1496,21 @@ internal sealed partial class ResolutionContext
     /// <summary>
     /// Traverses nested type child scopes inside <paramref name="targetMod"/> starting at <paramref name="startIndex"/> of <paramref name="path"/>.
     /// </summary>
-    private static List<Symbol> TraverseNestedTypesInModule(
+    private static List<SymbolEntry> TraverseNestedTypesInModule(
         ResolutionContext targetMod,
-        Symbol current,
+        SymbolEntry current,
         SymbolName path,
         int startIndex,
         bool typesOnly)
     {
-        var matches = new List<Symbol> { current };
+        var matches = new List<SymbolEntry> { current };
         int projectId = targetMod.ProjectId;
         var currScope = targetMod.GlobalScope;
 
         for (int i = startIndex; i < path.Count; i++)
         {
-            var sym = matches[0];
-            var handle = GetHandle(sym);
-            var child = currScope.GetChildScope(handle) ?? sym.EnclosingScope?.GetChildScope(handle);
+            var entry = matches[0];
+            var child = currScope.GetChildScope(entry.Handle) ?? entry.Symbol.EnclosingScope?.GetChildScope(entry.Handle);
             if (child is null)
                 return [];
 
@@ -1571,7 +1519,7 @@ internal sealed partial class ResolutionContext
             bool isLast = i == path.Count - 1;
             foreach (var s in currScope.GetLocalSymbols(path[i]))
             {
-                if (s.ProjectId == projectId && (!isLast || !typesOnly || IsTypeSymbol(s)))
+                if (s.Handle.ProjectId == projectId && (!isLast || !typesOnly || IsTypeSymbol(s.Symbol)))
                     matches.Add(s);
             }
             if (matches.Count == 0)
@@ -1584,10 +1532,10 @@ internal sealed partial class ResolutionContext
     /// <summary> Recursively merges symbols owned by <paramref name="ownerProjectId"/> and non-empty child namespaces from <paramref name="source"/> into <paramref name="target"/>. </summary>
     private static void MergeNamespaceTrieFiltered(NamespaceTrieNode target, NamespaceTrieNode source, int ownerProjectId)
     {
-        foreach (var symbol in source.Symbols)
+        foreach (var entry in source.Symbols)
         {
-            if (symbol.ProjectId == ownerProjectId)
-                target.RegisterSymbol(symbol);
+            if (entry.Handle.ProjectId == ownerProjectId)
+                target.RegisterSymbol(entry.Handle, entry.Symbol);
         }
 
         foreach (var (key, value) in source.Next)
@@ -1606,12 +1554,10 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary> Extracts the source file path from <paramref name="symbol"/>'s declaring syntax node, or <see langword="null"/> if unavailable. </summary>
-    private static string? GetSymbolSourceFilePath(Symbol symbol) => symbol switch
+    internal static string? GetSymbolSourceFilePath(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax?.GetSource()?.FilePath,
-        NestedTypeSymbol nt => nt.Syntax?.GetSource()?.FilePath,
         FunctionSymbol f => f.Syntax?.GetSource()?.FilePath,
-        MethodSymbol m => m.Syntax?.GetSource()?.FilePath,
         GlobalVariableSymbol g => g.Syntax?.GetSource()?.FilePath,
         ConstantSymbol c => c.Syntax?.GetSource()?.FilePath,
         LocalVariableSymbol l => l.Syntax?.GetSource()?.FilePath,
@@ -1754,28 +1700,22 @@ internal sealed partial class ResolutionContext
         if (sym is GenericParameterSymbol gp)
             return gp.Name.Text;
 
-        if (sym is NestedTypeSymbol nested)
+        if (sym is TypeSymbol typeSym)
         {
-            if (nested.Parent is { } parentH && context is not null)
-                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{nested.Name.Text}";
-            return FormatNamespaceQualifiedMember(null, nested.Name.Text, nested, context, includeModule);
+            if (typeSym.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{typeSym.Name.Text}";
+            return FormatNamespaceQualifiedMember(typeSym.ContainingNamespace, typeSym.Name.Text, typeSym, context, includeModule);
         }
 
-        if (sym is TypeSymbol typeSym)
-            return FormatNamespaceQualifiedMember(typeSym.ContainingNamespace, typeSym.Name.Text, typeSym, context, includeModule);
-
         if (sym is FunctionSymbol fn)
+        {
+            if (fn.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{fn.Name.Text}";
             return FormatNamespaceQualifiedMember(fn.ContainingNamespace, fn.Name.Text, fn, context, includeModule);
+        }
 
         if (sym is ExtensionSymbol ext)
             return ext.TargetTypeRef.ToQualifiedString(context, includeModule);
-
-        if (sym is MethodSymbol m)
-        {
-            if (m.Parent is { } parentH && context is not null)
-                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{m.Name.Text}";
-            return FormatNamespaceQualifiedMember(null, m.Name.Text, m, context, includeModule);
-        }
 
         if (sym is FieldSymbol fld)
         {
@@ -1825,7 +1765,6 @@ internal sealed partial class ResolutionContext
             return handle.ToString() ?? string.Empty;
 
         var sym = (Symbol?)context.GetTypeSymbol(handle) ??
-                  (Symbol?)context.GetNestedTypeSymbol(handle) ??
                   (Symbol?)context.GetAliasSymbol(handle) ??
                   (Symbol?)context.GetGenericParameterSymbol(handle) ??
                   context.GetSymbol(handle);
@@ -1845,15 +1784,10 @@ internal sealed partial class ResolutionContext
         if (sym is GenericParameterSymbol gp)
             return gp.Name.Text;
 
-        if (sym is NestedTypeSymbol nested)
-        {
-            if (nested.Parent is { } parentH && context is not null)
-                return $"{GetLabelSymbolName(parentH, context, scope)}.{nested.Name.Text}";
-            return nested.Name.Text;
-        }
-
         if (sym is TypeSymbol typeSym)
         {
+            if (typeSym.Parent is { } parentH && context is not null)
+                return $"{GetLabelSymbolName(parentH, context, scope)}.{typeSym.Name.Text}";
             if (typeSym.ContainingNamespace == null || typeSym.ContainingNamespace == context?.GlobalNamespace || typeSym.ContainingNamespace.Parent == null)
                 return typeSym.Name.Text;
 
@@ -2181,23 +2115,15 @@ internal sealed partial class ResolutionContext
                 return true;
             case TypeSymbol ts:
                 return ts.Flags.HasFlag(TypeFlags.ConstOnly);
-            case NestedTypeSymbol nts:
-                return nts.Flags.HasFlag(TypeFlags.ConstOnly);
             case AttributeSymbol attr:
                 return attr.Flags.HasFlag(AttributeFlags.Const);
-            case NestedAttributeSymbol nattr:
-                return nattr.Flags.HasFlag(AttributeFlags.Const);
             case FieldSymbol fs:
                 return fs.Flags.HasFlag(VariableFlags.Const);
             case FunctionSymbol fn:
                 return fn.Flags.HasFlag(FunctionFlags.ConstOnly) ||
                        fn.IntrinsicConstSignature is not null ||
+                       (!fn.Flags.HasFlag(FunctionFlags.Static) && fn.Parent is { } ph && GetSymbol(ph) is TypeSymbol pts && pts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
                        SignatureUsesConstType(fn.Parameters, fn.ReturnType);
-            case MethodSymbol method:
-                return method.Flags.HasFlag(FunctionFlags.ConstOnly) ||
-                       method.IntrinsicConstSignature is not null ||
-                       (!method.Flags.HasFlag(FunctionFlags.Static) && method.Parent is { } ph && GetSymbol(ph) is TypeSymbol pts && pts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
-                       SignatureUsesConstType(method.Parameters, method.ReturnType);
             default:
                 return false;
         }
@@ -2233,8 +2159,7 @@ internal sealed partial class ResolutionContext
         if (type.Handle is { } h)
         {
             var sym = GetSymbol(UnwrapAlias(h));
-            if ((sym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
-                (sym is NestedTypeSymbol nts && nts.Flags.HasFlag(TypeFlags.ConstOnly)))
+            if (sym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.ConstOnly))
                 return true;
         }
 

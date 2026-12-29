@@ -233,10 +233,10 @@ public sealed partial class ExpressionResolutionTests
         var funcBody = Assert.IsType<FunctionBlockBody>(method.Function.Body);
         var scope = context.GetSyntaxScope(funcBody, context.Scopes[0]);
 
-        var symA = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("a"))][0]);
+        var symA = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("a"))][0].Symbol);
         Assert.Equal(hInt32, symA.Type.Handle);
 
-        var symB = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("b"))][0]);
+        var symB = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("b"))][0].Symbol);
         Assert.Equal(hBool, symB.Type.Handle);
     }
 
@@ -267,10 +267,10 @@ public sealed partial class ExpressionResolutionTests
         var funcBody = Assert.IsType<FunctionBlockBody>(method.Function.Body);
         var scope = context.GetSyntaxScope(funcBody, context.Scopes[0]);
 
-        var symX = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("x"))][0]);
+        var symX = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("x"))][0].Symbol);
         Assert.Equal(hInt32, symX.Type.Handle);
 
-        var symY = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("y"))][0]);
+        var symY = Assert.IsType<LocalVariableSymbol>(scope[new SymbolName(new SymbolPart("y"))][0].Symbol);
         Assert.Equal(hBool, symY.Type.Handle);
     }
 
@@ -377,7 +377,7 @@ public sealed partial class ExpressionResolutionTests
         var bin = Assert.IsType<BinaryExpression>(retStmt.Statement.Expression);
 
         Assert.True(context.ResolvedTree.TryGetReference(bin, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
         Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);
     }

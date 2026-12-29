@@ -271,33 +271,24 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             if (context.DiscoveredOperators.ReflectsEmitAttribute is null && project.DiscoveredOperators.ReflectsEmitAttribute is not null)
                 context.DiscoveredOperators.ReflectsEmitAttribute = project.DiscoveredOperators.ReflectsEmitAttribute;
 
-            foreach (var fn in project.FunctionSymbols)
+            for (int fi = 0; fi < project.FunctionSymbols.Count; fi++)
             {
+                var fn = project.FunctionSymbols[fi];
                 if (fn.IntrinsicConstSignature is { } sig)
                 {
-                    var handle = ResolutionContext.GetHandle(fn);
+                    var handle = project.MakeHandle(EishoCodec.TableId.FuncDef, fi);
                     if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
                         context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
                     else
                         context.DiscoveredOperators.RegisterConstFunc(handle, sig);
                 }
             }
-            foreach (var m in project.MethodSymbols)
+            for (int pi = 0; pi < project.PropertySymbols.Count; pi++)
             {
-                if (m.IntrinsicConstSignature is { } sig)
-                {
-                    var handle = ResolutionContext.GetHandle(m);
-                    if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
-                        context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
-                    else
-                        context.DiscoveredOperators.RegisterConstFunc(handle, sig);
-                }
-            }
-            foreach (var p in project.PropertySymbols)
-            {
+                var p = project.PropertySymbols[pi];
                 if (p.IntrinsicConstSignature is { } sig)
                 {
-                    var handle = ResolutionContext.GetHandle(p);
+                    var handle = project.MakeHandle(EishoCodec.TableId.PropertyDef, pi);
                     if (project.DiscoveredOperators.TryGetBoundConstContract(handle, out var contract))
                         context.DiscoveredOperators.BindConstFunc(handle, sig, contract);
                     else
@@ -330,7 +321,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         AttributeSymbol? candidateAttr = null;
 
         // Check all attribute symbols (and nested)
-        var allAttributes = context.AttributeSymbols.Cast<Symbol>().Concat(context.NestedAttributeSymbols);
+        var allAttributes = context.AttributeSymbols;
 
         foreach (var symbol in allAttributes)
         {
@@ -544,7 +535,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         }
 
         var candidateStr = strCandidates[0];
-        var candidateStrHandle = ResolutionContext.GetHandle(candidateStr.Symbol);
+        var candidateStrHandle = ResolutionContext.FindHandleInScope(candidateStr.Symbol);
 
         // Retroactively verify candidateAttr's parameter type is Str& (Reference<Str>)
         if (candidateAttr.Parameters.Count == 1)
@@ -642,7 +633,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         var applications = CollectIntrinsicApplications(intrinsicAttr);
 
         // Track declared intrinsic types in current compilation
-        var typesByIntrinsic = new Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>>(StringComparer.Ordinal);
+        var typesByIntrinsic = new Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>>(StringComparer.Ordinal);
 
         foreach (var app in applications)
         {
@@ -658,7 +649,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 typesByIntrinsic[app.IntrinsicLiteral] = list;
             }
 
-            list.Add((app.Symbol, app.Span, app.Source));
+            list.Add((app.Handle, app.Symbol, app.Span, app.Source));
         }
 
         // Check for duplicates
@@ -699,7 +690,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 var entry = list[0];
 
                 if (VerifyZeroFieldPrimitiveContract(entry.Symbol, name))
-                    context.DiscoveredIntrinsics.Register(name, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+                    context.DiscoveredIntrinsics.Register(name, entry.Handle, entry.Span, entry.Source);
             }
         }
 
@@ -741,7 +732,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.TypeInfo))
         {
             var entry = tiList[0];
-            context.DiscoveredIntrinsics.Register(KnownIntrinsics.TypeInfo, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+            context.DiscoveredIntrinsics.Register(KnownIntrinsics.TypeInfo, entry.Handle, entry.Span, entry.Source);
         }
     }
 
@@ -766,7 +757,6 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             bool isConstType = app.Symbol switch
             {
                 TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
-                NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
                 _ => false
             };
 
@@ -780,7 +770,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 continue;
             }
 
-            var handle = ResolutionContext.GetHandle(app.Symbol);
+            var handle = app.Handle;
             if (context.DiscoveredIntrinsics.TryGetConst(app.IntrinsicLiteral, out var existingHandle) && existingHandle != handle)
             {
                 context.DiscoveredIntrinsics.TryGetConstDeclarationInfo(app.IntrinsicLiteral, out var existingSpan, out var existingSource);

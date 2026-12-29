@@ -111,7 +111,7 @@ public sealed class ReflectionFlagsTests
 
         var ctx = comp.Context;
         FunctionSymbol Fn(string name) => ctx.FunctionSymbols.First(f => f.Name.Text == name);
-        MethodSymbol Method(string name) => ctx.MethodSymbols.First(m => m.Name.Text == name);
+        FunctionSymbol Method(string name) => ctx.FunctionSymbols.First(m => m.Name.Text == name);
         PropertySymbol Prop(string name) => ctx.PropertySymbols.First(p => p.Name.Text == name);
 
         Assert.True(Fn("LeafRead").Flags.HasFlag(FunctionFlags.ReflectsReadonly));

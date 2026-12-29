@@ -391,7 +391,6 @@ internal sealed partial class ExpressionResolutionPass
             IReadOnlyList<SymbolHandle> gpHandles = targetSym switch
             {
                 TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
                 _ => []
             };
             if (gpHandles.Count > 0)
@@ -406,7 +405,6 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<TypeRef> baseTypes = targetSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
 
@@ -464,17 +462,17 @@ internal sealed partial class ExpressionResolutionPass
 
             if (resolvedMethod == cand.MethodHandle &&
                 context.GetTypeSymbol(cand.TraitHandle) is { } ifaceSym &&
-                context.GetMethodSymbol(cand.MethodHandle) is { } ifaceMethod)
+                context.GetFunctionSymbol(cand.MethodHandle) is { } ifaceMethod)
             {
                 var ownedScope = GetOwnedScope(targetSym);
                 foreach (var sym in ownedScope.Symbols.Values)
                 {
-                    if (sym is MethodSymbol m &&
+                    if (sym is FunctionSymbol m &&
                         m.Name.MatchesName(ifaceMethod.Name) &&
                         (!m.Flags.HasFlag(FunctionFlags.TraitScoped) ||
                          (m.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name))))
                     {
-                        resolvedMethod = ResolutionContext.GetHandle(m);
+                        resolvedMethod = FindHandle(m);
                         break;
                     }
                 }

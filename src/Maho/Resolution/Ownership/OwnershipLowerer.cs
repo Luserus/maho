@@ -23,11 +23,12 @@ internal sealed class OwnershipLowerer
     private readonly Dictionary<Symbol, List<(Place Referent, BorrowKind Kind)>> borrowReferents = [];
     private readonly HashSet<SyntaxNode> returnLeafExpressions = [];
     private readonly Stack<List<Symbol>> scopes = [];
+    private readonly Dictionary<VariableDeclaration, List<LocalVariableSymbol>> localsByDeclaration = [];
+    private bool localsIndexPopulated;
     private OwnershipBody body = null!;
     private OwnershipBlock current = null!;
     private ParameterSymbol? receiverParameter;
     private int nextBlockId;
-    private int nextTemporaryId;
 
     /// <summary>Records the borrowed referent places owned by <paramref name="owner"/> both locally and on the ownership body.</summary>
     private void SetKnownReferents(Symbol owner, List<(Place Referent, BorrowKind Kind)> referents)
@@ -54,7 +55,7 @@ internal sealed class OwnershipLowerer
     /// <summary>Allocates and registers a synthetic temporary storage root for materializing an rvalue borrow target.</summary>
     private Place CreateTemporaryPlace(Expression expression, TypeRef type, Scope scope)
     {
-        var tempSym = new TemporaryStorageSymbol(new SymbolID(++nextTemporaryId), scope, type);
+        var tempSym = new TemporaryStorageSymbol(scope, type);
         var place = new Place(tempSym);
         body.RegisterPlace(tempSym, type);
         return place;
@@ -95,7 +96,7 @@ internal sealed class OwnershipLowerer
     /// </summary>
     public OwnershipBody LowerPropertyAccessor(PropertySymbol property, PropertyAccessorDeclaration accessor, Scope scope)
     {
-        var propHandle = ResolutionContext.GetHandle(property);
+        var propHandle = ResolutionContext.FindHandleInScope(property);
         BeginBodyLowering(propHandle);
         body.RootSyntax = accessor;
         BeginScope();
@@ -139,7 +140,7 @@ internal sealed class OwnershipLowerer
     /// </summary>
     public OwnershipBody LowerGlobalInitializer(GlobalVariableSymbol global, Expression initializer, Scope scope)
     {
-        var globalHandle = ResolutionContext.GetHandle(global);
+        var globalHandle = ResolutionContext.FindHandleInScope(global);
         BeginBodyLowering(globalHandle);
         body.RootSyntax = initializer;
         BeginScope();
@@ -168,7 +169,7 @@ internal sealed class OwnershipLowerer
         foreach (var pSyntax in lambda.Parameters)
         {
             var paramPart = ResolutionContext.GetSymbolName(pSyntax.Identifier).Last;
-            if (lambdaScope[paramPart].OfType<ParameterSymbol>().FirstOrDefault() is { } paramSymbol)
+            if (lambdaScope[paramPart].Select(static e => e.Symbol).OfType<ParameterSymbol>().FirstOrDefault() is { } paramSymbol)
             {
                 body.RegisterPlace(paramSymbol, paramSymbol.Type);
                 scopes.Peek().Add(paramSymbol);
@@ -229,6 +230,8 @@ internal sealed class OwnershipLowerer
         borrowReferents.Clear();
         returnLeafExpressions.Clear();
         scopes.Clear();
+        localsByDeclaration.Clear();
+        localsIndexPopulated = false;
         receiverParameter = null;
         nextBlockId = 0;
 
@@ -238,6 +241,45 @@ internal sealed class OwnershipLowerer
         body.Blocks.Add(entry);
         body.Blocks.Add(exit);
         current = entry;
+        IndexLocalsForBody(containingSymbol);
+    }
+
+    private void IndexLocalsForBody(SymbolHandle containingSymbol)
+    {
+        void AddLocal(LocalVariableSymbol local)
+        {
+            if (local.Syntax is not { } decl)
+                return;
+            if (!localsByDeclaration.TryGetValue(decl, out var list))
+            {
+                list = [];
+                localsByDeclaration[decl] = list;
+            }
+            list.Add(local);
+        }
+
+        switch (context.GetSymbol(containingSymbol))
+        {
+            case FunctionSymbol fn:
+                for (int i = 0; i < fn.LocalVariables.Count; i++)
+                    AddLocal(fn.LocalVariables[i]);
+                localsIndexPopulated = true;
+                break;
+            case ProcMacroSymbol pm:
+                for (int i = 0; i < pm.LocalVariables.Count; i++)
+                    AddLocal(pm.LocalVariables[i]);
+                localsIndexPopulated = true;
+                break;
+            case PropertySymbol prop:
+                for (int i = 0; i < prop.GetterLocalVariables.Count; i++)
+                    if (context.GetSymbol(prop.GetterLocalVariables[i]) is LocalVariableSymbol gv)
+                        AddLocal(gv);
+                for (int i = 0; i < prop.SetterLocalVariables.Count; i++)
+                    if (context.GetSymbol(prop.SetterLocalVariables[i]) is LocalVariableSymbol sv)
+                        AddLocal(sv);
+                localsIndexPopulated = true;
+                break;
+        }
     }
 
     /// <summary>Instantiates a new detached <see cref="OwnershipBlock"/> with the next sequential block ID.</summary>
@@ -264,7 +306,6 @@ internal sealed class OwnershipLowerer
         IReadOnlyList<SymbolHandle> parameters = context.GetSymbol(containingSymbol) switch
         {
             FunctionSymbol function => function.Parameters,
-            MethodSymbol method => method.Parameters,
             _ => []
         };
 
@@ -446,14 +487,22 @@ internal sealed class OwnershipLowerer
         }
     }
 
-    /// <summary>Enumerates all <see cref="LocalVariableSymbol"/> instances bound to <paramref name="declaration"/>.</summary>
-    private IEnumerable<LocalVariableSymbol> GetDeclaredLocals(VariableDeclaration declaration)
+    /// <summary>Returns all <see cref="LocalVariableSymbol"/> instances bound to <paramref name="declaration"/> in O(1).</summary>
+    private IReadOnlyList<LocalVariableSymbol> GetDeclaredLocals(VariableDeclaration declaration)
     {
+        if (localsByDeclaration.TryGetValue(declaration, out var list))
+            return list;
+
+        if (localsIndexPopulated)
+            return [];
+
+        List<LocalVariableSymbol>? found = null;
         foreach (var local in context.LocalVariableSymbols)
         {
             if (ReferenceEquals(local.Syntax, declaration))
-                yield return local;
+                (found ??= []).Add(local);
         }
+        return found ?? (IReadOnlyList<LocalVariableSymbol>)[];
     }
 
     /// <summary>
@@ -781,7 +830,7 @@ internal sealed class OwnershipLowerer
             if (catchClause.VariableIdentifier is { } varId && varId.Value != "_")
             {
                 var varPart = new SymbolPart(varId.Value);
-                if (catchScope.SymbolsByName.TryGetValue(varPart, out var symList) && symList.Count > 0 && symList[0] is LocalVariableSymbol local)
+                if (catchScope.SymbolsByName.TryGetValue(varPart, out var symList) && symList.Count > 0 && symList[0].Symbol is LocalVariableSymbol local)
                 {
                     var place = new Place(local);
                     body.RegisterPlace(local, local.Type);
@@ -1072,7 +1121,6 @@ internal sealed class OwnershipLowerer
     private TypeRef GetContainingReturnType() => context.GetSymbol(body.ContainingSymbol) switch
     {
         FunctionSymbol fn => fn.ReturnType,
-        MethodSymbol m => m.ReturnType,
         _ => TypeRef.Unresolved
     };
 
@@ -1205,7 +1253,7 @@ internal sealed class OwnershipLowerer
     {
         IReadOnlyList<ParameterSymbol> parameters = GetCallParameters(call);
         if (context.ResolvedTree.TryGetReference(call, out var callOpHandle) &&
-            context.GetSymbol(callOpHandle) is MethodSymbol callOpMethod &&
+            context.GetSymbol(callOpHandle) is FunctionSymbol callOpMethod &&
             callOpMethod.Parameters.Count > 0 &&
             context.GetParameterSymbol(callOpMethod.Parameters[0]) is { IsReceiver: true } opRecv)
         {
@@ -1222,7 +1270,7 @@ internal sealed class OwnershipLowerer
                 bool isRawPtrDeref = TypeRef.UnwrapDyn(exprType).SpecialType is PointerSemanticType;
                 if (!isRawPtrDeref &&
                     context.ResolvedTree.TryGetReference(member, out var mHandle) &&
-                    context.GetSymbol(mHandle) is MethodSymbol calledMethod &&
+                    context.GetSymbol(mHandle) is FunctionSymbol calledMethod &&
                     !calledMethod.Flags.HasFlag(FunctionFlags.Static) &&
                     calledMethod.Parameters.Count > 0 &&
                     context.GetParameterSymbol(calledMethod.Parameters[0]) is { IsReceiver: true } recvParam)
@@ -1354,7 +1402,6 @@ internal sealed class OwnershipLowerer
         IReadOnlyList<SymbolHandle> handles = context.GetSymbol(handle) switch
         {
             FunctionSymbol fn => fn.Parameters,
-            MethodSymbol method => method.Parameters,
             _ => []
         };
 
@@ -1594,7 +1641,6 @@ internal sealed class OwnershipLowerer
         TypeRef rawReturnType = calleeSym switch
         {
             FunctionSymbol fn => fn.ReturnType,
-            MethodSymbol m => m.ReturnType,
             _ => TypeRef.Unresolved
         };
 
@@ -1606,7 +1652,6 @@ internal sealed class OwnershipLowerer
         IReadOnlyList<SymbolHandle> declaredParamHandles = calleeSym switch
         {
             FunctionSymbol fn => fn.Parameters,
-            MethodSymbol m => m.Parameters,
             _ => []
         };
         var parameters = new List<ParameterSymbol>(declaredParamHandles.Count);
@@ -1616,7 +1661,7 @@ internal sealed class OwnershipLowerer
                 parameters.Add(paramSym);
         }
 
-        bool isBoundMethodCall = calleeSym is MethodSymbol mSym &&
+        bool isBoundMethodCall = calleeSym is FunctionSymbol mSym &&
             !mSym.Flags.HasFlag(FunctionFlags.Static) &&
             callExpr.Callee is MemberAccessExpression &&
             !context.ResolvedTree.IsUnboundTypeMethodCall(callExpr) &&
@@ -1741,7 +1786,7 @@ internal sealed class OwnershipLowerer
     }
 
     /// <summary>Determines whether <paramref name="method"/> is an instance method with a safe reference or alias receiver and outputs its mutability.</summary>
-    private bool TryGetMethodReceiverMutability(MethodSymbol method, out bool isMutable)
+    private bool TryGetMethodReceiverMutability(FunctionSymbol method, out bool isMutable)
     {
         isMutable = false;
         if (method.Flags.HasFlag(FunctionFlags.Static) || method.Parameters.Count == 0)
@@ -1788,7 +1833,7 @@ internal sealed class OwnershipLowerer
         if (!context.ResolvedTree.TryGetAllocationOperatorReference(creationNode, out var handle))
             return [];
 
-        if (context.GetSymbol(handle) is MethodSymbol opMethod)
+        if (context.GetSymbol(handle) is FunctionSymbol opMethod)
         {
             var list = opMethod.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
             if (list.Count > 0 && list[0].IsReceiver)
@@ -1805,7 +1850,7 @@ internal sealed class OwnershipLowerer
         if (!context.ResolvedTree.TryGetReference(ctor, out var handle))
             return [];
 
-        if (context.GetSymbol(handle) is MethodSymbol ctorMethod &&
+        if (context.GetSymbol(handle) is FunctionSymbol ctorMethod &&
             ResolutionContext.IsConstructorMethod(context, ctorMethod))
         {
             var list = ctorMethod.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
@@ -1824,9 +1869,7 @@ internal sealed class OwnershipLowerer
         {
             switch (context.GetSymbol(handle))
             {
-                case FunctionSymbol function:
-                    return function.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
-                case MethodSymbol method:
+                case FunctionSymbol method when method.IsMethod:
                 {
                     var list = method.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
                     if (!method.Flags.HasFlag(FunctionFlags.Static) &&
@@ -1838,11 +1881,13 @@ internal sealed class OwnershipLowerer
                     }
                     return list;
                 }
+                case FunctionSymbol function:
+                    return function.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
             }
         }
 
         if (context.ResolvedTree.TryGetReference(call, out var opHandle) &&
-            context.GetSymbol(opHandle) is MethodSymbol callableMethod)
+            context.GetSymbol(opHandle) is FunctionSymbol callableMethod)
         {
             var list = callableMethod.Parameters.Select(context.GetParameterSymbol).OfType<ParameterSymbol>().ToList();
             if (list.Count > 0 && list[0].IsReceiver)
@@ -1936,7 +1981,7 @@ internal sealed class OwnershipLowerer
                 TryGetPlace(packMae.Expression, scope, out var packRecv):
                 place = packInfo.ConcreteIndex is { } pIdx
                     ? packRecv.ProjectTupleElement(pIdx)
-                    : packRecv.ProjectField(ResolutionContext.GetHandle(packInfo.Field));
+                    : packRecv.ProjectField(ResolutionContext.FindHandleInScope(packInfo.Field));
                 return true;
 
             case UnaryExpression unary when unary.OperatorToken.Kind == TokenKind.Asterisk:
@@ -1983,7 +2028,7 @@ internal sealed class OwnershipLowerer
         // Local handles are function-relative, so ResolveContext deliberately cannot look them up
         // globally.  Resolve again through the lexical scope to retain the actual symbol identity.
         var part = new SymbolPart(named.Identifier, named is GenericNameExpression generic ? generic.GenericArguments.Count : 0, context.GetSyntaxContext(named));
-        storage = scope[new SymbolName(part)].FirstOrDefault(IsStorageSymbol)!;
+        storage = scope[new SymbolName(part)].Select(static e => e.Symbol).FirstOrDefault(IsStorageSymbol)!;
         return storage is not null;
     }
 

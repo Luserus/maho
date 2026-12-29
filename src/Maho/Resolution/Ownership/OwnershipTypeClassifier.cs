@@ -161,7 +161,6 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<TypeRef> bases = type switch
         {
             TypeSymbol symbol => symbol.BaseTypes,
-            NestedTypeSymbol symbol => symbol.BaseTypes,
             _ => []
         };
 
@@ -174,14 +173,13 @@ internal sealed class OwnershipTypeClassifier
             if (traits.Contains(ubh))
                 return true;
             var sym = context.GetSymbol(ubh);
-            if (sym is not (TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
+            if (sym is not (TypeSymbol { TypeKind: TypeKind.Trait }))
                 return false;
             if (!visited.Add(ubh))
                 return false;
             IReadOnlyList<TypeRef> next = sym switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
             return next.Any(CheckDirectTraitChain);
@@ -249,7 +247,7 @@ internal sealed class OwnershipTypeClassifier
     {
         targetType = TypeRef.Unresolved;
         var callableSym = context.GetSymbol(callableHandle);
-        if (callableSym is not MethodSymbol method)
+        if (callableSym is not FunctionSymbol method)
             return false;
 
         if (cachedAllocOps is null)
@@ -323,7 +321,7 @@ internal sealed class OwnershipTypeClassifier
         TypeRef type,
         OperatorKind opKind,
         out TypeRef pointeeType,
-        out MethodSymbol? implementingMethod)
+        out FunctionSymbol? implementingMethod)
     {
         pointeeType = TypeRef.Unresolved;
         implementingMethod = null;
@@ -338,7 +336,6 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<TypeRef> baseTypes = sym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
         var containerSubst = BuildTypeSubstitutionMap(type, sym);
@@ -370,7 +367,7 @@ internal sealed class OwnershipTypeClassifier
 
             if (matchedConf is not null &&
                 matchedConf.MethodMap.TryGetValue(cand.MethodHandle, out var mappedH) &&
-                context.GetSymbol(mappedH) is MethodSymbol mappedMethod)
+                context.GetSymbol(mappedH) is FunctionSymbol mappedMethod)
             {
                 implementingMethod = mappedMethod;
             }
@@ -384,7 +381,7 @@ internal sealed class OwnershipTypeClassifier
                 retType = gst.TypeArguments[0];
             else if (implementingMethod is not null)
                 retType = implementingMethod.ReturnType;
-            else if (context.GetSymbol(cand.MethodHandle) is MethodSymbol opSym)
+            else if (context.GetSymbol(cand.MethodHandle) is FunctionSymbol opSym)
                 retType = opSym.ReturnType;
 
             if (retType.IsUnresolved || retType.IsError)
@@ -424,7 +421,6 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<SymbolHandle> genParams = sym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             _ => []
         };
         for (int i = 0; i < genParams.Count && i < containerGst.TypeArguments.Count; i++)
@@ -436,35 +432,31 @@ internal sealed class OwnershipTypeClassifier
     /// Finds the method on <paramref name="ownerSym"/> matching the discovered operator candidate <paramref name="cand"/>,
     /// falling back to the operator trait method symbol itself.
     /// </summary>
-    private MethodSymbol? FindDirectOperatorMethod(Symbol? ownerSym, DiscoveredOperatorMethod cand)
+    private FunctionSymbol? FindDirectOperatorMethod(Symbol? ownerSym, DiscoveredOperatorMethod cand)
     {
         IReadOnlyList<SymbolHandle> methods = ownerSym switch
         {
             ProductTypeSymbol p => p.Methods,
-            MemberProductTypeSymbol mp => mp.Methods,
-            LocalProductTypeSymbol lp => lp.Methods,
             SumTypeSymbol s => s.Methods,
-            MemberSumTypeSymbol ms => ms.Methods,
-            LocalSumTypeSymbol ls => ls.Methods,
             ExtensionSymbol ext => ext.Methods,
             _ => []
         };
 
         foreach (var mh in methods)
         {
-            if (context.GetSymbol(mh) is MethodSymbol m && MatchesOperatorMethodSignature(m, cand))
+            if (context.GetSymbol(mh) is FunctionSymbol m && MatchesOperatorMethodSignature(m, cand))
                 return m;
         }
 
-        return context.GetSymbol(cand.MethodHandle) as MethodSymbol;
+        return context.GetSymbol(cand.MethodHandle) as FunctionSymbol;
     }
 
     /// <summary>
     /// Determines whether <paramref name="method"/> matches the trait-scoped or named signature of <paramref name="cand"/>.
     /// </summary>
-    private bool MatchesOperatorMethodSignature(MethodSymbol method, DiscoveredOperatorMethod cand)
+    private bool MatchesOperatorMethodSignature(FunctionSymbol method, DiscoveredOperatorMethod cand)
     {
-        if (cand.MethodHandle == ResolutionContext.GetHandle(method))
+        if (cand.MethodHandle == ResolutionContext.FindHandleInScope(method))
             return true;
 
         var ifaceSym = context.GetSymbol(cand.TraitHandle);
@@ -475,7 +467,7 @@ internal sealed class OwnershipTypeClassifier
                    ein.Last.MatchesName(ifaceSym.Name);
         }
 
-        return context.GetSymbol(cand.MethodHandle) is MethodSymbol opMethod &&
+        return context.GetSymbol(cand.MethodHandle) is FunctionSymbol opMethod &&
                method.Name.MatchesName(opMethod.Name);
     }
 
@@ -491,7 +483,6 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<SymbolHandle> genParams = sym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             _ => []
         };
 
@@ -641,7 +632,6 @@ internal sealed class OwnershipTypeClassifier
         TypeKind? typeKind = sym switch
         {
             TypeSymbol ts => ts.TypeKind,
-            NestedTypeSymbol nts => nts.TypeKind,
             _ => null
         };
         if (typeKind != TypeKind.Struct)
@@ -656,7 +646,6 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<SymbolHandle> bases = sym switch
         {
             TypeSymbol ts => ts.LinearizedBases,
-            NestedTypeSymbol nts => nts.LinearizedBases,
             _ => []
         };
         foreach (var bh in bases)
@@ -666,7 +655,6 @@ internal sealed class OwnershipTypeClassifier
             TypeKind? baseKind = baseSym switch
             {
                 TypeSymbol bts => bts.TypeKind,
-                NestedTypeSymbol bnts => bnts.TypeKind,
                 _ => null
             };
             if (baseKind == TypeKind.Struct &&
@@ -698,7 +686,7 @@ internal sealed class OwnershipTypeClassifier
     {
         var unwrapped = context.UnwrapAlias(typeHandle);
         var sym = context.GetSymbol(unwrapped);
-        if (sym is TypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait })
+        if (sym is TypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait })
             return [];
 
         var result = new List<SymbolHandle>();
@@ -712,7 +700,6 @@ internal sealed class OwnershipTypeClassifier
             IReadOnlyList<SymbolHandle> fields = context.GetSymbol(th) switch
             {
                 ProductTypeSymbol p => p.Fields,
-                MemberProductTypeSymbol mp => mp.Fields,
                 _ => []
             };
             foreach (var fh in fields)
@@ -725,7 +712,6 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<SymbolHandle> hierarchy = sym switch
         {
             TypeSymbol ts => ts.LinearizedBases,
-            NestedTypeSymbol nts => nts.LinearizedBases,
             _ => []
         };
         foreach (var bh in hierarchy)
@@ -851,14 +837,13 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<SymbolHandle> linearizedBases = context.GetSymbol(handle) switch
         {
             TypeSymbol ts => ts.LinearizedBases,
-            NestedTypeSymbol nts => nts.LinearizedBases,
             _ => []
         };
         foreach (var bh in linearizedBases.Skip(1))
         {
             var ubh = context.UnwrapAlias(bh);
             var bSym = context.GetSymbol(ubh);
-            if (bSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
+            if (bSym is TypeSymbol { TypeKind: TypeKind.Trait })
                 continue;
             if (context.DiscoveredIntrinsics.TryGetKind(ubh, out var intrKind) &&
                 intrKind is IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
@@ -902,7 +887,6 @@ internal sealed class OwnershipTypeClassifier
         IReadOnlyList<TypeRef> bases = sym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
         foreach (var b in bases)
@@ -926,7 +910,6 @@ internal sealed class OwnershipTypeClassifier
         context.GetSymbol(typeHandle) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Class || (ts.TypeKind == TypeKind.Trait && ts.Flags.HasFlag(TypeFlags.Managed)),
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || (nts.TypeKind == TypeKind.Trait && nts.Flags.HasFlag(TypeFlags.Managed)),
             _ => false
         };
 
@@ -951,7 +934,6 @@ internal sealed class OwnershipTypeClassifier
         IEnumerable<TypeRef> bases = type switch
         {
             TypeSymbol symbol => symbol.BaseTypes,
-            NestedTypeSymbol symbol => symbol.BaseTypes,
             _ => []
         };
 
@@ -967,7 +949,6 @@ internal sealed class OwnershipTypeClassifier
         IEnumerable<SymbolHandle> linearized = type switch
         {
             TypeSymbol symbol => symbol.LinearizedBases,
-            NestedTypeSymbol symbol => symbol.LinearizedBases,
             _ => []
         };
         bool found = linearized.Any(baseHandle => traits.Contains(context.UnwrapAlias(baseHandle)));

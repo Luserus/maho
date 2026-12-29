@@ -121,8 +121,8 @@ public sealed class UsingDirectiveTests
         var fieldB = Assert.Single(compilation.Context.FieldSymbols, f => f.Name.ToString() == "data" && f.EnclosingScope == compilation.Context.GetSyntaxScope(otherModel.Syntax!.Body, compilation.Context.GlobalScope));
         Assert.True(fieldA.Type.IsResolved);
         Assert.True(fieldB.Type.IsResolved);
-        Assert.Equal((SymbolKind.Type, helperData.ID), fieldA.Type.Handle);
-        Assert.Equal((SymbolKind.Type, helperData.ID), fieldB.Type.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(helperData), fieldA.Type.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(helperData), fieldB.Type.Handle);
     }
 
     [Fact]
@@ -163,7 +163,7 @@ public sealed class UsingDirectiveTests
         var helperData = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "HelperData");
         var fieldA = Assert.Single(context.FieldSymbols, f => f.Name.ToString() == "data" && f.EnclosingScope == context.GetSyntaxScope(consumerModel.Syntax!.Body, context.GlobalScope));
         Assert.True(fieldA.Type.IsResolved);
-        Assert.Equal((SymbolKind.Type, helperData.ID), fieldA.Type.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(helperData), fieldA.Type.Handle);
 
         // ConsumerB should NOT resolve HelperData (it will be unresolved / Error)
         var otherModel = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "OtherModel");
@@ -235,7 +235,7 @@ public sealed class UsingDirectiveTests
 
         Assert.True(fieldA.Type.IsResolved, "DataAlias should resolve within Container");
         Assert.True(fieldB.Type.IsResolved, "HelperData should resolve within Container due to member using");
-        Assert.Equal((SymbolKind.Type, helperData.ID), fieldB.Type.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(helperData), fieldB.Type.Handle);
 
         Assert.True(outsideField.Type.IsError, "HelperData should NOT be visible in OtherContainer");
     }
@@ -278,7 +278,7 @@ public sealed class UsingDirectiveTests
 
         Assert.True(localX.Type.IsResolved, "LocalData should resolve inside Process function body");
         Assert.True(localY.Type.IsResolved, "HelperData should resolve inside Process function body due to local using");
-        Assert.Equal((SymbolKind.Type, helperData.ID), localY.Type.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(helperData), localY.Type.Handle);
 
         Assert.True(localZ.Type.IsError, "HelperData should NOT resolve in Other function body");
     }
@@ -356,9 +356,9 @@ public sealed class UsingDirectiveTests
         var innerLocal = Assert.Single(compilation.Context.LocalVariableSymbols, v => v.Name.ToString() == "innerItem");
 
         Assert.True(outerField.Type.IsResolved);
-        Assert.Equal((SymbolKind.Type, itemA.ID), outerField.Type.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(itemA), outerField.Type.Handle);
 
         Assert.True(innerLocal.Type.IsResolved);
-        Assert.Equal((SymbolKind.Type, itemB.ID), innerLocal.Type.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(itemB), innerLocal.Type.Handle);
     }
 }

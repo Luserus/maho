@@ -1541,7 +1541,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     private ConstVal EvalConstructorCall(ConstructorCallExpression ctorCall, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
-        if (context.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && context.GetSymbol(ctorHandle) is MethodSymbol ctorMethod)
+        if (context.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && context.GetSymbol(ctorHandle) is FunctionSymbol ctorMethod)
         {
             var args = new List<ConstVal>(ctorCall.Arguments.Count);
             foreach (var a in ctorCall.Arguments)
@@ -1638,7 +1638,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 
         foreach (var hop in hops)
         {
-            if (context.GetMethodSymbol(hop.OperatorHandle) is { } arrowMethod)
+            if (context.GetFunctionSymbol(hop.OperatorHandle) is { } arrowMethod)
             {
                 if (context.DiscoveredOperators.TryGetIntrinsicFunctionKind(hop.OperatorHandle, out var arrowKind) &&
                     arrowKind is IntrinsicFunctionKind.ReferenceArrow or IntrinsicFunctionKind.MutableReferenceArrow)
@@ -1757,7 +1757,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (!context.ResolvedTree.TryGetReference(site, out var opHandle))
             return false;
 
-        if (context.GetSymbol(opHandle) is not MethodSymbol opMethod)
+        if (context.GetSymbol(opHandle) is not FunctionSymbol opMethod)
             return false;
 
         bool isConstOrHook = opMethod.Flags.HasFlag(FunctionFlags.Const) || opMethod.IntrinsicConstSignature is not null;
@@ -1805,7 +1805,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return EvalBuiltInConstLiteralMethod(fallbackBuiltinAccess, env, out flow);
         }
 
-        if (call.Callee is MemberAccessExpression memAccess && calleeSym is MethodSymbol methodSym && !methodSym.Flags.HasFlag(FunctionFlags.Static))
+        if (call.Callee is MemberAccessExpression memAccess && calleeSym is FunctionSymbol methodSym && !methodSym.Flags.HasFlag(FunctionFlags.Static))
         {
             receiverCell = EvalLValueCell(memAccess.Expression, env)
                 ?? new ConstCell(EvalExpr(memAccess.Expression, env, out flow).Deref());
@@ -1858,7 +1858,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (calleeSym is null)
             return ConstVal.NoneVal;
 
-        var symHandle = ResolutionContext.GetHandle(calleeSym);
+        var symHandle = ResolutionContext.FindHandleInScope(calleeSym);
         if (symHandle != default &&
             context.DiscoveredOperators.TryGetBoundConstContract(symHandle, out var boundContract))
         {
@@ -1877,18 +1877,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             if (!fnSym.Flags.HasFlag(FunctionFlags.Const) || fnSym.Syntax?.Body is not { } fnBody)
                 return ConstVal.NoneVal;
 
-            return InvokeFunctionBody(fnSym.Parameters, fnSym.GenericParameters, fnBody, null, args, callSite, callerEnv);
-        }
-
-        if (calleeSym is MethodSymbol methodSym)
-        {
-            if (methodSym.Syntax?.Body is not { } mBody)
-                return ConstVal.NoneVal;
-
-            if (!methodSym.Flags.HasFlag(FunctionFlags.Const))
-                return ConstVal.NoneVal;
-
-            return InvokeFunctionBody(methodSym.Parameters, methodSym.GenericParameters, mBody, receiverCell, args, callSite, callerEnv);
+            return InvokeFunctionBody(fnSym.Parameters, fnSym.GenericParameters, fnBody, fnSym.IsFreeFunction ? null : receiverCell, args, callSite, callerEnv);
         }
 
         if (calleeSym is ProcMacroSymbol pmSym && pmSym.Syntax.Body is { } pmBody)
@@ -2080,17 +2069,19 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return default;
 
         var span = nameToken.AsSpan();
-        foreach (var m in context.MacroSymbols)
+        for (int mi = 0; mi < context.MacroSymbols.Count; mi++)
         {
-            var mh = ResolutionContext.GetHandle(m);
+            var m = context.MacroSymbols[mi];
+            var mh = context.MakeHandle(SymbolKind.Macro, mi);
             if (m.Name.MatchesText(span) && context.DiscoveredOperators.TryGetIntrinsicMacroKind(mh, out _))
                 return mh;
         }
         foreach (var proj in context.ReferencedProjects)
         {
-            foreach (var m in proj.MacroSymbols)
+            for (int mi = 0; mi < proj.MacroSymbols.Count; mi++)
             {
-                var mh = ResolutionContext.GetHandle(m);
+                var m = proj.MacroSymbols[mi];
+                var mh = proj.MakeHandle(SymbolKind.Macro, mi);
                 if (m.Name.MatchesText(span) && context.DiscoveredOperators.TryGetIntrinsicMacroKind(mh, out _))
                     return mh;
             }
@@ -2184,14 +2175,6 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             case ProductTypeSymbol pts:
                 name = pts.Name.Text;
                 fields = pts.Fields;
-                return true;
-            case MemberProductTypeSymbol mpts:
-                name = mpts.Name.Text;
-                fields = mpts.Fields;
-                return true;
-            case LocalProductTypeSymbol lpts:
-                name = lpts.Name.Text;
-                fields = lpts.Fields;
                 return true;
             default:
                 name = sym.Name.Text;

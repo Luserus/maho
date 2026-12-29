@@ -177,7 +177,7 @@ public sealed class GenericInferenceAndOverloadTests
         // Constrained(a) -> TraitA overload, Constrained(b) -> TraitB overload
         var cA = Assert.IsType<FunctionSymbol>(ResolveCallTarget(4));
         var cB = Assert.IsType<FunctionSymbol>(ResolveCallTarget(5));
-        Assert.NotEqual(ResolutionContext.GetHandle(cA), ResolutionContext.GetHandle(cB));
+        Assert.NotEqual(ResolutionContext.FindHandleInScope(cA), ResolutionContext.FindHandleInScope(cB));
     }
 
     [Fact]

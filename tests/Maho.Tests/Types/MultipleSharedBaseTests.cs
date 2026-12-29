@@ -184,8 +184,8 @@ public sealed class MultipleSharedBaseTests
         Assert.Single(baseNames, n => n == "M2");
         Assert.Single(baseNames, n => n == "M3");
 
-        var derivedHandle = ResolutionContext.GetHandle(derivedSym);
-        var rootAHandle = ResolutionContext.GetHandle(compilation.Context.TypeSymbols.First(t => t.Name.Text == "RootA"));
+        var derivedHandle = ResolutionContext.FindHandleInScope(derivedSym);
+        var rootAHandle = ResolutionContext.FindHandleInScope(compilation.Context.TypeSymbols.First(t => t.Name.Text == "RootA"));
 
         Assert.True(TypeContiguityAnalyzer.IsBaseContiguous(derivedHandle, rootAHandle, compilation.Context));
     }

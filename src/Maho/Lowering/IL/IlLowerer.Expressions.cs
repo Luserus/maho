@@ -14,7 +14,7 @@ internal sealed partial class IlLowerer
 {
     private static bool TryLowerConstantValue(LoweringContext ctx, Expression expr, SymbolHandle handle, out EilOperand operand)
     {
-        var cv = ctx.Resolution.TryGetConstantValue(expr, out var exprCv) && exprCv.Kind != Maho.Resolution.ConstantValueKind.None
+        var cv = ctx.Resolution.TryGetConstantValue(expr, out var exprCv) && exprCv.Kind != ConstantValueKind.None
             ? exprCv
             : (ctx.Resolution.GetSymbol(handle) is ConstantSymbol cs ? cs.Value : ConstantValue.None);
         var constType = ctx.Resolution.GetSymbol(handle) is ConstantSymbol cSym ? cSym.Type : TypeRef.Unresolved;
@@ -23,7 +23,7 @@ internal sealed partial class IlLowerer
         operand = default!;
         switch (cv.Kind)
         {
-            case Maho.Resolution.ConstantValueKind.Int:
+            case ConstantValueKind.Int:
                 if (cv.AsInt < long.MinValue || cv.AsInt > ulong.MaxValue)
                     return false;
                 long i64 = cv.AsInt >= 0
@@ -31,7 +31,7 @@ internal sealed partial class IlLowerer
                     : (long)cv.AsInt;
                 operand = EilOperand.Constant(EilConst.Int(typeTok.IsNull ? ctx.I32TypeToken : typeTok, i64));
                 return true;
-            case Maho.Resolution.ConstantValueKind.Float:
+            case ConstantValueKind.Float:
                 if (constType.Handle is { } fth && ctx.Resolution.DiscoveredIntrinsics.TryGetKind(fth, out var fKind))
                 {
                     if (fKind == IntrinsicTypeKind.Float16)
@@ -54,10 +54,10 @@ internal sealed partial class IlLowerer
                 }
                 operand = EilOperand.Constant(EilConst.Float64(typeTok.IsNull ? ctx.F64TypeToken : typeTok, cv.AsFloat));
                 return true;
-            case Maho.Resolution.ConstantValueKind.Bool:
+            case ConstantValueKind.Bool:
                 operand = EilOperand.Constant(EilConst.Int(ctx.BoolTypeToken, cv.AsBool ? 1 : 0));
                 return true;
-            case Maho.Resolution.ConstantValueKind.Str:
+            case ConstantValueKind.Str:
                 operand = EilOperand.Constant(EilConst.Str(ctx.StrTypeToken, ctx.Builder.UserStrings.Add(cv.AsStr)));
                 return true;
             default:
@@ -74,17 +74,17 @@ internal sealed partial class IlLowerer
         foreach (var sizeExpr in arr.Sizes)
         {
             var folded = Maho.Resolution.Passes.ConstantFoldingPass.Evaluate(sizeExpr, ctx.Resolution);
-            if (folded.Kind != Maho.Resolution.ConstantValueKind.Int &&
+            if (folded.Kind != ConstantValueKind.Int &&
                 sizeExpr is NamedExpression named &&
                 ctx.Resolution.ResolvedTree.TryGetReference(named, out var h) &&
                 ctx.Resolution.GetSymbol(h) is ConstantSymbol cs &&
-                cs.Value.Kind == Maho.Resolution.ConstantValueKind.Int)
+                cs.Value.Kind == ConstantValueKind.Int)
             {
                 folded = cs.Value;
             }
-            if (folded.Kind != Maho.Resolution.ConstantValueKind.Int)
+            if (folded.Kind != ConstantValueKind.Int)
                 folded = Maho.Resolution.Passes.ConstantFoldingPass.EvaluateWithoutTypes(sizeExpr, ctx.Resolution.GlobalScope, ctx.Resolution);
-            if (folded.Kind != Maho.Resolution.ConstantValueKind.Int || folded.AsInt < 0 || folded.AsInt > int.MaxValue)
+            if (folded.Kind != ConstantValueKind.Int || folded.AsInt < 0 || folded.AsInt > int.MaxValue)
                 return null;
             total *= (long)folded.AsInt;
             if (total > int.MaxValue)
@@ -185,7 +185,7 @@ internal sealed partial class IlLowerer
                         }
                         if (handle.Kind == SymbolKind.GlobalVariable && s.Ctx.SymbolTokens.TryGetValue(handle, out var gTok))
                             return s.ReadPlace(EilPlace.Global(gTok));
-                        if (handle.Kind is SymbolKind.Function or SymbolKind.Method)
+                        if (handle.Kind is SymbolKind.Function)
                         {
                             var fnTok = MetadataLowerer.ResolveCallableToken(s.Ctx, handle);
                             if (!fnTok.IsNull)
@@ -491,7 +491,7 @@ internal sealed partial class IlLowerer
                         uint recvPtr = s.AllocTemp(bb);
                         s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
                         uint tmp = s.AllocTemp(bb);
-                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), ResolutionContext.GetHandle(gSet.Method), [EilOperand.MoveVar(recvPtr), rhs]);
+                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), ResolutionContext.FindHandleInScope(gSet.Method), [EilOperand.MoveVar(recvPtr), rhs]);
                         s.Body.EmitBorrowEnd(bb, recvPtr);
                         return rhs;
                     }
@@ -499,7 +499,7 @@ internal sealed partial class IlLowerer
                     // Overloaded indexer setter
                     if (assign.LhsExpression is IndexExpression idxAssign &&
                         res.ResolvedTree.TryGetReference(idxAssign, out var setH) &&
-                        setH.Kind is SymbolKind.Method or SymbolKind.Function)
+                        setH.Kind is SymbolKind.Function or SymbolKind.Function)
                     {
                         var rhs = LowerExpr(s, ref bb, assign.RhsExpression);
                         if (s.Body.IsBlockTerminated(bb))
@@ -550,7 +550,7 @@ internal sealed partial class IlLowerer
                         uint capPtr = s.AllocTemp(bb);
                         s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(capPtr), recvPlace, EilBorrowKind.AliasOrRef);
                         var closureTok = MetadataLowerer.GetOrCreateTypeToken(s.Ctx, boundInfo.ClosureTypeHandle);
-                        var methodTok = MetadataLowerer.ResolveCallableToken(s.Ctx, ResolutionContext.GetHandle(boundInfo.Method));
+                        var methodTok = MetadataLowerer.ResolveCallableToken(s.Ctx, ResolutionContext.FindHandleInScope(boundInfo.Method));
                         uint dst = s.AllocTemp(bb);
                         s.Body.EmitAggClosure(bb, EilPlace.Var(dst), closureTok, methodTok, [EilOperand.MoveVar(capPtr)]);
                         return EilOperand.MoveVar(dst);
@@ -621,7 +621,7 @@ internal sealed partial class IlLowerer
                     }
 
                     // Static/free function or method value accessed as Type.Method
-                    if (res.ResolvedTree.TryGetReference(ma, out var mh) && mh.Kind is SymbolKind.Function or SymbolKind.Method)
+                    if (res.ResolvedTree.TryGetReference(ma, out var mh) && mh.Kind is SymbolKind.Function)
                     {
                         var fnTok = MetadataLowerer.ResolveCallableToken(s.Ctx, mh);
                         if (!fnTok.IsNull)
@@ -641,7 +641,7 @@ internal sealed partial class IlLowerer
 
             case IndexExpression idx:
                 {
-                    if (res.ResolvedTree.TryGetReference(idx, out var getH) && getH.Kind is SymbolKind.Method or SymbolKind.Function)
+                    if (res.ResolvedTree.TryGetReference(idx, out var getH) && getH.Kind is SymbolKind.Function or SymbolKind.Function)
                     {
                         var recvPlace = LowerToPlace(s, ref bb, idx.Expression, out var idxRecvType);
                         uint recvPtr = s.AllocTemp(bb);
@@ -727,7 +727,7 @@ internal sealed partial class IlLowerer
                         uint recvPtr = s.AllocTemp(bb);
                         s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(recvPtr), recvPlace, EilBorrowKind.EphemeralCall);
                         uint dst = s.AllocTemp(bb);
-                        EmitResolvedCall(s, bb, EilPlace.Var(dst), ResolutionContext.GetHandle(gInfo.Method), [EilOperand.MoveVar(recvPtr)]);
+                        EmitResolvedCall(s, bb, EilPlace.Var(dst), ResolutionContext.FindHandleInScope(gInfo.Method), [EilOperand.MoveVar(recvPtr)]);
                         s.Body.EmitBorrowEnd(bb, recvPtr);
                         return EilOperand.MoveVar(dst);
                     }
@@ -773,7 +773,7 @@ internal sealed partial class IlLowerer
                             s.Body.EmitAggVariant(bb, EilPlace.Var(dst), ResolveVariantToken(s.Ctx, sh), []);
                             return EilOperand.MoveVar(dst);
                         }
-                        if (sh.Kind is SymbolKind.Function or SymbolKind.Method)
+                        if (sh.Kind is SymbolKind.Function)
                         {
                             var fnTok = MetadataLowerer.ResolveCallableToken(s.Ctx, sh);
                             uint dst = s.AllocTemp(bb);
@@ -829,7 +829,7 @@ internal sealed partial class IlLowerer
                 {
                     var colType = res.GetExpressionType(coll);
                     if (res.ResolvedTree.TryGetReference(coll, out var addMethodH) &&
-                        addMethodH.Kind is SymbolKind.Method or SymbolKind.Function)
+                        addMethodH.Kind is SymbolKind.Function or SymbolKind.Function)
                     {
                         var typeTok = colType is { IsResolved: true }
                             ? ResolveTypeRefToken(s.Ctx, colType.Value, s.IsOpenGeneric)
@@ -847,7 +847,7 @@ internal sealed partial class IlLowerer
                         {
                             if (mod is CollectionConstructorModifier withMod &&
                                 res.ResolvedTree.TryGetReference(withMod, out var withMethodH) &&
-                                withMethodH.Kind is SymbolKind.Method or SymbolKind.Function)
+                                withMethodH.Kind is SymbolKind.Function or SymbolKind.Function)
                             {
                                 var withArgs = new List<EilOperand>(withMod.Arguments.Count + 1);
                                 uint recvPtr = s.AllocTemp(bb);
@@ -1008,13 +1008,13 @@ internal sealed partial class IlLowerer
             case AsExpression asExpr:
                 {
                     if (res.ResolvedTree.TryGetReference(asExpr, out var castHandle) &&
-                        castHandle.Kind is SymbolKind.Method or SymbolKind.Function)
+                        castHandle.Kind is SymbolKind.Function or SymbolKind.Function)
                     {
                         var castSym = res.GetSymbol(castHandle);
                         bool needsBorrow = false;
                         List<TypeRef>? castTypeArgs = null;
                         TypeRef? srcType = res.GetExpressionType(asExpr.Expression);
-                        if (castSym is MethodSymbol castMs &&
+                        if (castSym is FunctionSymbol castMs &&
                             !castMs.Flags.HasFlag(FunctionFlags.Intrinsic) &&
                             castMs.Parameters.Count > 0 &&
                             res.GetParameterSymbol(castMs.Parameters[0]) is { IsReceiver: true } recvP &&
@@ -1198,9 +1198,9 @@ internal sealed partial class IlLowerer
                 bool hasPre = res.ResolvedTree.TryGetReference(call, out preH) ||
                               res.ResolvedTree.TryGetReference(ma, out preH);
                 if (hasPre &&
-                    preH.Kind == SymbolKind.Method &&
-                    res.GetMethodSymbol(preH) is { Parent: { } preParent } &&
-                    res.GetTypeSymbol(preParent) is not { TypeKind: Maho.Resolution.TypeKind.Trait })
+                    preH.Kind == SymbolKind.Function &&
+                    res.GetFunctionSymbol(preH) is { Parent: { } preParent } &&
+                    res.GetTypeSymbol(preParent) is not { TypeKind: TypeKind.Trait })
                 {
                     recvExpr = traitAs.Expression;
                     unwrappedStaticTraitAs = true;
@@ -1221,7 +1221,7 @@ internal sealed partial class IlLowerer
                     bool isFatTrait = hop.RawReturnType.SpecialType is DynSemanticType ||
                         (hop.RawReturnType.SpecialType is ReferenceSemanticType rr &&
                          (rr.ElementType.SpecialType is DynSemanticType ||
-                          (rr.ElementType.Handle is { } rrh && res.GetTypeSymbol(res.UnwrapAlias(rrh)) is { TypeKind: Maho.Resolution.TypeKind.Trait })));
+                          (rr.ElementType.Handle is { } rrh && res.GetTypeSymbol(res.UnwrapAlias(rrh)) is { TypeKind: TypeKind.Trait })));
                     if (isFatTrait)
                     {
                         // Fat trait references ({ data_ptr, vtable_ptr }) must stay intact for dynamic dispatch.
@@ -1251,8 +1251,8 @@ internal sealed partial class IlLowerer
             if (!hasRecvCallee && call.Callee is MemberAccessExpression rMa)
                 hasRecvCallee = res.ResolvedTree.TryGetReference(rMa, out recvCalleeH);
             if (hasRecvCallee &&
-                recvCalleeH.Kind == SymbolKind.Method &&
-                res.GetMethodSymbol(recvCalleeH) is { Parameters.Count: > 0 } recvMethod &&
+                recvCalleeH.Kind == SymbolKind.Function &&
+                res.GetFunctionSymbol(recvCalleeH) is { Parameters.Count: > 0 } recvMethod &&
                 res.GetParameterSymbol(recvMethod.Parameters[0]) is { IsReceiver: true } recvParam)
             {
                 var pTy = recvParam.Type.SpecialType;
@@ -1305,8 +1305,8 @@ internal sealed partial class IlLowerer
                 hasImpCallee = res.ResolvedTree.TryGetReference(call.Callee, out impCalleeH);
 
             if (hasImpCallee &&
-                impCalleeH.Kind == SymbolKind.Method &&
-                res.GetMethodSymbol(impCalleeH) is { } impMethod &&
+                impCalleeH.Kind == SymbolKind.Function &&
+                res.GetFunctionSymbol(impCalleeH) is { IsMethod: true } impMethod &&
                 !impMethod.Flags.HasFlag(FunctionFlags.Static))
             {
                 var thisType = s.VarTypes.TryGetValue(implicitThisSlot, out var tt) ? tt : TypeRef.Unresolved;
@@ -1352,12 +1352,11 @@ internal sealed partial class IlLowerer
 
         int argRecvSkip = args.Count;
         IReadOnlyList<SymbolHandle>? calleeParamHandles = null;
-        if (hasCallHandle && callHandle.Kind is SymbolKind.Function or SymbolKind.Method)
+        if (hasCallHandle && callHandle.Kind is SymbolKind.Function)
         {
             calleeParamHandles = res.GetSymbol(callHandle) switch
             {
                 FunctionSymbol fs => fs.Parameters,
-                MethodSymbol ms => ms.Parameters,
                 _ => null
             };
         }
@@ -1434,7 +1433,7 @@ internal sealed partial class IlLowerer
                 s.Body.EmitAggVariant(bb, EilPlace.Var(vDst), ResolveVariantToken(s.Ctx, callHandle), args);
                 return EilOperand.MoveVar(vDst);
             }
-            if (callHandle.Kind is SymbolKind.Function or SymbolKind.Method)
+            if (callHandle.Kind is SymbolKind.Function)
             {
                 var callTypeArgs = CollectCallTypeArgs(res, call, callHandle, boundRecvType);
                 uint dst = s.AllocTemp(bb);
@@ -1492,7 +1491,7 @@ internal sealed partial class IlLowerer
         // Blanket `extension<T> T where ...` methods (such as `TypeInfo.GetTypeInfo`) bind `T` to the whole receiver type,
         // even when the receiver is non-generic (`Player`) or itself generic (`List<Int32>`).
         if (recvCur.IsResolved &&
-            res.GetSymbol(callHandle) is MethodSymbol extMethod &&
+            res.GetSymbol(callHandle) is FunctionSymbol extMethod &&
             extMethod.Parent is { Kind: SymbolKind.Extension } extH &&
             res.GetSymbol(extH) is ExtensionSymbol extSym &&
             extSym.GenericParameters.Count == 1 &&
@@ -1569,7 +1568,6 @@ internal sealed partial class IlLowerer
             IReadOnlyList<SymbolHandle> gpHandles = sym switch
             {
                 FunctionSymbol fs => fs.GenericParameters,
-                MethodSymbol ms => ms.GenericParameters,
                 _ => []
             };
             if (gpHandles.Count > 0)
@@ -1577,10 +1575,9 @@ internal sealed partial class IlLowerer
                 IReadOnlyList<SymbolHandle> paramHandles = sym switch
                 {
                     FunctionSymbol fs => fs.Parameters,
-                    MethodSymbol ms => ms.Parameters,
                     _ => []
                 };
-                bool isStatic = sym is not MethodSymbol ms2 || ms2.Flags.HasFlag(FunctionFlags.Static);
+                bool isStatic = sym is not FunctionSymbol { IsMethod: true } ms2 || ms2.Flags.HasFlag(FunctionFlags.Static);
                 int recvSkip = (!isStatic && paramHandles.Count > 0 && res.GetParameterSymbol(paramHandles[0])?.IsReceiver == true &&
                                 call.Callee is MemberAccessExpression maRecv && res.ResolvedTree.IsBoundMethodCall(maRecv))
                     ? 1 : 0;
@@ -1600,7 +1597,6 @@ internal sealed partial class IlLowerer
                     TypeRef? declRetTy = sym switch
                     {
                         FunctionSymbol fs => fs.ReturnType,
-                        MethodSymbol ms => ms.ReturnType,
                         _ => null
                     };
                     if (declRetTy is { } drt)
@@ -1681,7 +1677,7 @@ internal sealed partial class IlLowerer
 
         bool isClass = res.ResolvedTree.TryGetResolvedType(ctorCall.Type, out var ct) &&
                        ct.Handle is { } ch &&
-                       res.GetTypeSymbol(ch) is { TypeKind: Maho.Resolution.TypeKind.Class };
+                       res.GetTypeSymbol(ch) is { TypeKind: TypeKind.Class };
 
         if (res.ResolvedTree.TryGetAllocationOperatorReference(ctorCall, out var allocOp))
         {
@@ -1711,7 +1707,7 @@ internal sealed partial class IlLowerer
             args.Add(av);
         }
 
-        if (res.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && ctorHandle.Kind is SymbolKind.Method or SymbolKind.Function)
+        if (res.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && ctorHandle.Kind is SymbolKind.Function or SymbolKind.Function)
         {
             List<TypeRef>? ctorTypeArgs = res.ResolvedTree.TryGetResolvedType(ctorCall.Type, out var cTypeRef) &&
                                           cTypeRef.SpecialType is GenericSemanticType cGen && cGen.TypeArguments.Count > 0
@@ -1815,7 +1811,7 @@ internal sealed partial class IlLowerer
         {
             foreach (var cap in capList)
             {
-                var ch = ResolutionContext.GetHandle(cap.Symbol);
+                var ch = ResolutionContext.FindHandleInScope(cap.Symbol);
                 if (s.VarByHandle.TryGetValue(ch, out uint slot))
                 {
                     if (cap.IsMove)
@@ -1980,7 +1976,7 @@ internal sealed partial class IlLowerer
         var t = TypeRef.UnwrapDyn(type);
         if (t.SpecialType is DynSemanticType)
             return true;
-        if (t.Handle is { } h && res.GetTypeSymbol(res.UnwrapAlias(h)) is { TypeKind: Maho.Resolution.TypeKind.Trait })
+        if (t.Handle is { } h && res.GetTypeSymbol(res.UnwrapAlias(h)) is { TypeKind: TypeKind.Trait })
             return true;
         return false;
     }
@@ -1995,8 +1991,8 @@ internal sealed partial class IlLowerer
         bool found = false;
         foreach (var h in secList)
         {
-            if (h.Kind == SymbolKind.Method &&
-                res.GetMethodSymbol(h) is { } ms &&
+            if (h.Kind == SymbolKind.Function &&
+                res.GetFunctionSymbol(h) is { } ms &&
                 (ms.Name.Text == KnownIntrinsics.OpImplicitCast ||
                  ms.ExplicitTraitName?.Last.Text == KnownIntrinsics.OpImplicitCast))
             {
@@ -2008,7 +2004,7 @@ internal sealed partial class IlLowerer
         if (!found)
             return value;
 
-        var castSym = res.GetMethodSymbol(castH);
+        var castSym = res.GetFunctionSymbol(castH);
         bool needsBorrow = castSym is not null &&
             !castSym.Flags.HasFlag(FunctionFlags.Intrinsic) &&
             castSym.Parameters.Count > 0 &&

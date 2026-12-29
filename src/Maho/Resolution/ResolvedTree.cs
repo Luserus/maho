@@ -18,7 +18,7 @@ internal sealed class ResolvedTree
     private readonly Dictionary<TypeSyntax, TypeRef> resolvedTypes = [];
     private readonly Dictionary<MemberAccessExpression, int> tupleElementAccesses = [];
     private readonly Dictionary<PackIndexExpression, (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle)> packIndexAccesses = [];
-    private readonly Dictionary<SyntaxNode, (MethodSymbol Method, bool IsSetter, TypeRef ValueType)> genericIndexOperators = [];
+    private readonly Dictionary<SyntaxNode, (FunctionSymbol Method, bool IsSetter, TypeRef ValueType)> genericIndexOperators = [];
     private readonly Dictionary<IndexExpression, List<TypeRef>> indexCallTypeArguments = [];
     private readonly Dictionary<IfExpression, bool> constIfBranchDecisions = [];
     private readonly Dictionary<ForExpression, IReadOnlyList<ConstantValue>> constForElements = [];
@@ -100,15 +100,15 @@ internal sealed class ResolvedTree
         indexCallTypeArguments.TryGetValue(index, out typeArgs);
 
     /// <summary> Records the resolved <c>GenericGet</c>/<c>GenericGetMut</c>/<c>GenericSet</c> operator info for a postfix <c>&lt;...&gt;</c> expression. </summary>
-    public void AddGenericIndexOperator(SyntaxNode site, MethodSymbol method, bool isSetter, TypeRef valueType) =>
+    public void AddGenericIndexOperator(SyntaxNode site, FunctionSymbol method, bool isSetter, TypeRef valueType) =>
         genericIndexOperators[site] = (method, isSetter, valueType);
 
     /// <summary> Attempts to retrieve the resolved generic indexer operator info for <paramref name="site"/>. </summary>
-    public bool TryGetGenericIndexOperator(SyntaxNode site, out (MethodSymbol Method, bool IsSetter, TypeRef ValueType) info) =>
+    public bool TryGetGenericIndexOperator(SyntaxNode site, out (FunctionSymbol Method, bool IsSetter, TypeRef ValueType) info) =>
         genericIndexOperators.TryGetValue(site, out info);
 
     /// <summary> Attempts to retrieve the resolved <c>GenericSet</c> operator info for <paramref name="site"/>. </summary>
-    public bool TryGetGenericSetterMethod(SyntaxNode site, out (MethodSymbol Method, TypeRef ValueType) info)
+    public bool TryGetGenericSetterMethod(SyntaxNode site, out (FunctionSymbol Method, TypeRef ValueType) info)
     {
         if (genericIndexOperators.TryGetValue(site, out var entry) && entry.IsSetter)
         {
@@ -239,9 +239,9 @@ internal sealed class ResolvedTree
     /// <summary>Records a resolved lambda expression alongside its lexical scope and enclosing callable handle.</summary>
     public sealed record LambdaAnalysisEntry(LambdaExpression Lambda, Scope Scope, SymbolHandle ContainingFunction);
     /// <summary>Records metadata for a bound instance-method closure synthesized from a member access expression.</summary>
-    public sealed record BoundMethodClosureInfo(MethodSymbol Method, ReceiverKind ReceiverKind, TypeRef ReceiverType, SymbolHandle ClosureTypeHandle);
+    public sealed record BoundMethodClosureInfo(FunctionSymbol Method, ReceiverKind ReceiverKind, TypeRef ReceiverType, SymbolHandle ClosureTypeHandle);
     /// <summary>Tracks an inherited method specialized against a derived receiver's effective <c>Self</c> type.</summary>
-    public sealed record InheritedMethodSpecialization(MethodSymbol Method, TypeRef EffectiveSelfType);
+    public sealed record InheritedMethodSpecialization(FunctionSymbol Method, TypeRef EffectiveSelfType);
     /// <summary>Records an expanded declarative, literal, or procedural macro invocation site preserved for tooling and navigation.</summary>
     public sealed record MacroInvocationSite(
         Maho.Text.TextSpan Span,

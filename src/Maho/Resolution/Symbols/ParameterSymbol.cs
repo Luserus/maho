@@ -14,6 +14,7 @@ internal enum AliasAllowance : byte
 /// <summary>Symbol representing a formal parameter on a function, method, constructor, or lambda.</summary>
 internal sealed class ParameterSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.Parameter;
     public SymbolHandle? ContainingSymbol { get; }
     public List<SymbolHandle> Attributes { get; internal set; }
     public TypeRef Type { get; internal set; } = TypeRef.Unresolved;
@@ -57,9 +58,8 @@ internal sealed class ParameterSymbol : Symbol
     }
 
     /// <summary> Initializes a new parameter symbol with <see cref="SymbolKind.Parameter"/>. </summary>
-    public ParameterSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax) : base(id, name, enclosingScope)
+    public ParameterSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax) : base(name, enclosingScope)
     {
-        Kind = SymbolKind.Parameter;
         ContainingSymbol = containingSymbol;
         Attributes = [];
         Syntax = syntax;

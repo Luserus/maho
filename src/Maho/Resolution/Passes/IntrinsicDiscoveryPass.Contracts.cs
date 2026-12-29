@@ -40,7 +40,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// <summary>
     /// Validates the ABI contract for a pointer-like intrinsic (<c>Pointer</c>, <c>MutablePointer</c>, <c>Reference</c>, or <c>MutableReference</c>) and registers it when valid.
     /// </summary>
-    private void ValidatePointerLike(string intrinsicName, Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidatePointerLike(string intrinsicName, Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(intrinsicName))
             return;
@@ -97,13 +97,13 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
         }
 
-        context.DiscoveredIntrinsics.Register(intrinsicName, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(intrinsicName, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>
     /// Validates and registers the <c>Layout</c>, <c>Sized</c>, and <c>Unsized</c> intrinsic marker traits.
     /// </summary>
-    private void ValidateLayoutTraits(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateLayoutTraits(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Layout, out var layoutList) &&
             layoutList.Count == 1 &&
@@ -111,7 +111,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         {
             var entry = layoutList[0];
             if (ValidateMarkerTraitContract(entry.Symbol, KnownIntrinsics.Layout, requireLayoutBase: false))
-                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Layout, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Layout, entry.Handle, entry.Span, entry.Source);
         }
 
         foreach (string name in (ReadOnlySpan<string>)[KnownIntrinsics.Sized, KnownIntrinsics.Unsized])
@@ -122,7 +122,7 @@ internal sealed partial class IntrinsicDiscoveryPass
             {
                 var entry = list[0];
                 if (ValidateMarkerTraitContract(entry.Symbol, name, requireLayoutBase: true))
-                    context.DiscoveredIntrinsics.Register(name, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+                    context.DiscoveredIntrinsics.Register(name, entry.Handle, entry.Span, entry.Source);
             }
         }
     }
@@ -130,7 +130,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// <summary>
     /// Validates and registers optional <c>Managed</c>, <c>Unmanaged</c>, <c>Object</c>, and <c>Class</c> intrinsics.
     /// </summary>
-    private void ValidateManagedAndHierarchyIntrinsics(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateManagedAndHierarchyIntrinsics(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         bool hasLayout = context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Layout);
 
@@ -142,7 +142,7 @@ internal sealed partial class IntrinsicDiscoveryPass
             {
                 var entry = list[0];
                 if (ValidateMarkerTraitContract(entry.Symbol, name, requireLayoutBase: hasLayout))
-                    context.DiscoveredIntrinsics.Register(name, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+                    context.DiscoveredIntrinsics.Register(name, entry.Handle, entry.Span, entry.Source);
             }
         }
 
@@ -152,7 +152,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         {
             var entry = objList[0];
             if (ValidateClassRootContract(entry.Symbol, KnownIntrinsics.Object, requireObjectBase: false))
-                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Object, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Object, entry.Handle, entry.Span, entry.Source);
         }
 
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Class, out var refList) &&
@@ -161,7 +161,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         {
             var entry = refList[0];
             if (ValidateClassRootContract(entry.Symbol, KnownIntrinsics.Class, requireObjectBase: true))
-                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Class, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Class, entry.Handle, entry.Span, entry.Source);
         }
     }
 
@@ -177,7 +177,6 @@ internal sealed partial class IntrinsicDiscoveryPass
         var (typeKind, flags) = symbol switch
         {
             TypeSymbol ts => (ts.TypeKind, ts.Flags),
-            NestedTypeSymbol nts => (nts.TypeKind, nts.Flags),
             _ => (TypeKind.Struct, TypeFlags.None)
         };
 
@@ -232,12 +231,13 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objH);
         context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Class, out var refH);
 
-        foreach (var ts in context.TypeSymbols)
+        for (int ti = 0; ti < context.TypeSymbols.Count; ti++)
         {
+            var ts = context.TypeSymbols[ti];
             if (ts.TypeKind != TypeKind.Class)
                 continue;
 
-            var handle = ResolutionContext.GetHandle(ts);
+            var handle = context.MakeHandle(EishoCodec.TableId.TypeDef, ti);
             if (handle == objH || handle == refH)
                 continue;
 
@@ -248,29 +248,12 @@ internal sealed partial class IntrinsicDiscoveryPass
             if (!hasClassRoot)
                 context.Diagnostics.ReportMissingManagedRootIntrinsic(span, ts.Name.Text, KnownIntrinsics.Class, source);
         }
-
-        foreach (var nts in context.NestedTypeSymbols)
-        {
-            if (nts.TypeKind != TypeKind.Class)
-                continue;
-
-            var handle = ResolutionContext.GetHandle(nts);
-            if (handle == objH || handle == refH)
-                continue;
-
-            var span = nts.Syntax?.Name.GetSpan() ?? default;
-            var source = nts.Syntax?.GetSource();
-            if (!hasObject)
-                context.Diagnostics.ReportMissingManagedRootIntrinsic(span, nts.Name.Text, KnownIntrinsics.Object, source);
-            if (!hasClassRoot)
-                context.Diagnostics.ReportMissingManagedRootIntrinsic(span, nts.Name.Text, KnownIntrinsics.Class, source);
-        }
     }
 
     /// <summary>
     /// Validates and registers the <c>Transfer</c>, <c>Move</c>, and <c>Copy</c> intrinsic traits.
     /// </summary>
-    private void ValidateTransferTraits(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateTransferTraits(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Transfer, out var transferList) &&
             transferList.Count == 1 &&
@@ -278,7 +261,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         {
             var entry = transferList[0];
             if (ValidateMarkerTraitContract(entry.Symbol, KnownIntrinsics.Transfer, requireLayoutBase: false))
-                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Transfer, ResolutionContext.GetHandle(entry.Symbol), entry.Span, entry.Source);
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Transfer, entry.Handle, entry.Span, entry.Source);
         }
 
         foreach (string name in (ReadOnlySpan<string>)[KnownIntrinsics.Move, KnownIntrinsics.Copy])
@@ -295,7 +278,6 @@ internal sealed partial class IntrinsicDiscoveryPass
             var typeKind = symbol switch
             {
                 TypeSymbol ts => ts.TypeKind,
-                NestedTypeSymbol nts => nts.TypeKind,
                 _ => TypeKind.Struct
             };
 
@@ -322,7 +304,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
             }
 
-            context.DiscoveredIntrinsics.Register(name, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+            context.DiscoveredIntrinsics.Register(name, entry.Handle, entry.Span, entry.Source);
         }
     }
 
@@ -338,7 +320,6 @@ internal sealed partial class IntrinsicDiscoveryPass
         var typeKind = symbol switch
         {
             TypeSymbol ts => ts.TypeKind,
-            NestedTypeSymbol nts => nts.TypeKind,
             _ => TypeKind.Struct
         };
 
@@ -356,7 +337,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
         var ownedScope = GetOwnedScope(symbol);
         if (GetInstanceFields(symbol).Count > 0 ||
-            (ownedScope is not null && ownedScope.Symbols.Values.Any(s => s is MethodSymbol or PropertySymbol)))
+            (ownedScope is not null && ownedScope.Symbols.Values.Any(s => s is FunctionSymbol or PropertySymbol)))
         {
             context.Diagnostics.ReportIntrinsicAbiMismatch(span, symbol.Name.Text, intrinsicName, "marker trait must have zero members", source);
             return false;
@@ -396,7 +377,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// <summary>
     /// Validates the ABI contract for the <c>Str</c> intrinsic type (zero generic parameters and a single <c>UInt8[]</c> / <c>Slice&lt;UInt8&gt;</c> field) and registers it.
     /// </summary>
-    private void ValidateStr(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateStr(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Str, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Str))
             return;
@@ -439,13 +420,13 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
         }
 
-        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Str, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Str, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>
     /// Validates the ABI contract for the <c>Slice</c> intrinsic type and registers it.
     /// </summary>
-    private void ValidateSlice(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateSlice(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Slice, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Slice))
             return;
@@ -477,13 +458,13 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
         }
 
-        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Slice, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Slice, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>
     /// Validates the ABI contract for the <c>Array</c> intrinsic type and registers it.
     /// </summary>
-    private void ValidateArray(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateArray(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Array, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Array))
             return;
@@ -518,19 +499,19 @@ internal sealed partial class IntrinsicDiscoveryPass
             }
         }
 
-        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Array, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Array, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>
     /// Validates and registers the <c>Function</c> callable intrinsic type.
     /// </summary>
-    private void ValidateFunction(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
+    private void ValidateFunction(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
         ValidateCallableIntrinsic(KnownIntrinsics.Function, minFields: 1, maxFields: 1, typesByIntrinsic);
 
     /// <summary>
     /// Validates and registers the <c>Method</c> callable intrinsic type.
     /// </summary>
-    private void ValidateMethod(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
+    private void ValidateMethod(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic) =>
         ValidateCallableIntrinsic(KnownIntrinsics.Method, minFields: 1, maxFields: 2, typesByIntrinsic);
 
     /// <summary>
@@ -540,7 +521,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         string intrinsicName,
         int minFields,
         int maxFields,
-        Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+        Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(intrinsicName))
             return;
@@ -585,13 +566,13 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
         }
 
-        context.DiscoveredIntrinsics.Register(intrinsicName, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(intrinsicName, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>
     /// Validates the ABI contract for the <c>Optional</c> enum intrinsic (<c>Some(T)</c> and <c>None</c> variants) and registers it.
     /// </summary>
-    private void ValidateOptional(Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateOptional(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(KnownIntrinsics.Optional, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Optional))
             return;
@@ -641,13 +622,13 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
         }
 
-        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Optional, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(KnownIntrinsics.Optional, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>
     /// Validates the generic arity of a range intrinsic struct (<c>Range</c>, <c>RangeInclusive</c>, <c>RangeFrom</c>, <c>RangeTo</c>, <c>RangeToInclusive</c>, <c>RangeFull</c>, <c>SteppingRange</c>, <c>SteppingRangeInclusive</c>) and registers it.
     /// </summary>
-    private void ValidateRangeType(string intrinsicName, int expectedGenericArity, Dictionary<string, List<(Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    private void ValidateRangeType(string intrinsicName, int expectedGenericArity, Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) || list.Count != 1 || context.DiscoveredIntrinsics.Contains(intrinsicName))
             return;
@@ -667,7 +648,7 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
         }
 
-        context.DiscoveredIntrinsics.Register(intrinsicName, ResolutionContext.GetHandle(symbol), entry.Span, entry.Source);
+        context.DiscoveredIntrinsics.Register(intrinsicName, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>
@@ -856,12 +837,12 @@ internal sealed partial class IntrinsicDiscoveryPass
 
         if (symbols.Count == 1)
         {
-            var sym = symbols[0];
+            var entry = symbols[0];
 
-            if (sym is TypeSymbol or NestedTypeSymbol)
-                return ResolutionContext.GetHandle(sym);
+            if (entry.Symbol is TypeSymbol)
+                return entry.Handle;
 
-            if (sym is AliasSymbol alias)
+            if (entry.Symbol is AliasSymbol alias)
             {
                 EnsureAliasResolved(alias);
 
@@ -876,8 +857,18 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// <summary>
     /// Returns the child scope owned by <paramref name="symbol"/>, or <c>null</c> if none exists.
     /// </summary>
-    private static Scope? GetOwnedScope(Symbol symbol) =>
-        symbol.EnclosingScope.ChildScopes.TryGetValue(ResolutionContext.GetHandle(symbol), out var s) ? s : null;
+    private static Scope? GetOwnedScope(Symbol symbol)
+    {
+        foreach (var (h, s) in symbol.EnclosingScope.Symbols)
+        {
+            if (ReferenceEquals(s, symbol))
+                return symbol.EnclosingScope.ChildScopes.TryGetValue(h, out var sc) ? sc : null;
+        }
+        return null;
+    }
+
+    private static Scope? GetOwnedScope(SymbolHandle handle, Symbol symbol) =>
+        symbol.EnclosingScope.ChildScopes.TryGetValue(handle, out var s) ? s : null;
 
     /// <summary>
     /// Collects all non-static <see cref="FieldSymbol"/> members declared in <paramref name="symbol"/>.
@@ -962,7 +953,6 @@ internal sealed partial class IntrinsicDiscoveryPass
     private static IReadOnlyList<SymbolHandle> GetGenericParameters(Symbol symbol) => symbol switch
     {
         TypeSymbol ts => ts.GenericParameters,
-        NestedTypeSymbol nts => nts.GenericParameters,
         _ => []
     };
 
@@ -977,7 +967,6 @@ internal sealed partial class IntrinsicDiscoveryPass
     private static SymbolHandle? GetFirstGenericParameter(Symbol symbol) => symbol switch
     {
         TypeSymbol ts => ts.GenericParameters.Count > 0 ? ts.GenericParameters[0] : null,
-        NestedTypeSymbol nts => nts.GenericParameters.Count > 0 ? nts.GenericParameters[0] : null,
         _ => null
     };
 
@@ -987,22 +976,23 @@ internal sealed partial class IntrinsicDiscoveryPass
     private static TypeDeclaration? GetSyntax(Symbol symbol) => symbol switch
     {
         TypeSymbol ts => ts.Syntax,
-        NestedTypeSymbol nts => nts.Syntax,
         _ => null
     };
 
     /// <summary>
     /// Scans all declared types for applications of <paramref name="expectedAttributeName"/> and extracts their string literal arguments.
     /// </summary>
-    private List<(Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)> CollectIntrinsicApplications(
+    private List<(SymbolHandle Handle, Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)> CollectIntrinsicApplications(
         AttributeSymbol? candidateAttr,
         string expectedAttributeName = KnownIntrinsics.IntrinsicTypeAttribute)
     {
-        var result = new List<(Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)>();
-        var allTypes = context.TypeSymbols.Cast<Symbol>().Concat(context.NestedTypeSymbols);
+        var result = new List<(SymbolHandle Handle, Symbol Symbol, string IntrinsicLiteral, TextSpan ArgumentSpan, TextSpan Span, SourceText? Source)>();
+        var allTypes = context.TypeSymbols;
 
-        foreach (var symbol in allTypes)
+        for (int ti = 0; ti < allTypes.Count; ti++)
         {
+            var symbol = allTypes[ti];
+            var handle = context.MakeHandle(EishoCodec.TableId.TypeDef, ti);
             var syntax = GetSyntax(symbol);
 
             if (syntax?.Attributes is not { Count: > 0 } attrLists)
@@ -1032,7 +1022,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                         continue;
                     }
 
-                    result.Add((symbol, literalValue, arg.GetSpan() ?? default, syntax.Name.GetSpan() ?? default, syntax.GetSource()));
+                    result.Add((handle, symbol, literalValue, arg.GetSpan() ?? default, syntax.Name.GetSpan() ?? default, syntax.GetSource()));
                 }
             }
         }
@@ -1046,7 +1036,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     private List<(Symbol Symbol, AttributeApplication Application)> FindTypesApplyingIntrinsic(string literal, AttributeSymbol candidateAttr)
     {
         var result = new List<(Symbol Symbol, AttributeApplication Application)>();
-        var allTypes = context.TypeSymbols.Cast<Symbol>().Concat(context.NestedTypeSymbols);
+        var allTypes = context.TypeSymbols;
 
         foreach (var symbol in allTypes)
         {
@@ -1115,12 +1105,12 @@ internal sealed partial class IntrinsicDiscoveryPass
 
         if (symbols.Count == 1)
         {
-            var sym = symbols[0];
+            var entry = symbols[0];
 
-            if (sym is TypeSymbol or NestedTypeSymbol)
-                return ResolutionContext.GetHandle(sym);
+            if (entry.Symbol is TypeSymbol)
+                return entry.Handle;
 
-            if (sym is AliasSymbol alias)
+            if (entry.Symbol is AliasSymbol alias)
             {
                 EnsureAliasResolved(alias);
 
@@ -1128,7 +1118,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                 {
                     var targetSym = context.GetSymbol(targetHandle);
 
-                    if (targetSym is TypeSymbol or NestedTypeSymbol)
+                    if (targetSym is TypeSymbol)
                         return targetHandle;
                 }
             }
@@ -1148,12 +1138,12 @@ internal sealed partial class IntrinsicDiscoveryPass
 
             if (symbols.Count == 1)
             {
-                var sym = symbols[0];
+                var entry = symbols[0];
 
-                if (sym is GenericParameterSymbol or TypeSymbol or NestedTypeSymbol)
-                    return ResolutionContext.GetHandle(sym);
+                if (entry.Symbol is GenericParameterSymbol or TypeSymbol)
+                    return entry.Handle;
 
-                if (sym is AliasSymbol alias)
+                if (entry.Symbol is AliasSymbol alias)
                 {
                     EnsureAliasResolved(alias);
                     return alias.Target.Handle;
@@ -1167,10 +1157,10 @@ internal sealed partial class IntrinsicDiscoveryPass
 
             if (symbols.Count == 1)
             {
-                var sym = symbols[0];
+                var entry = symbols[0];
 
-                if (sym is GenericParameterSymbol or TypeSymbol or NestedTypeSymbol)
-                    return ResolutionContext.GetHandle(sym);
+                if (entry.Symbol is GenericParameterSymbol or TypeSymbol)
+                    return entry.Handle;
             }
         }
 

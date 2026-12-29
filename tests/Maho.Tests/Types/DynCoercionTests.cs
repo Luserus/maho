@@ -304,16 +304,16 @@ public sealed class DynCoercionTests
         var testAliasSym = comp.Context.FunctionSymbols.First(f => f.Name.Text == "TestLocalAlias");
         var localAlias = Assert.Single(testAliasSym.LocalVariables, v => v.Name.Text == "localAlias");
         var aliasType = Assert.IsType<AliasSemanticType>(localAlias.Type.SpecialType);
-        Assert.Equal(ResolutionContext.GetHandle(greeterTypeSym), aliasType.TargetType.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(greeterTypeSym), aliasType.TargetType.Handle);
 
         var testRefSym = comp.Context.FunctionSymbols.First(f => f.Name.Text == "TestRef");
         var paramRef = comp.Context.GetParameterSymbol(testRefSym.Parameters[0])!;
         var refType = Assert.IsType<ReferenceSemanticType>(paramRef.Type.SpecialType);
-        Assert.Equal(ResolutionContext.GetHandle(greetableSym), refType.ElementType.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(greetableSym), refType.ElementType.Handle);
 
         // Verify struct base type is trait bound, NOT dyn
         var greeterSym = comp.Context.TypeSymbols.First(t => t.Name.Text == "Greeter");
-        var ifaceBase = greeterSym.BaseTypes.First(b => b.Handle == ResolutionContext.GetHandle(greetableSym));
+        var ifaceBase = greeterSym.BaseTypes.First(b => b.Handle == ResolutionContext.FindHandleInScope(greetableSym));
         Assert.False(ifaceBase.SpecialType is DynSemanticType);
     }
 
@@ -336,7 +336,7 @@ public sealed class DynCoercionTests
         Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var executeFn = comp.Context.FunctionSymbols.First(f => f.Name.Text == "Execute");
-        var tParam = comp.Context.GenericParameterSymbols[executeFn.GenericParameters[0].ID];
+        var tParam = comp.Context.GenericParameterSymbols[executeFn.GenericParameters[0].RowIndex];
         Assert.Single(tParam.Constraints);
         Assert.False(tParam.Constraints[0].SpecialType is DynSemanticType);
     }

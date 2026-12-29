@@ -274,7 +274,6 @@ internal sealed class MoveAnalysis
             IReadOnlyList<SymbolHandle> gpHandles = sym switch
             {
                 TypeSymbol ts => ts.GenericParameters,
-                NestedTypeSymbol nts => nts.GenericParameters,
                 _ => []
             };
             for (int i = 0; i < gpHandles.Count && i < gst.TypeArguments.Count; i++)

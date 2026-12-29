@@ -50,7 +50,6 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<TypeRef> baseTypes = colSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             GenericParameterSymbol gp => gp.Constraints,
             _ => []
         };
@@ -114,7 +113,6 @@ internal sealed partial class ExpressionResolutionPass
                 IReadOnlyList<TypeRef> itBases = itSym switch
                 {
                     TypeSymbol ts => ts.BaseTypes,
-                    NestedTypeSymbol nts => nts.BaseTypes,
                     GenericParameterSymbol gp => gp.Constraints,
                     _ => []
                 };
@@ -192,7 +190,7 @@ internal sealed partial class ExpressionResolutionPass
                         var elemSym = ResolveLocalOrFieldSymbol(forScope, elemName);
                         if (elemSym is not null)
                         {
-                            loopDeclaredLocals.Add(ResolutionContext.GetHandle(elemSym));
+                            loopDeclaredLocals.Add(FindHandle(elemSym));
                             if (GetVariableSymbolType(elemSym)?.IsInferred == true)
                             {
                                 var elemType = CollapseLiteralToDefault(tupleSemantic.Elements[i].Type);
@@ -215,7 +213,7 @@ internal sealed partial class ExpressionResolutionPass
                 var name = context.GetScopedSymbolName(declarator.Identifier).Last;
                 var sym = ResolveLocalOrFieldSymbol(forScope, name);
                 if (sym is not null)
-                    loopDeclaredLocals.Add(ResolutionContext.GetHandle(sym));
+                    loopDeclaredLocals.Add(FindHandle(sym));
                 var symType = sym is not null ? GetVariableSymbolType(sym) : null;
 
                 if (sym is not null && symType?.IsInferred == true)
@@ -324,7 +322,6 @@ internal sealed partial class ExpressionResolutionPass
         var funcSym = containingFunction != default ? context.GetSymbol(containingFunction) : null;
         var returnType = funcSym switch
         {
-            MethodSymbol m => m.ReturnType,
             FunctionSymbol f => f.ReturnType,
             _ => TypeRef.Unresolved
         };
@@ -349,7 +346,6 @@ internal sealed partial class ExpressionResolutionPass
             IReadOnlyList<TypeRef> baseTypes = retSym switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 GenericParameterSymbol gp => gp.Constraints,
                 _ => []
             };
@@ -474,16 +470,14 @@ internal sealed partial class ExpressionResolutionPass
             IReadOnlyList<SymbolHandle> methods = ownerSym switch
             {
                 ProductTypeSymbol p => p.Methods,
-                MemberProductTypeSymbol mp => mp.Methods,
                 SumTypeSymbol s => s.Methods,
-                MemberSumTypeSymbol ms => ms.Methods,
                 ExtensionSymbol e => e.Methods,
                 _ => []
             };
             string opName = context.GetSymbol(cand.MethodHandle)?.Name.Text ?? string.Empty;
             foreach (var mh in methods)
             {
-                if (context.GetSymbol(mh) is MethodSymbol m &&
+                if (context.GetSymbol(mh) is FunctionSymbol m &&
                     string.Equals(m.Name.Text, opName, System.StringComparison.Ordinal))
                 {
                     return mh;

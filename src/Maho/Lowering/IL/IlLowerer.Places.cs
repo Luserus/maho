@@ -196,7 +196,7 @@ internal sealed partial class IlLowerer
             case IndexExpression idx:
                 {
                     if (res.ResolvedTree.TryGetReference(idx, out var opHandle) &&
-                        opHandle.Kind is SymbolKind.Method or SymbolKind.Function)
+                        opHandle.Kind is SymbolKind.Function or SymbolKind.Function)
                     {
                         place = default;
                         return false; // Overloaded indexer; handled as call in LowerExpr / Assignment
@@ -362,7 +362,6 @@ internal sealed partial class IlLowerer
         FunctionFlags flags = sym switch
         {
             FunctionSymbol fs => fs.Flags,
-            MethodSymbol ms => ms.Flags,
             _ => FunctionFlags.None
         };
 
@@ -388,12 +387,11 @@ internal sealed partial class IlLowerer
     {
         var res = ctx.Resolution;
         if (res.ResolvedTree.TryGetReference(lit, out var litOpHandle) &&
-            litOpHandle.Kind is SymbolKind.Method or SymbolKind.Function)
+            litOpHandle.Kind is SymbolKind.Function or SymbolKind.Function)
         {
             // Custom or intrinsic literal suffix overload — fall through to typed constant for built-in scalars.
             var intr = res.GetSymbol(litOpHandle) switch
             {
-                MethodSymbol ms => ms.IntrinsicSignature,
                 FunctionSymbol fs => fs.IntrinsicSignature,
                 _ => null
             };

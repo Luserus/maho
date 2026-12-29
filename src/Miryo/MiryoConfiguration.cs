@@ -496,7 +496,7 @@ public sealed class MiryoConfiguration
     }
 
     /// <summary> Builds the default template/tool interpolation variable dictionary merged with optional overrides. </summary>
-    private IReadOnlyDictionary<string, string> BuildDefaultVariables(IReadOnlyDictionary<string, string>? overrides, string configDir)
+    private Dictionary<string, string> BuildDefaultVariables(IReadOnlyDictionary<string, string>? overrides, string configDir)
     {
         var vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {

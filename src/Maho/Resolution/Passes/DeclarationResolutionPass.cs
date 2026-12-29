@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using EishoCodec;
 using Maho.Syntax;
 using Maho.Text;
 
@@ -25,6 +26,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
     private ResolutionContext context = null!;
     private Symbol? currentTypeSymbol;
+    private SymbolHandle currentTypeHandle;
     private readonly HashSet<SyntaxNode> resolvedBodies = [];
     private readonly Dictionary<(TypeSyntax, Scope, bool, bool, AliasAllowance), TypeRef> resolvedTypes = [];
     private readonly HashSet<VariableDeclarator> resolvedDeclarators = [];
@@ -51,7 +53,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         resolvedParameters.Clear();
         resolvedVariableAttributes.Clear();
 
-        currentTypeSymbol = context.GetSymbol(callableHandle) is MethodSymbol { Parent: { } parentHandle }
+        currentTypeSymbol = context.GetSymbol(callableHandle) is FunctionSymbol { Parent: { } parentHandle }
             ? context.GetSymbol(parentHandle)
             : null;
 
@@ -86,191 +88,208 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         resolvedParameters.Clear();
         resolvedVariableAttributes.Clear();
 
-        foreach (var attribute in context.AttributeSymbols)
+        for (int i = 0; i < context.AttributeSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(attribute));
+            var attribute = context.AttributeSymbols[i];
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(context.MakeHandle(TableId.AttrDef, i));
             ResolveAttributeDeclaration(attribute, attribute.Syntax);
         }
 
-        foreach (var attribute in context.NestedAttributeSymbols)
+        for (int i = 0; i < context.TypeSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(attribute));
-            ResolveAttributeDeclaration(attribute, attribute.Syntax);
+            var type = context.TypeSymbols[i];
+            var typeHandle = context.MakeHandle(TableId.TypeDef, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(typeHandle);
+            ResolveType(typeHandle, type, type.Syntax);
         }
 
-        foreach (var type in context.TypeSymbols)
+        for (int i = 0; i < context.AliasSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(type));
-            ResolveType(type, type.Syntax);
+            var alias = context.AliasSymbols[i];
+            var aliasHandle = context.MakeHandle(TableId.AliasDef, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(aliasHandle);
+            ResolveAlias(aliasHandle, alias);
         }
 
-        foreach (var type in context.NestedTypeSymbols)
+        for (int i = 0; i < context.FieldSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(type));
-            ResolveType(type, type.Syntax);
-        }
-
-        foreach (var alias in context.AliasSymbols)
-        {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(alias));
-            ResolveAlias(alias);
-        }
-
-        foreach (var field in context.FieldSymbols)
-        {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(field));
+            var field = context.FieldSymbols[i];
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(context.MakeHandle(TableId.FieldDef, i));
             ResolveVariable(field, field.Syntax);
         }
 
-        foreach (var function in context.FunctionSymbols)
+        for (int i = 0; i < context.FunctionSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(function));
-            ResolveFunction(function);
+            var function = context.FunctionSymbols[i];
+            if (!function.IsFreeFunction)
+                continue;
+            var fnHandle = context.MakeHandle(TableId.FuncDef, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(fnHandle);
+            ResolveFunction(fnHandle, function);
         }
 
-        foreach (var procMacro in context.ProcMacroSymbols)
+        for (int i = 0; i < context.ProcMacroSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(procMacro));
-            ResolveProcMacro(procMacro);
+            var procMacro = context.ProcMacroSymbols[i];
+            var pmHandle = context.MakeHandle(SymbolKind.ProcMacro, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(pmHandle);
+            ResolveProcMacro(pmHandle, procMacro);
         }
 
-        foreach (var extension in context.ExtensionSymbols)
+        for (int i = 0; i < context.ExtensionSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(extension));
-            ResolveExtension(extension);
+            var extension = context.ExtensionSymbols[i];
+            var extHandle = context.MakeHandle(TableId.ExtensionDef, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(extHandle);
+            ResolveExtension(extHandle, extension);
         }
 
         // Re-resolve aliases declared inside extensions now that extension TargetTypeRef is known (supports 'self').
-        foreach (var alias in context.AliasSymbols)
+        for (int i = 0; i < context.AliasSymbols.Count; i++)
         {
+            var alias = context.AliasSymbols[i];
             if (alias.ContainingSymbol is { Kind: SymbolKind.Extension } &&
                 alias.Target.IsUnresolved &&
                 alias.Syntax?.Target is not null)
             {
-                context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(alias));
-                ResolveAlias(alias);
+                var aliasHandle = context.MakeHandle(TableId.AliasDef, i);
+                context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(aliasHandle);
+                ResolveAlias(aliasHandle, alias);
             }
         }
 
-        foreach (var method in context.MethodSymbols)
+        for (int i = 0; i < context.FunctionSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(method));
-            ResolveMethod(method);
+            var method = context.FunctionSymbols[i];
+            if (!method.IsMethod && !method.IsLocal)
+                continue;
+            var mHandle = context.MakeHandle(TableId.FuncDef, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(mHandle);
+            ResolveMethod(mHandle, method);
         }
 
-        foreach (var parameter in context.ParameterSymbols)
+        for (int i = 0; i < context.ParameterSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(parameter));
+            var parameter = context.ParameterSymbols[i];
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(context.MakeHandle(TableId.ParamDef, i));
             ResolveParameter(parameter);
         }
 
-        foreach (var global in context.GlobalVariableSymbols)
+        for (int i = 0; i < context.GlobalVariableSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(global));
+            var global = context.GlobalVariableSymbols[i];
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(context.MakeHandle(TableId.GlobalDef, i));
             ResolveVariable(global, global.Syntax);
         }
 
-        foreach (var constant in context.ConstantSymbols)
+        for (int i = 0; i < context.ConstantSymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = constant.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(constant));
+            var constant = context.ConstantSymbols[i];
+            context.CurrentTreeFilePath = constant.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(context.MakeHandle(TableId.ConstDef, i));
             ResolveConstant(constant);
         }
 
         foreach (var local in context.LocalVariableSymbols)
         {
-            context.CurrentTreeFilePath = local.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(local));
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(local);
             ResolveVariable(local, local.Syntax);
         }
 
-        foreach (var property in context.PropertySymbols)
+        for (int i = 0; i < context.PropertySymbols.Count; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(property));
-            ResolveProperty(property);
+            var property = context.PropertySymbols[i];
+            var propHandle = context.MakeHandle(TableId.PropertyDef, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(propHandle);
+            ResolveProperty(propHandle, property);
         }
 
         // Resolve throwaway sink declarations so their signatures and bodies resolve error-free
         foreach (var attribute in context.SinkSymbols.AttributeSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(attribute));
-            ResolveAttributeDeclaration(attribute, attribute.Syntax);
-        }
-
-        foreach (var attribute in context.SinkSymbols.NestedAttributeSymbols)
-        {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(attribute));
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(attribute);
             ResolveAttributeDeclaration(attribute, attribute.Syntax);
         }
 
         foreach (var type in context.SinkSymbols.TypeSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(type));
-            ResolveType(type, type.Syntax);
-        }
-
-        foreach (var type in context.SinkSymbols.NestedTypeSymbols)
-        {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(type));
-            ResolveType(type, type.Syntax);
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(type);
+            SymbolHandle typeHandle = default;
+            foreach (var (h, s) in type.EnclosingScope.Symbols)
+            {
+                if (ReferenceEquals(s, type))
+                {
+                    typeHandle = h;
+                    break;
+                }
+            }
+            ResolveType(typeHandle, type, type.Syntax);
         }
 
         foreach (var alias in context.SinkSymbols.AliasSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(alias));
-            ResolveAlias(alias);
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(alias);
+            SymbolHandle aliasHandle = default;
+            foreach (var (h, s) in alias.EnclosingScope.Symbols)
+            {
+                if (ReferenceEquals(s, alias))
+                {
+                    aliasHandle = h;
+                    break;
+                }
+            }
+            ResolveAlias(aliasHandle, alias);
         }
 
         foreach (var function in context.SinkSymbols.FunctionSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(function));
-            ResolveFunction(function);
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(function);
+            var fnHandle = FindSymbolHandle(function);
+            if (function.IsFreeFunction)
+                ResolveFunction(fnHandle, function);
+            else
+                ResolveMethod(fnHandle, function);
         }
 
         foreach (var procMacro in context.SinkSymbols.ProcMacroSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(procMacro));
-            ResolveProcMacro(procMacro);
-        }
-
-        foreach (var method in context.SinkSymbols.MethodSymbols)
-        {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(method));
-            ResolveMethod(method);
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(procMacro);
+            ResolveProcMacro(FindSymbolHandle(procMacro), procMacro);
         }
 
         foreach (var parameter in context.SinkSymbols.ParameterSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(parameter));
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(parameter);
             ResolveParameter(parameter);
         }
 
         foreach (var global in context.SinkSymbols.GlobalVariableSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(global));
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(global);
             ResolveVariable(global, global.Syntax);
         }
 
         foreach (var constant in context.SinkSymbols.ConstantSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(constant));
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(constant);
             ResolveConstant(constant);
         }
 
         foreach (var field in context.SinkSymbols.FieldSymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(field));
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(field);
             ResolveVariable(field, field.Syntax);
         }
 
         foreach (var local in context.SinkLocalVariableSymbols)
         {
-            context.CurrentTreeFilePath = local.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(local));
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(local);
             ResolveVariable(local, local.Syntax);
         }
 
         foreach (var property in context.SinkSymbols.PropertySymbols)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(property));
-            ResolveProperty(property);
+            context.CurrentTreeFilePath = ResolutionContext.GetSymbolSourceFilePath(property);
+            ResolveProperty(FindSymbolHandle(property), property);
         }
 
         foreach (var tree in context.SyntaxTrees)
@@ -333,28 +352,29 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
-    /// <summary>Resolves top-level statements in <paramref name="root"/> under its synthetic <c>Main</c> function scope.</summary>
+    /// <summary>Resolves top-level statements in <paramref name="root"/> under its synthetic <c>&lt;ModuleInit&gt;</c> function scope.</summary>
     private void ResolveTopLevelStatements(CompilationUnit root)
     {
         var scope = context.GetSyntaxScope(root, context.GlobalScope);
-        SymbolHandle? main = null;
+        SymbolHandle? moduleInit = null;
         Scope statementScope = scope;
 
-        foreach (var function in context.FunctionSymbols)
+        for (int i = 0; i < context.FunctionSymbols.Count; i++)
         {
+            var function = context.FunctionSymbols[i];
             if (function.Syntax is null && ReferenceEquals(function.EnclosingScope, scope))
             {
-                main = ResolutionContext.GetHandle(function);
-                statementScope = GetOwnedScope(function);
+                moduleInit = context.MakeHandle(TableId.FuncDef, i);
+                statementScope = GetOwnedScope(moduleInit.Value, function);
                 break;
             }
         }
 
-        if (main is null)
+        if (moduleInit is null)
             return;
 
         foreach (var member in root.Members)
-            ResolveTopLevel(member, statementScope, main.Value);
+            ResolveTopLevel(member, statementScope, moduleInit.Value);
     }
 
     /// <summary>Recursively resolves top-level block, namespace, expression, return, and <c>goto</c> nodes.</summary>
@@ -403,47 +423,32 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
     }
 
-    /// <summary>Resolves applied attributes and parameter declarations on a nested attribute symbol.</summary>
-    private void ResolveAttributeDeclaration(NestedAttributeSymbol symbol, AttributeSignature? syntax)
-    {
-        if (syntax is null)
-            return;
-
-        symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
-
-        foreach (var handle in symbol.Parameters)
-        {
-            if (context.GetParameterSymbol(handle) is { } parameter)
-                ResolveParameter(parameter);
-        }
-    }
-
     /// <summary>
     /// Resolves attributes, base types, implicit bases, callable requirements, generic constraints/parameters,
     /// and members or variants for a top-level type symbol.
     /// </summary>
-    private void ResolveType(TypeSymbol symbol, TypeDeclaration? syntax)
+    private void ResolveType(SymbolHandle ownerHandle, TypeSymbol symbol, TypeDeclaration? syntax)
     {
         if (syntax is null)
             return;
 
         currentTypeSymbol = symbol;
+        currentTypeHandle = ownerHandle;
 
-        var scope = GetOwnedScope(symbol);
-        var ownerHandle = ResolutionContext.GetHandle(symbol);
+        var scope = GetOwnedScope(ownerHandle, symbol);
         var ownerSelfType = BuildSelfTypeRef(ownerHandle, symbol.Name.Text, symbol.GenericParameters);
         symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
         symbol.BaseTypes = ResolveBaseTypes(syntax.Base, scope, ownerHandle, symbol.Name.Text, isExtension: false, ownerSelfType);
-        ApplyImplicitBases(symbol, syntax);
-        ValidateCallableImplementation(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
+        ApplyImplicitBases(ownerHandle, symbol, syntax);
+        ValidateCallableImplementation(symbol.BaseTypes, ownerHandle, symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
 
-        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ResolutionContext.GetHandle(symbol));
+        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ownerHandle);
         ResolveGenericParameterDeclarations(syntax.Name, symbol.GenericParameters, scope);
 
         if (symbol is ISumTypeSymbol sumType)
-            ResolveSumType(sumType, symbol, syntax, scope);
+            ResolveSumType(ownerHandle, sumType, symbol, syntax, scope);
         else
-            PopulateProductMembers(symbol);
+            PopulateProductMembers(ownerHandle, symbol);
     }
 
     /// <summary>Constructs the self <see cref="TypeRef"/> for a type symbol, including generic parameters when present.</summary>
@@ -473,7 +478,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ? context.GetSymbol(ownerHandle) switch
             {
                 TypeSymbol ots => (true, ots.TypeKind),
-                NestedTypeSymbol onts => (true, onts.TypeKind),
                 _ => (false, TypeKind.Struct)
             }
             : (false, TypeKind.Struct);
@@ -492,7 +496,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             (bool isTypeSym, TypeKind baseKind, TypeFlags baseFlags, string baseDisplayName, TextSpan? baseDeclSpan, SourceText? baseDeclSource) = context.GetSymbol(unwrappedBaseH) switch
             {
                 TypeSymbol ts => (true, ts.TypeKind, ts.Flags, ts.Name.Text, ts.Syntax?.Name.GetSpan(), ts.Syntax?.GetSource()),
-                NestedTypeSymbol nts => (true, nts.TypeKind, nts.Flags, nts.Name.Text, nts.Syntax?.Name.GetSpan(), nts.Syntax?.GetSource()),
                 _ => (false, TypeKind.Struct, TypeFlags.None, "", (TextSpan?)null, (SourceText?)null)
             };
 
@@ -702,30 +705,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     }
 
     /// <summary>Applies implicit base types (<c>Struct</c>, <c>Enum</c>, <c>Class</c>, <c>Object</c>) to a top-level type symbol when applicable.</summary>
-    private void ApplyImplicitBases(TypeSymbol symbol, TypeDeclaration? syntax)
+    private void ApplyImplicitBases(SymbolHandle handle, TypeSymbol symbol, TypeDeclaration? syntax)
     {
-        var handle = ResolutionContext.GetHandle(symbol);
-        switch (symbol.TypeKind)
-        {
-            case TypeKind.Struct:
-                ApplyImplicitStructBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
-                break;
-            case TypeKind.Enum:
-                ApplyImplicitEnumBasesCore(handle, symbol.Name.Text, symbol.BaseTypes, syntax, b => symbol.BaseTypes = b);
-                break;
-            case TypeKind.Union:
-                ApplyImplicitUnionBasesCore(symbol.BaseTypes, b => symbol.BaseTypes = b);
-                break;
-            case TypeKind.Class:
-                ApplyImplicitClassBasesCore(handle, symbol.BaseTypes, b => symbol.BaseTypes = b);
-                break;
-        }
-    }
-
-    /// <summary>Applies implicit base types to a nested type symbol when applicable.</summary>
-    private void ApplyImplicitBases(NestedTypeSymbol symbol, TypeDeclaration? syntax)
-    {
-        var handle = ResolutionContext.GetHandle(symbol);
         switch (symbol.TypeKind)
         {
             case TypeKind.Struct:
@@ -863,7 +844,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             if (b.Handle is not { } bh)
                 return false;
             var ub = context.UnwrapAlias(bh);
-            return context.GetSymbol(ub) is TypeSymbol { TypeKind: TypeKind.Class } or NestedTypeSymbol { TypeKind: TypeKind.Class };
+            return context.GetSymbol(ub) is TypeSymbol { TypeKind: TypeKind.Class };
         });
 
         if (hasExplicitClassBase)
@@ -880,28 +861,15 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// </summary>
     private void ValidateAllLifecycleOperatorCombinations()
     {
-        foreach (var type in context.TypeSymbols)
+        for (int i = 0; i < context.TypeSymbols.Count; i++)
         {
+            var type = context.TypeSymbols[i];
             if (type.Syntax is { } syn && type.TypeKind is not (TypeKind.Trait or TypeKind.Class))
             {
                 ValidateTypeLifecycleCombinations(
                     type.BaseTypes,
                     type.LinearizedBases,
-                    ResolutionContext.GetHandle(type),
-                    type.Name.Text,
-                    syn.Name.GetSpan() ?? default,
-                    syn.GetSource());
-            }
-        }
-
-        foreach (var type in context.NestedTypeSymbols)
-        {
-            if (type.Syntax is { } syn && type.TypeKind is not (TypeKind.Trait or TypeKind.Class))
-            {
-                ValidateTypeLifecycleCombinations(
-                    type.BaseTypes,
-                    type.LinearizedBases,
-                    ResolutionContext.GetHandle(type),
+                    context.MakeHandle(TableId.TypeDef, i),
                     type.Name.Text,
                     syn.Name.GetSpan() ?? default,
                     syn.GetSource());
@@ -935,7 +903,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             if (!bt.IsResolved || bt.Handle is not { } bh)
                 return;
             var ubh = context.UnwrapAlias(bh);
-            if (context.GetSymbol(ubh) is not (TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
+            if (context.GetSymbol(ubh) is not (TypeSymbol { TypeKind: TypeKind.Trait }))
                 return;
             if (!seenIface.Add(ubh))
                 return;
@@ -943,7 +911,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             IReadOnlyList<TypeRef> next = context.GetSymbol(ubh) switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
             foreach (var nb in next)
@@ -1009,7 +976,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         {
             var ubh = context.UnwrapAlias(bh);
             var bSym = context.GetSymbol(ubh);
-            if (bSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
+            if (bSym is TypeSymbol { TypeKind: TypeKind.Trait })
                 continue;
             if (context.DiscoveredIntrinsics.TryGetKind(ubh, out var intrKind) &&
                 intrKind is IntrinsicTypeKind.Struct or IntrinsicTypeKind.Enum)
@@ -1095,11 +1062,12 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             synth.IsCompilerSynthesized = true;
         }
 
-        foreach (var t in context.TypeSymbols)
-            TrySynthesizeForType(t, ResolutionContext.GetHandle(t), t.TypeKind, t.GenericParameters);
+        for (int i = 0; i < context.TypeSymbols.Count; i++)
+        {
+            var t = context.TypeSymbols[i];
+            TrySynthesizeForType(t, context.MakeHandle(TableId.TypeDef, i), t.TypeKind, t.GenericParameters);
+        }
 
-        foreach (var nt in context.NestedTypeSymbols)
-            TrySynthesizeForType(nt, ResolutionContext.GetHandle(nt), nt.TypeKind, nt.GenericParameters);
     }
 
     /// <summary>
@@ -1153,36 +1121,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return false;
     }
 
-    /// <summary>
-    /// Resolves attributes, base types, implicit bases, callable requirements, generic constraints/parameters,
-    /// and members or variants for a nested type symbol.
-    /// </summary>
-    private void ResolveType(NestedTypeSymbol symbol, TypeDeclaration? syntax)
-    {
-        if (syntax is null)
-            return;
-
-        currentTypeSymbol = symbol;
-
-        var scope = GetOwnedScope(symbol);
-        var ownerHandle = ResolutionContext.GetHandle(symbol);
-        var ownerSelfType = BuildSelfTypeRef(ownerHandle, symbol.Name.Text, symbol.GenericParameters);
-        symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
-        symbol.BaseTypes = ResolveBaseTypes(syntax.Base, scope, ownerHandle, symbol.Name.Text, isExtension: false, ownerSelfType);
-        ApplyImplicitBases(symbol, syntax);
-        ValidateCallableImplementation(symbol.BaseTypes, ResolutionContext.GetHandle(symbol), symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
-
-        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ResolutionContext.GetHandle(symbol));
-        ResolveGenericParameterDeclarations(syntax.Name, symbol.GenericParameters, scope);
-
-        if (symbol is ISumTypeSymbol sumType)
-            ResolveSumType(sumType, symbol, syntax, scope);
-        else
-            PopulateProductMembers(symbol);
-    }
-
     /// <summary>Populates members and resolves discriminant, union constituents, and enum variant payloads for a sum type.</summary>
-    private void ResolveSumType(ISumTypeSymbol sumType, Symbol symbol, TypeDeclaration syntax, Scope scope)
+    private void ResolveSumType(SymbolHandle ownerHandle, ISumTypeSymbol sumType, Symbol symbol, TypeDeclaration syntax, Scope scope)
     {
         PopulateSumTypeMembers(sumType, scope);
 
@@ -1208,9 +1148,9 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             if (context.GetEnumVariantSymbol(variantHandle) is { } vSym)
             {
                 if (vSym.ExplicitValue is not null)
-                    ResolveExpression(vSym.ExplicitValue, scope, ResolutionContext.GetHandle(symbol));
+                    ResolveExpression(vSym.ExplicitValue, scope, ownerHandle);
 
-                var variantScope = GetOwnedScope(vSym);
+                var variantScope = GetOwnedScope(variantHandle, vSym);
                 foreach (var paramHandle in vSym.Parameters)
                 {
                     if (context.GetParameterSymbol(paramHandle) is { } pSym && pSym.Syntax is { } pSyntax)
@@ -1226,12 +1166,12 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     }
 
     /// <summary>Resolves generic constraints, generic parameters, and the target type of an alias symbol, verifying constraint compatibility.</summary>
-    private void ResolveAlias(AliasSymbol symbol)
+    private void ResolveAlias(SymbolHandle aliasHandle, AliasSymbol symbol)
     {
         if (symbol.Syntax is null)
             return;
 
-        var scope = GetOwnedScope(symbol);
+        var scope = GetOwnedScope(aliasHandle, symbol);
 
         if (scope.Parent == context.GlobalScope && scope.UsingNamespaces.Count == 0)
         {
@@ -1239,7 +1179,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 scope.UsingNamespaces.Add(childNs);
         }
 
-        ResolveTypeConstraints(symbol.Syntax.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes, ownerHandle: ResolutionContext.GetHandle(symbol));
+        ResolveTypeConstraints(symbol.Syntax.Constraints, symbol.GenericParameters, scope, symbol.SelfOutlivesLifetimes, ownerHandle: aliasHandle);
         ResolveGenericParameterDeclarations(symbol.Syntax.Name, symbol.GenericParameters, scope);
 
         bool isOwnedByTrait = symbol.ContainingSymbol is { } csH &&
@@ -1331,7 +1271,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     private IReadOnlyList<SymbolHandle> GetGenericParameters(SymbolHandle handle) => handle.Kind switch
     {
         SymbolKind.Type => context.GetTypeSymbol(handle)?.GenericParameters ?? [],
-        SymbolKind.NestedType => context.GetNestedTypeSymbol(handle)?.GenericParameters ?? [],
         SymbolKind.Alias => context.GetAliasSymbol(handle)?.GenericParameters ?? [],
         _ => []
     };
@@ -1393,8 +1332,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         }
 
         var candidateSym = context.GetSymbol(unwrappedCandidate);
-        bool candidateIsTrait = candidateSym is TypeSymbol { TypeKind: TypeKind.Trait }
-            or NestedTypeSymbol { TypeKind: TypeKind.Trait };
+        bool candidateIsTrait = candidateSym is TypeSymbol { TypeKind: TypeKind.Trait };
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Object, out var objectH) && unwrappedRequired == objectH)
         {
@@ -1472,7 +1410,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                         {
                             var uc = context.UnwrapAlias(constraintHandle);
                             bool constraintIsNonTraitType = uc.Kind != SymbolKind.GenericParameter &&
-                                context.GetSymbol(uc) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait };
+                                context.GetSymbol(uc) is TypeSymbol { TypeKind: not TypeKind.Trait };
                             bool nextInherited = isInheritedTypeAncestor || (constraintIsNonTraitType && !context.IsSealedConcreteType(uc));
                             if (SatisfiesConstraint(context, constraintHandle, required, visited, nextInherited))
                                 return true;
@@ -1488,24 +1426,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                             if (baseType.IsResolved && baseType.Handle is { } baseHandle)
                             {
                                 var ub = context.UnwrapAlias(baseHandle);
-                                bool baseIsNonTrait = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait };
-                                if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonTrait))
-                                    return true;
-                            }
-                        }
-                    }
-                    if (!isInheritedTypeAncestor && context.HasAnyConformance(candidate, required))
-                        return true;
-                    break;
-                case SymbolKind.NestedType:
-                    if (context.GetNestedTypeSymbol(candidate) is { } nestedTypeSym)
-                    {
-                        foreach (var baseType in nestedTypeSym.BaseTypes)
-                        {
-                            if (baseType.IsResolved && baseType.Handle is { } baseHandle)
-                            {
-                                var ub = context.UnwrapAlias(baseHandle);
-                                bool baseIsNonTrait = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Trait } or NestedTypeSymbol { TypeKind: not TypeKind.Trait };
+                                bool baseIsNonTrait = context.GetSymbol(ub) is TypeSymbol { TypeKind: not TypeKind.Trait };
                                 if (SatisfiesConstraint(context, baseHandle, required, visited, isInheritedTypeAncestor || baseIsNonTrait))
                                     return true;
                             }
@@ -1639,7 +1560,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Class || ts.Flags.HasFlag(TypeFlags.Managed),
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || nts.Flags.HasFlag(TypeFlags.Managed),
             GenericParameterSymbol gp => gp.RequiresManaged(context),
             _ => false
         };
@@ -1658,7 +1578,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Class || ts.Flags.HasFlag(TypeFlags.Managed),
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || nts.Flags.HasFlag(TypeFlags.Managed),
             GenericParameterSymbol gp => gp.RequiresManaged(context) || gp.HasExplicitObject || gp.HasExplicitClass,
             _ => false
         };
@@ -1677,7 +1596,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Class || ts.Flags.HasFlag(TypeFlags.Managed),
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class || nts.Flags.HasFlag(TypeFlags.Managed),
             _ => false
         };
     }
@@ -1704,7 +1622,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind is not (TypeKind.Class or TypeKind.Trait),
-            NestedTypeSymbol nts => nts.TypeKind is not (TypeKind.Class or TypeKind.Trait),
             GenericParameterSymbol gp => gp.RequiresStruct(context) || (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) && gp.Constraints.Any(c => c.Handle is { } ch && SatisfiesConstraint(context, ch, structH, []))),
             _ => true
         };
@@ -1729,7 +1646,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Class,
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Class,
             GenericParameterSymbol gp => gp.HasExplicitClass ||
                 (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Class, out var classH) &&
                  gp.Constraints.Any(c => c.Handle is { } ch && SatisfiesConstraint(context, ch, classH, []))),
@@ -1737,15 +1653,25 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         };
     }
 
+    private static SymbolHandle FindSymbolHandle(Symbol symbol)
+    {
+        foreach (var (h, s) in symbol.EnclosingScope.Symbols)
+        {
+            if (ReferenceEquals(s, symbol))
+                return h;
+        }
+        return default;
+    }
+
     /// <summary>Resolves type constraints, target type, and implemented trait bases for an extension symbol.</summary>
-    private void ResolveExtension(ExtensionSymbol ext)
+    private void ResolveExtension(SymbolHandle extHandle, ExtensionSymbol ext)
     {
         if (ext.Syntax is null)
             return;
 
         if (ext.Syntax.Constraints.Count > 0)
         {
-            ResolveTypeConstraints(ext.Syntax.Constraints, ext.GenericParameters, ext.Scope, ownerHandle: ResolutionContext.GetHandle(ext));
+            ResolveTypeConstraints(ext.Syntax.Constraints, ext.GenericParameters, ext.Scope, ownerHandle: extHandle);
         }
 
         var resolvedTarget = ResolveType(ext.Syntax.TargetType, ext.Scope, allowInference: false, allowAlias: AliasAllowance.All);
@@ -1761,7 +1687,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         if (ext.Syntax.Base is not null)
         {
-            var extHandle = ResolutionContext.GetHandle(ext);
             var resolvedBases = ResolveBaseTypes(ext.Syntax.Base, ext.Scope, extHandle, ext.Name.Text, isExtension: true, ext.TargetTypeRef);
             foreach (var b in resolvedBases)
             {

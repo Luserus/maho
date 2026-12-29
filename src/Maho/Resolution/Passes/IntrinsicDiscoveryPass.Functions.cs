@@ -13,13 +13,15 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// </summary>
     private void DiscoverAndValidateOperatorFunctions()
     {
-        var allMethods = context.MethodSymbols;
+        var allMethods = context.FunctionSymbols;
 
-        foreach (var method in allMethods)
+        for (int mi = 0; mi < allMethods.Count; mi++)
         {
-            if (method.Syntax?.Attributes is not { Count: > 0 } attrLists)
+            var method = allMethods[mi];
+            if (!method.IsMethod || method.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
+            var methodHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, mi);
             foreach (var list in attrLists)
             {
                 foreach (var app in list.Attributes)
@@ -27,7 +29,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                     if (!MatchesAttributeName(app, KnownIntrinsics.OperatorFunctionAttribute, context.DiscoveredOperators.OperatorFunctionAttribute))
                         continue;
 
-                    ValidateAndRegisterOperatorFunction(method, app);
+                    ValidateAndRegisterOperatorFunction(methodHandle, method, app);
                 }
             }
         }
@@ -36,7 +38,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// <summary>
     /// Validates the signature and enclosing trait of an <c>[OperatorFunction]</c>-annotated method and registers it in <see cref="DiscoveredOperators"/>.
     /// </summary>
-    private void ValidateAndRegisterOperatorFunction(MethodSymbol method, AttributeApplication app)
+    private void ValidateAndRegisterOperatorFunction(SymbolHandle methodHandle, FunctionSymbol method, AttributeApplication app)
     {
         if (method.Parent is null)
             return;
@@ -539,7 +541,6 @@ internal sealed partial class IntrinsicDiscoveryPass
             return;
         }
 
-        var methodHandle = ResolutionContext.GetHandle(method);
         var traitHandle = method.Parent.Value;
         context.DiscoveredOperators.Register(opKind, traitHandle, methodHandle, sigSpan, source);
         if (opKind is OperatorKind.Constructor or OperatorKind.ManagedConstructor)
@@ -619,9 +620,10 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// </summary>
     private void DiscoverAndValidateIntrinsicFunctions()
     {
-        foreach (var method in context.MethodSymbols)
+        for (int mi = 0; mi < context.FunctionSymbols.Count; mi++)
         {
-            if (method.Syntax?.Attributes is not { Count: > 0 } attrLists)
+            var method = context.FunctionSymbols[mi];
+            if (!method.IsMethod || method.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
             foreach (var list in attrLists)
@@ -650,7 +652,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
                     method.Flags |= FunctionFlags.Intrinsic;
                     method.IntrinsicSignature = sig;
-                    var methodHandle = ResolutionContext.GetHandle(method);
+                    var methodHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, mi);
                     if (KnownIntrinsics.TryGetIntrinsicFunctionKind(sig.AsSpan(), out var fnKind))
                         context.DiscoveredOperators.RegisterIntrinsicFunction(methodHandle, fnKind);
                     if (method.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var litSuffix))
@@ -659,9 +661,10 @@ internal sealed partial class IntrinsicDiscoveryPass
             }
         }
 
-        foreach (var function in context.FunctionSymbols)
+        for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
         {
-            if (function.Syntax?.Attributes is not { Count: > 0 } attrLists)
+            var function = context.FunctionSymbols[fi];
+            if (!function.IsFreeFunction || function.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
             foreach (var list in attrLists)
@@ -676,7 +679,7 @@ internal sealed partial class IntrinsicDiscoveryPass
 
                     function.Flags |= FunctionFlags.Intrinsic;
                     function.IntrinsicSignature = sig;
-                    var functionHandle = ResolutionContext.GetHandle(function);
+                    var functionHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, fi);
                     if (KnownIntrinsics.TryGetIntrinsicFunctionKind(sig.AsSpan(), out var fnKind))
                         context.DiscoveredOperators.RegisterIntrinsicFunction(functionHandle, fnKind);
                     if (function.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var fnLitSuffix))
@@ -695,14 +698,15 @@ internal sealed partial class IntrinsicDiscoveryPass
         if (constFuncAttr is null)
             return;
 
-        foreach (var method in context.MethodSymbols)
+        for (int mi = 0; mi < context.FunctionSymbols.Count; mi++)
         {
-            if (method.Syntax?.Attributes is not { Count: > 0 } attrLists)
+            var method = context.FunctionSymbols[mi];
+            if (!method.IsMethod || method.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
             bool hasReceiver = !method.Flags.HasFlag(FunctionFlags.Static);
             if (ValidateAndBindConstIntrinsic(
-                attrLists, constFuncAttr, ResolutionContext.GetHandle(method), method.Name.Text,
+                attrLists, constFuncAttr, context.MakeHandle(EishoCodec.TableId.FuncDef, mi), method.Name.Text,
                 method.Flags, method.Parameters, hasReceiver,
                 method.Syntax?.Signature.Identifier.GetSpan(), method.Syntax?.GetSource(),
                 out var sig))
@@ -712,13 +716,14 @@ internal sealed partial class IntrinsicDiscoveryPass
             }
         }
 
-        foreach (var function in context.FunctionSymbols)
+        for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
         {
-            if (function.Syntax?.Attributes is not { Count: > 0 } attrLists)
+            var function = context.FunctionSymbols[fi];
+            if (!function.IsFreeFunction || function.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
             if (ValidateAndBindConstIntrinsic(
-                attrLists, constFuncAttr, ResolutionContext.GetHandle(function), function.Name.Text,
+                attrLists, constFuncAttr, context.MakeHandle(EishoCodec.TableId.FuncDef, fi), function.Name.Text,
                 function.Flags, function.Parameters, hasReceiver: false,
                 function.Syntax?.Signature.Identifier.GetSpan(), function.Syntax?.GetSource(),
                 out var sig))
@@ -816,7 +821,6 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.GetSymbol(handle) switch
         {
             TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
-            NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
             _ => false
         };
 
@@ -825,8 +829,9 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// </summary>
     private void DiscoverAndValidateIntrinsicProperties()
     {
-        foreach (var prop in context.PropertySymbols)
+        for (int pi = 0; pi < context.PropertySymbols.Count; pi++)
         {
+            var prop = context.PropertySymbols[pi];
             if (prop.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
@@ -855,7 +860,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                     prop.IntrinsicSignature = sig;
                     prop.HasBacking = false;
                     if (KnownIntrinsics.TryGetIntrinsicPropertyKind(sig.AsSpan(), out var propKind))
-                        context.DiscoveredOperators.RegisterIntrinsicProperty(ResolutionContext.GetHandle(prop), propKind);
+                        context.DiscoveredOperators.RegisterIntrinsicProperty(context.MakeHandle(EishoCodec.TableId.PropertyDef, pi), propKind);
                 }
             }
         }
@@ -871,8 +876,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         if (constPropAttr is null)
             return;
 
-        foreach (var prop in context.PropertySymbols)
+        for (int pi = 0; pi < context.PropertySymbols.Count; pi++)
         {
+            var prop = context.PropertySymbols[pi];
             if (prop.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
@@ -925,7 +931,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                     prop.GetterFlags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
                     prop.IntrinsicConstSignature = sig;
                     prop.HasBacking = false;
-                    context.DiscoveredOperators.BindConstFunc(ResolutionContext.GetHandle(prop), sig, contract);
+                    context.DiscoveredOperators.BindConstFunc(context.MakeHandle(EishoCodec.TableId.PropertyDef, pi), sig, contract);
                     break;
                 }
             }
@@ -941,8 +947,9 @@ internal sealed partial class IntrinsicDiscoveryPass
         if (macroAttr is null)
             return;
 
-        foreach (var macro in context.MacroSymbols)
+        for (int mi = 0; mi < context.MacroSymbols.Count; mi++)
         {
+            var macro = context.MacroSymbols[mi];
             if (macro.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
@@ -976,15 +983,16 @@ internal sealed partial class IntrinsicDiscoveryPass
                     }
                     else
                     {
-                        context.DiscoveredOperators.RegisterIntrinsicMacro(ResolutionContext.GetHandle(macro), macroKind);
+                        context.DiscoveredOperators.RegisterIntrinsicMacro(context.MakeHandle(SymbolKind.Macro, mi), macroKind);
                     }
                     break;
                 }
             }
         }
 
-        foreach (var procMacro in context.ProcMacroSymbols)
+        for (int pmi = 0; pmi < context.ProcMacroSymbols.Count; pmi++)
         {
+            var procMacro = context.ProcMacroSymbols[pmi];
             if (procMacro.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
@@ -1020,7 +1028,7 @@ internal sealed partial class IntrinsicDiscoveryPass
                     }
                     else
                     {
-                        context.DiscoveredOperators.RegisterIntrinsicMacro(ResolutionContext.GetHandle(procMacro), procMacroKind);
+                        context.DiscoveredOperators.RegisterIntrinsicMacro(context.MakeHandle(SymbolKind.ProcMacro, pmi), procMacroKind);
                     }
                     break;
                 }
@@ -1047,7 +1055,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     private bool ValidateValueReceiverOperator(
         TextSpan sigSpan,
         string fullName,
-        MethodSymbol method,
+        FunctionSymbol method,
         bool isStatic,
         bool hasReceiver,
         int paramCount,
@@ -1158,13 +1166,6 @@ internal sealed partial class IntrinsicDiscoveryPass
             fn.Flags |= ExtractReflectionEffectFlags(fn.Syntax?.Attributes);
             if (fn.IntrinsicSignature is { } sig && sig.StartsWith("Reflection.", StringComparison.Ordinal))
                 fn.Flags |= FunctionFlags.ReflectsReadonly;
-        }
-
-        foreach (var method in context.MethodSymbols)
-        {
-            method.Flags |= ExtractReflectionEffectFlags(method.Syntax?.Attributes);
-            if (method.IntrinsicSignature is { } sig && sig.StartsWith("Reflection.", StringComparison.Ordinal))
-                method.Flags |= FunctionFlags.ReflectsReadonly;
         }
 
         foreach (var prop in context.PropertySymbols)

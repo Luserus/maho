@@ -68,7 +68,7 @@ internal sealed partial class ExpressionResolutionPass
         var accessible = new List<Symbol>(symbols.Count);
         foreach (var cand in symbols)
         {
-            if (cand is MethodSymbol m)
+            if (cand is FunctionSymbol m)
             {
                 if (isExplicitTraitAccess || !m.Flags.HasFlag(FunctionFlags.TraitScoped))
                     accessible.Add(cand);
@@ -118,11 +118,11 @@ internal sealed partial class ExpressionResolutionPass
         var arityViable = new List<(CallableOverloadEntry Entry, int RecvSkip, bool StaticOk, bool GenericOk)>(entries.Count);
         foreach (var entry in entries)
         {
-            if (entry.Symbol is not (FunctionSymbol or MethodSymbol))
+            if (entry.Symbol is not (FunctionSymbol))
                 continue;
 
             var (paramHandles, gpHandles, isStaticMethod) = GetCallableShape(entry.Symbol);
-            bool hasReceiver = entry.Symbol is MethodSymbol && !isStaticMethod && paramHandles.Count > 0 &&
+            bool hasReceiver = entry.Symbol is FunctionSymbol && !isStaticMethod && paramHandles.Count > 0 &&
                 context.GetParameterSymbol(paramHandles[0])?.IsReceiver == true;
 
             bool staticOk = memberAccess is null || (isTypeAccess ? (isStaticMethod || (hasReceiver && argCount >= 1)) : !isStaticMethod);
@@ -150,7 +150,7 @@ internal sealed partial class ExpressionResolutionPass
 
         foreach (var entry in entries)
         {
-            if (entry.Symbol is not (FunctionSymbol or MethodSymbol))
+            if (entry.Symbol is not (FunctionSymbol))
                 continue;
 
             evaluated.Add(EvaluateOverloadCandidate(
@@ -263,7 +263,7 @@ internal sealed partial class ExpressionResolutionPass
             return new OverloadEvaluation(entry, default!, false, false, false, false, false, false, 0, 0, 0, [], [], gpHandles.Count == 0);
         }
 
-        bool hasReceiver = entry.Symbol is MethodSymbol && !isStaticMethod && paramHandles.Count > 0 &&
+        bool hasReceiver = entry.Symbol is FunctionSymbol && !isStaticMethod && paramHandles.Count > 0 &&
             context.GetParameterSymbol(paramHandles[0])?.IsReceiver == true;
         bool staticOk = memberAccess is null || (isTypeAccess ? (isStaticMethod || (hasReceiver && call.Arguments.Count >= 1)) : !isStaticMethod);
 
@@ -272,7 +272,7 @@ internal sealed partial class ExpressionResolutionPass
             ? 1 : 0;
 
         bool mutOk = true;
-        if (memberAccess is not null && !isTypeAccess && hasReceiver && entry.Symbol is MethodSymbol mSym &&
+        if (memberAccess is not null && !isTypeAccess && hasReceiver && entry.Symbol is FunctionSymbol mSym &&
             context.GetParameterSymbol(paramHandles[0]) is { IsReceiver: true } recvParam &&
             IsMutableReceiverKind(recvParam.ReceiverKind))
         {
@@ -363,14 +363,14 @@ internal sealed partial class ExpressionResolutionPass
             }
 
             // Check generic type constraints speculatively (no diagnostics) so e.g. `where T : TraitA` vs `where T : TraitB` disambiguates cleanly.
-            if (genericOk && entry.Symbol is FunctionSymbol or MethodSymbol)
+            if (genericOk && entry.Symbol is FunctionSymbol)
             {
                 var orderedArgs = new List<TypeRef>(gpHandles.Count);
                 for (int i = 0; i < gpHandles.Count; i++)
                     orderedArgs.Add(genericSubst.TryGetValue(gpHandles[i], out var subT) ? subT : TypeRef.Unresolved);
 
                 if (!context.ValidateGenericTypeArgumentConformances(
-                        ResolutionContext.GetHandle(entry.Symbol),
+                        FindHandle(entry.Symbol),
                         [],
                         orderedArgs,
                         scope,
@@ -651,14 +651,13 @@ internal sealed partial class ExpressionResolutionPass
     private (IReadOnlyList<SymbolHandle> Parameters, IReadOnlyList<SymbolHandle> GenericParameters, bool IsStatic) GetCallableShape(Symbol sym) =>
         sym switch
         {
-            FunctionSymbol fn => (fn.Parameters, fn.GenericParameters, true),
-            MethodSymbol m => (m.Parameters, m.GenericParameters, m.Flags.HasFlag(FunctionFlags.Static)),
+            FunctionSymbol fn => (fn.Parameters, fn.GenericParameters, fn.IsFreeFunction || fn.Flags.HasFlag(FunctionFlags.Static)),
             _ => ([], [], true)
         };
 
     /// <summary>Checks whether an unqualified call to <paramref name="sym"/> implicitly binds the enclosing <c>this</c> receiver.</summary>
     private bool IsBoundUnqualifiedCall(Symbol sym) =>
-        sym is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.Static) &&
+        sym is FunctionSymbol m && !m.Flags.HasFlag(FunctionFlags.Static) &&
         m.Parameters.Count > 0 && context.GetParameterSymbol(m.Parameters[0])?.IsReceiver == true;
 
     /// <summary>
@@ -689,7 +688,7 @@ internal sealed partial class ExpressionResolutionPass
     private int GetExpectedArgCountForFallback(Symbol sym, bool isTypeAccess, bool isMemberAccess)
     {
         var (paramHandles, _, isStatic) = GetCallableShape(sym);
-        bool hasRecv = sym is MethodSymbol && !isStatic && paramHandles.Count > 0 &&
+        bool hasRecv = sym is FunctionSymbol && !isStatic && paramHandles.Count > 0 &&
             context.GetParameterSymbol(paramHandles[0])?.IsReceiver == true;
         int skip = ((isMemberAccess && !isTypeAccess && hasRecv) || (!isMemberAccess && hasRecv)) ? 1 : 0;
         return Math.Max(0, paramHandles.Count - skip);

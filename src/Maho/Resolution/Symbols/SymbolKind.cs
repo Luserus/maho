@@ -6,14 +6,12 @@ internal enum SymbolKind : byte
     Alias,
     /// <summary> Namespace container symbol. </summary>
     Namespace,
-    /// <summary> Type declaration symbol. </summary>
-	Attribute,
-    NestedAttribute,
+    /// <summary> Attribute declaration symbol (top-level, nested, or local). </summary>
+    Attribute,
+    /// <summary> Type declaration symbol (top-level, nested, or local). </summary>
     Type,
-    /// <summary> Function declaration symbol. </summary>
-    NestedType,
+    /// <summary> Callable declaration symbol (free function, member method, extension method, or local function). </summary>
     Function,
-    Method,
     /// <summary> Property declaration symbol. </summary>
     Property,
     /// <summary> Function parameter symbol. </summary>

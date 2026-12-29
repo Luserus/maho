@@ -13,7 +13,7 @@ internal sealed partial class SafetyAnalysisPass
     private void ReportUnusedAndRedundantDiagnostics()
     {
         var items = new List<(IReadOnlyList<SymbolHandle> Parameters, IReadOnlyList<LocalVariableSymbol> Locals, FunctionBlockBody Body, bool CheckParams)>(
-            context.FunctionSymbols.Count + context.MethodSymbols.Count);
+            context.FunctionSymbols.Count);
 
         foreach (var fn in context.FunctionSymbols)
         {
@@ -24,27 +24,14 @@ internal sealed partial class SafetyAnalysisPass
                 continue;
             }
 
-            // Skip unused parameter hints on [Export] functions since their ABI signature is fixed.
-            bool checkParams = !fn.Flags.HasFlag(FunctionFlags.Exported);
+            bool checkParams = fn.Parent is null
+                ? !fn.Flags.HasFlag(FunctionFlags.Exported)
+                : !(fn.Flags.HasFlag(FunctionFlags.Override) ||
+                    fn.Flags.HasFlag(FunctionFlags.TraitScoped) ||
+                    fn.ExplicitTraitName is not null ||
+                    (fn.Parent is { } ph && context.GetTypeSymbol(ph) is { TypeKind: TypeKind.Trait }));
+
             items.Add((fn.Parameters, fn.LocalVariables, body, checkParams));
-        }
-
-        foreach (var method in context.MethodSymbols)
-        {
-            if (method.Flags.HasFlag(FunctionFlags.Intrinsic) ||
-                method.Flags.HasFlag(FunctionFlags.Extern) ||
-                method.Syntax?.Body is not FunctionBlockBody body)
-            {
-                continue;
-            }
-
-            bool isTraitOrOverride =
-                method.Flags.HasFlag(FunctionFlags.Override) ||
-                method.Flags.HasFlag(FunctionFlags.TraitScoped) ||
-                method.ExplicitTraitName is not null ||
-                (method.Parent is { } ph && context.GetTypeSymbol(ph) is { TypeKind: TypeKind.Trait });
-
-            items.Add((method.Parameters, method.LocalVariables, body, !isTraitOrOverride));
         }
 
         if (items.Count < ParallelThreshold)
@@ -105,7 +92,7 @@ internal sealed partial class SafetyAnalysisPass
             return sym switch
             {
                 TypeSymbol t => t.ContainingNamespace,
-                FunctionSymbol f => f.ContainingNamespace,
+                FunctionSymbol f => f.Parent is { } mp ? GetSymbolNamespace(context.GetSymbol(mp)) : f.ContainingNamespace,
                 GlobalVariableSymbol g => g.ContainingNamespace,
                 ConstantSymbol c => c.ContainingNamespace,
                 AliasSymbol a => a.ContainingNamespace,
@@ -113,7 +100,6 @@ internal sealed partial class SafetyAnalysisPass
                 MacroSymbol m => m.ContainingNamespace,
                 ProcMacroSymbol pm => pm.ContainingNamespace,
                 ExtensionSymbol ex => ex.EnclosingScope.EnclosingNamespaces.Count > 0 ? ex.EnclosingScope.EnclosingNamespaces[0] : null,
-                MethodSymbol ms when ms.Parent is { } mp => GetSymbolNamespace(context.GetSymbol(mp)),
                 PropertySymbol ps when ps.Parent is { } pp => GetSymbolNamespace(context.GetSymbol(pp)),
                 FieldSymbol fs when fs.Parent is { } fp => GetSymbolNamespace(context.GetSymbol(fp)),
                 EnumVariantSymbol ev => GetSymbolNamespace(context.GetSymbol(ev.ContainingType)),
@@ -195,7 +181,7 @@ internal sealed partial class SafetyAnalysisPass
         foreach (var local in locals)
         {
             if (local.Syntax is { } declSyntax)
-                localByDecl[declSyntax] = ResolutionContext.GetHandle(local);
+                localByDecl[declSyntax] = ResolutionContext.FindHandleInScope(local);
         }
 
         CollectUsageFromLocals(body.Locals, readLocals, readParams, firstEventByLocal, initializedLocals, localByDecl, isTopBlock: true);
@@ -222,7 +208,7 @@ internal sealed partial class SafetyAnalysisPass
             if (string.IsNullOrEmpty(name) || name[0] == '_')
                 continue;
 
-            var handle = ResolutionContext.GetHandle(local);
+            var handle = ResolutionContext.FindHandleInScope(local);
             if (!readLocals.Contains(handle))
             {
                 if (local.Syntax?.Declarator.Identifier.GetSpan() is { } span && span.Length > 0)

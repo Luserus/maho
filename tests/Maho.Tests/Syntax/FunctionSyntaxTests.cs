@@ -92,8 +92,8 @@ public sealed class FunctionSyntaxTests
         var retType = Assert.IsType<SimpleType>(sig.ReturnType);
         Assert.Equal("TOutput", retType.Name.Value);
         Assert.Equal(2, sig.Constraints.Count);
-        Assert.Equal("TInput", sig.Constraints[0].GenericParameter.Name.Value);
-        Assert.Equal("TOutput", sig.Constraints[1].GenericParameter.Name.Value);
+        Assert.Equal("TInput", sig.Constraints[0].GenericParameter!.Name.Value);
+        Assert.Equal("TOutput", sig.Constraints[1].GenericParameter!.Name.Value);
     }
 
     [Fact]

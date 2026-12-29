@@ -223,7 +223,7 @@ public sealed class IsAndVarianceTests
         Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         Assert.DoesNotContain(comp.Diagnostics, d => d.Code == "MH3008");
 
-        var fn = Assert.Single(comp.Context!.MethodSymbols.Cast<Symbol>().Concat(comp.Context.FunctionSymbols), f => f.Name.Text == "BindThinAndFat");
+        var fn = Assert.Single(comp.Context!.FunctionSymbols, f => f.Name.Text == "BindThinAndFat");
         var bindFn = Assert.IsType<FunctionSymbol>(fn);
         var thinVar = Assert.Single(bindFn.LocalVariables, v => v.Name.Text == "thinDog");
         var fatVar = Assert.Single(bindFn.LocalVariables, v => v.Name.Text == "fatDog");

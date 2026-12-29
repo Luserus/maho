@@ -144,15 +144,11 @@ internal sealed class Resolver
     private static void PopulateIncrementalFingerprints(ResolutionContext context)
     {
         var declToHandle = new Dictionary<FunctionDeclaration, SymbolHandle>(ReferenceEqualityComparer.Instance);
-        foreach (var fn in context.FunctionSymbols)
+        for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
         {
+            var fn = context.FunctionSymbols[fi];
             if (fn.Syntax is not null)
-                declToHandle[fn.Syntax] = ResolutionContext.GetHandle(fn);
-        }
-        foreach (var method in context.MethodSymbols)
-        {
-            if (method.Syntax is not null)
-                declToHandle[method.Syntax] = ResolutionContext.GetHandle(method);
+                declToHandle[fn.Syntax] = context.MakeHandle(EishoCodec.TableId.FuncDef, fi);
         }
 
         var fingerprints = new Dictionary<string, Incremental.FileFingerprint>(context.SyntaxTrees.Count, System.StringComparer.Ordinal);
@@ -270,12 +266,12 @@ internal sealed class Resolver
                     return false;
 
                 var sym = cached.GetSymbol(handle);
-                if (sym is not FunctionSymbol and not MethodSymbol)
+                if (sym is not FunctionSymbol and not FunctionSymbol)
                     return false;
 
                 if (sym is FunctionSymbol fn && (fn.Flags.HasFlag(FunctionFlags.Const) || fn.Flags.HasFlag(FunctionFlags.ConstOnly) || fn.Flags.HasFlag(FunctionFlags.Intrinsic) || fn.Flags.HasFlag(FunctionFlags.Extern)))
                     return false;
-                if (sym is MethodSymbol m && (m.Flags.HasFlag(FunctionFlags.Const) || m.Flags.HasFlag(FunctionFlags.ConstOnly) || m.Flags.HasFlag(FunctionFlags.Intrinsic) || m.Flags.HasFlag(FunctionFlags.Extern)))
+                if (sym is FunctionSymbol m && (m.Flags.HasFlag(FunctionFlags.Const) || m.Flags.HasFlag(FunctionFlags.ConstOnly) || m.Flags.HasFlag(FunctionFlags.Intrinsic) || m.Flags.HasFlag(FunctionFlags.Extern)))
                     return false;
 
                 dirtyEntries.Add((tree, newFp, key, newEntry.Declaration, newEntry.BodyHash, oldEntry.BodySpan, sym, handle));
@@ -301,7 +297,7 @@ internal sealed class Resolver
 
         foreach (var entry in dirtyEntries)
         {
-            var oldSyntax = entry.Callable is FunctionSymbol fnOld ? fnOld.Syntax : ((MethodSymbol)entry.Callable).Syntax;
+            var oldSyntax = entry.Callable is FunctionSymbol fnOld ? fnOld.Syntax : ((FunctionSymbol)entry.Callable).Syntax;
             var oldSource = oldSyntax?.Body?.GetSource();
             var oldBodySpan = entry.OldBodySpan;
             var newBody = (FunctionBlockBody)entry.NewDecl.Body!;
@@ -320,14 +316,6 @@ internal sealed class Resolver
                 cached.CurrentTreeFilePath = entry.NewTree.FilePath;
                 discoveryPass.RediscoverSingleBody(cached, entry.Handle, newBody, ownedScope);
                 prepared.Add((entry.NewTree.FilePath, entry.Handle, fn, entry.NewDecl, newBody, ownedScope, fn.ReturnType, fn.Name.Text));
-            }
-            else if (entry.Callable is MethodSymbol method)
-            {
-                method.LocalVariables.Clear();
-                method.Syntax = entry.NewDecl;
-                cached.CurrentTreeFilePath = entry.NewTree.FilePath;
-                discoveryPass.RediscoverSingleBody(cached, entry.Handle, newBody, ownedScope);
-                prepared.Add((entry.NewTree.FilePath, entry.Handle, method, entry.NewDecl, newBody, ownedScope, method.ReturnType, method.Name.Text));
             }
         }
 
@@ -348,12 +336,11 @@ internal sealed class Resolver
             IReadOnlyList<LocalVariableSymbol> itemLocals = item.Callable switch
             {
                 FunctionSymbol fn => fn.LocalVariables,
-                MethodSymbol m => m.LocalVariables,
                 _ => []
             };
             declPass.ResolveSingleBody(cached, item.Handle, item.Body, item.BodyScope, itemLocals);
             exprPass.ResolveSingleBody(cached, item.Handle, item.Body, item.BodyScope, item.ReturnType);
-            visPass.CheckSingleBody(cached, item.Callable, item.Body, item.BodyScope);
+            visPass.CheckSingleBody(cached, item.Handle, item.Callable, item.Body, item.BodyScope);
             constPass.CheckSingleBody(cached, item.Callable, item.Body);
             cfgPass.AnalyzeSingleBody(cached, item.Handle, item.Name, item.ReturnType, item.Decl, item.Body);
             LifetimeAnalysisPass.AnalyzeSingleBody(cached, item.Body, item.BodyScope, item.Handle);

@@ -367,7 +367,7 @@ public sealed class AliasAndReferenceCombinationsTests
         var rParam = compilation.Context.GetParameterSymbol(fn.Parameters[0])!;
         var sLocal = Assert.Single(fn.LocalVariables, v => v.Name.Text == "s");
         var container = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Container");
-        var containerHandle = ResolutionContext.GetHandle(container);
+        var containerHandle = ResolutionContext.FindHandleInScope(container);
         var faField = Assert.Single(compilation.Context.FieldSymbols, f => f.Parent == containerHandle && f.Name.ToString() == "fa");
 
         var sAlias = Assert.IsType<AliasSemanticType>(sLocal.Type.SpecialType);
@@ -390,7 +390,7 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.Empty(neverSymbol.BaseTypes);
 
         var structSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
-        var structHandle = ResolutionContext.GetHandle(structSymbol);
+        var structHandle = ResolutionContext.FindHandleInScope(structSymbol);
         Assert.DoesNotContain(neverSymbol.BaseTypes, b => b.Handle == structHandle);
     }
 
@@ -514,7 +514,7 @@ public sealed class AliasAndReferenceCombinationsTests
 
         var charSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Char");
         var structSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
-        var structHandle = ResolutionContext.GetHandle(structSymbol);
+        var structHandle = ResolutionContext.FindHandleInScope(structSymbol);
         Assert.Contains(charSymbol.BaseTypes, b => b.Handle == structHandle);
     }
 
@@ -543,8 +543,8 @@ public sealed class AliasAndReferenceCombinationsTests
         var structSym = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
         var enumSym = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Enum");
 
-        var structHandle = ResolutionContext.GetHandle(structSym);
-        var enumHandle = ResolutionContext.GetHandle(enumSym);
+        var structHandle = ResolutionContext.FindHandleInScope(structSym);
+        var enumHandle = ResolutionContext.FindHandleInScope(enumSym);
 
         Assert.Contains(strSym.BaseTypes, b => b.Handle == structHandle);
         Assert.NotNull(sliceSym);

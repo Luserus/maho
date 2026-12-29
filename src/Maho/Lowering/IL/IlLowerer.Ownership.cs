@@ -60,7 +60,7 @@ internal sealed partial class IlLowerer
         }
 
         if (dst.RootKind == EilPlaceRootKind.Var && dst.Projections is { Length: > 0 } &&
-            dstType.Handle is { } h && s.Ctx.Resolution.GetTypeSymbol(h) is { TypeKind: Maho.Resolution.TypeKind.Class })
+            dstType.Handle is { } h && s.Ctx.Resolution.GetTypeSymbol(h) is { TypeKind: TypeKind.Class })
         {
             s.Body.EmitGcWriteBarrier(bb, dst, rhs);
         }

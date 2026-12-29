@@ -168,7 +168,7 @@ public sealed class DynSyntaxTests
     public void DynTypeRef_PropertiesAndSizedness()
     {
         var ctx = Compilation.FromSource("").Context;
-        var targetType = TypeRef.Resolved((SymbolKind.Type, new SymbolID(42)));
+        var targetType = TypeRef.Resolved(new SymbolHandle(SymbolKind.Type, 42));
         var dynRef = TypeRef.Dyn(targetType);
 
         Assert.True(dynRef.IsDyn);

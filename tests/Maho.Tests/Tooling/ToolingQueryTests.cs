@@ -1573,7 +1573,7 @@ public class ToolingQueryTests : IDisposable
         Assert.False(appComp.HasErrors, string.Join("\n", appComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
 
         // 1. Semantically, literal functions have 0 runtime parameters and a compile-time generic parameter.
-        var kmMethod = Assert.Single(appComp.Context.MethodSymbols, static m => m.Name.Text == "km");
+        var kmMethod = Assert.Single(appComp.Context.FunctionSymbols, static m => m.Name.Text == "km");
         Assert.Empty(kmMethod.Parameters);
         var kmGpHandle = Assert.Single(kmMethod.GenericParameters);
         var kmGp = appComp.Context.GetGenericParameterSymbol(kmGpHandle);
@@ -1583,7 +1583,7 @@ public class ToolingQueryTests : IDisposable
         var kmFnType = Assert.IsType<FunctionSemanticType>(kmMethod.Type.SpecialType);
         Assert.Empty(kmFnType.ParameterTypes);
 
-        var strLitMethod = Assert.Single(stdComp.Context.MethodSymbols, static m => m.Flags.HasFlag(FunctionFlags.Literal) && m.Name.Text == "s");
+        var strLitMethod = Assert.Single(stdComp.Context.FunctionSymbols, static m => m.Flags.HasFlag(FunctionFlags.Literal) && m.Name.Text == "s");
         Assert.Empty(strLitMethod.Parameters);
         var strGp = stdComp.Context.GetGenericParameterSymbol(Assert.Single(strLitMethod.GenericParameters));
         Assert.Equal(GenericParameterKind.Str, strGp!.ParameterKind);

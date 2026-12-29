@@ -253,8 +253,8 @@ internal sealed class SemanticTokenClassifier
             case FunctionSignature sig:
                 ClassifyModifierTokens(sig.PreModifiers);
                 AddToken(sig.FuncKeyword, "keyword", priority: 110);
-                bool isMethod = model.GetSymbol(sig) is MethodSymbol ||
-                                context.MethodSymbols.Any(m => m.Syntax != null && ReferenceEquals(m.Syntax.Signature, sig));
+                bool isMethod = model.GetSymbol(sig) is FunctionSymbol { IsMethod: true } ||
+                                context.FunctionSymbols.Any(m => m.IsMethod && m.Syntax != null && ReferenceEquals(m.Syntax.Signature, sig));
                 bool isStaticFn = sig.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
                 var fnMods = BuildDeclarationModifiers(isStatic: isStaticFn, isDefaultLib: sig.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Intrinsic));
                 EmitDeclarationNamed(sig.Identifier, isMethod ? "method" : "function", fnMods);
@@ -1211,12 +1211,10 @@ internal sealed class SemanticTokenClassifier
     {
         string tokenType = handle.Kind switch
         {
-            SymbolKind.Function => "function",
-            SymbolKind.Method => "method",
-            SymbolKind.Type or SymbolKind.NestedType => symbol switch
+            SymbolKind.Function => symbol is FunctionSymbol { IsMethod: true } ? "method" : "function",
+            SymbolKind.Type => symbol switch
             {
                 TypeSymbol t => ClassifyTypeKind(t.TypeKind),
-                NestedTypeSymbol nt => ClassifyTypeKind(nt.TypeKind),
                 _ => "type"
             },
             SymbolKind.GenericParameter => "typeParameter",
@@ -1229,7 +1227,7 @@ internal sealed class SemanticTokenClassifier
             SymbolKind.Field or SymbolKind.Property => "property",
             SymbolKind.EnumVariant => "enumMember",
             SymbolKind.Macro or SymbolKind.ProcMacro => "macro",
-            SymbolKind.Attribute or SymbolKind.NestedAttribute => "decorator",
+            SymbolKind.Attribute => "decorator",
             SymbolKind.Label => "label",
             _ => "variable"
         };
@@ -1247,7 +1245,6 @@ internal sealed class SemanticTokenClassifier
         bool isStatic = symbol switch
         {
             FunctionSymbol f => f.Flags.HasFlag(FunctionFlags.Static),
-            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.Static),
             FieldSymbol fld => fld.Flags.HasFlag(VariableFlags.Static),
             PropertySymbol p => p.Flags.HasFlag(FunctionFlags.Static),
             GlobalVariableSymbol g => g.Flags.HasFlag(VariableFlags.Static),
@@ -1268,13 +1265,13 @@ internal sealed class SemanticTokenClassifier
         return (tokenType, mods);
     }
 
-    /// <summary> Maps a semantic <see cref="Resolution.TypeKind"/> to its semantic token type name. </summary>
-    private static string ClassifyTypeKind(Resolution.TypeKind kind) => kind switch
+    /// <summary> Maps a semantic <see cref="TypeKind"/> to its semantic token type name. </summary>
+    private static string ClassifyTypeKind(TypeKind kind) => kind switch
     {
-        Resolution.TypeKind.Struct => "struct",
-        Resolution.TypeKind.Class => "class",
-        Resolution.TypeKind.Trait => "interface",
-        Resolution.TypeKind.Enum => "enum",
+        TypeKind.Struct => "struct",
+        TypeKind.Class => "class",
+        TypeKind.Trait => "interface",
+        TypeKind.Enum => "enum",
         _ => "type"
     };
 

@@ -13,7 +13,7 @@ public sealed class LifetimeAnalysisTests
             """);
 
         var function = Assert.Single(compilation.Context.FunctionSymbols, f => f.Name.Text == "Read");
-        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.GetHandle(function), out var facts));
+        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.FindHandleInScope(function), out var facts));
         var parameter = compilation.Context.GetParameterSymbol(Assert.Single(function.Parameters))!;
         Assert.Contains(facts!.Body.Entry.Statements, statement =>
             statement.Kind == OwnershipStatementKind.Assign && ReferenceEquals(statement.Place.Root, parameter));
@@ -195,7 +195,7 @@ public sealed class LifetimeAnalysisTests
             """);
 
         var function = Assert.Single(compilation.Context.FunctionSymbols, f => f.Name.Text == "Consume");
-        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.GetHandle(function), out var facts));
+        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.FindHandleInScope(function), out var facts));
         Assert.Contains(facts!.Body.Entry.Statements, statement => statement.Kind == OwnershipStatementKind.Drop);
     }
 
@@ -406,12 +406,12 @@ public sealed class LifetimeAnalysisTests
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         var function = Assert.Single(compilation.Context.FunctionSymbols, f => f.Name.Text == "Test");
-        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.GetHandle(function), out var facts));
+        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.FindHandleInScope(function), out var facts));
 
         var fieldA = Assert.Single(compilation.Context.FieldSymbols, f => f.Name.Text == "a");
         var fieldB = Assert.Single(compilation.Context.FieldSymbols, f => f.Name.Text == "b");
-        var handleA = ResolutionContext.GetHandle(fieldA);
-        var handleB = ResolutionContext.GetHandle(fieldB);
+        var handleA = ResolutionContext.FindHandleInScope(fieldA);
+        var handleB = ResolutionContext.FindHandleInScope(fieldB);
 
         var allDrops = facts!.Body.Blocks.SelectMany(b => b.Statements)
             .Where(s => s.Kind == OwnershipStatementKind.Drop)

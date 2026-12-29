@@ -57,13 +57,13 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
     {
         var items = new List<WorkItem>(
             context.FunctionSymbols.Count +
-            context.MethodSymbols.Count +
             context.ResolvedTree.ResolvedLambdas.Count +
             context.PropertySymbols.Count +
             context.GlobalVariableSymbols.Count);
 
-        foreach (var function in context.FunctionSymbols)
+        for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
         {
+            var function = context.FunctionSymbols[fi];
             if (function.Flags.HasFlag(FunctionFlags.Intrinsic) || function.Syntax?.Body is FunctionEmptyBody)
                 continue;
             if (function.Syntax?.Body is { } body)
@@ -71,25 +71,9 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
                 items.Add(new WorkItem
                 {
                     Kind = WorkItemKind.Callable,
-                    Handle = ResolutionContext.GetHandle(function),
+                    Handle = context.MakeHandle(EishoCodec.TableId.FuncDef, fi),
                     BodySyntax = body,
                     Scope = context.GetSyntaxScope(body, function.EnclosingScope)
-                });
-            }
-        }
-
-        foreach (var method in context.MethodSymbols)
-        {
-            if (method.Flags.HasFlag(FunctionFlags.Intrinsic) || method.Syntax?.Body is FunctionEmptyBody)
-                continue;
-            if (method.Syntax?.Body is { } body)
-            {
-                items.Add(new WorkItem
-                {
-                    Kind = WorkItemKind.Callable,
-                    Handle = ResolutionContext.GetHandle(method),
-                    BodySyntax = body,
-                    Scope = context.GetSyntaxScope(body, method.EnclosingScope)
                 });
             }
         }
