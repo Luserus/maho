@@ -1220,10 +1220,16 @@ public sealed partial class SemanticModel
     private static bool IsInsideAttributeBracketBeforeDollar(SourceText source, int dollarOffset)
     {
         int i = dollarOffset - 1;
-        while (i >= 0 && char.IsWhiteSpace(source[i]))
+        while (i >= 0 && IsAsciiWhiteSpace(source[i]))
             i--;
-        return i >= 0 && (source[i] == '[' || source[i] == ',');
+        return i >= 0 && (source[i] == (byte)'[' || source[i] == (byte)',');
     }
+
+    private static bool IsAsciiWhiteSpace(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
+
+    private static bool IsIdentifierByte(byte b) =>
+        (b >= (byte)'a' && b <= (byte)'z') || (b >= (byte)'A' && b <= (byte)'Z') ||
+        (b >= (byte)'0' && b <= (byte)'9') || b == (byte)'_' || b >= 0x80;
 
     /// <summary> Checks whether <paramref name="offset"/> is positioned inside a <c>[$Derive(...)]</c> argument list. </summary>
     private static bool IsInsideDeriveAttributeArgs(SourceText source, int offset)
@@ -1232,30 +1238,29 @@ public sealed partial class SemanticModel
         int i = offset - 1;
         while (i >= 0)
         {
-            char c = source[i];
-            if (c == ')') parenDepth++;
-            else if (c == '(')
+            byte c = source[i];
+            if (c == (byte)')') parenDepth++;
+            else if (c == (byte)'(')
             {
                 if (parenDepth == 0)
                 {
                     int end = i;
-                    while (end > 0 && (source[end - 1] == ' ' || source[end - 1] == '\t'))
+                    while (end > 0 && (source[end - 1] == (byte)' ' || source[end - 1] == (byte)'\t'))
                         end--;
                     int start = end;
-                    while (start > 0 && IsIdentifierChar(source[start - 1]))
+                    while (start > 0 && IsIdentifierByte(source[start - 1]))
                         start--;
-                    string attrName = start < end ? source.ToString(new TextSpan(start, end - start)) : "";
-                    if (attrName != "Derive")
+                    if (start >= end || !source.AsSpan(start, end - start).SequenceEqual("Derive"u8))
                         return false;
-                    if (start > 0 && source[start - 1] == '$')
+                    if (start > 0 && source[start - 1] == (byte)'$')
                         start--;
-                    while (start > 0 && char.IsWhiteSpace(source[start - 1]))
+                    while (start > 0 && IsAsciiWhiteSpace(source[start - 1]))
                         start--;
-                    return start > 0 && (source[start - 1] == '[' || source[start - 1] == ',');
+                    return start > 0 && (source[start - 1] == (byte)'[' || source[start - 1] == (byte)',');
                 }
                 parenDepth--;
             }
-            else if (c is ';' or '{' or '}' or ']')
+            else if (c is (byte)';' or (byte)'{' or (byte)'}' or (byte)']')
             {
                 return false;
             }
@@ -1478,12 +1483,12 @@ public sealed partial class SemanticModel
         if (probeOffset < 0 || probeOffset >= text.Length)
             return false;
 
-        char last = text[probeOffset];
-        if (last == '"')
+        byte last = text[probeOffset];
+        if (last == (byte)'"')
         {
             int backslashes = 0;
             int j = probeOffset - 1;
-            while (j >= 0 && text[j] == '\\')
+            while (j >= 0 && text[j] == (byte)'\\')
             {
                 backslashes++;
                 j--;
@@ -1496,26 +1501,26 @@ public sealed partial class SemanticModel
             return false;
         }
 
-        if (last == '\'')
+        if (last == (byte)'\'')
         {
             kind = CompileTimeLiteralKind.Char;
             return true;
         }
 
-        if (!char.IsAsciiDigit(last))
+        if (last < (byte)'0' || last > (byte)'9')
             return false;
 
         int i = probeOffset;
         bool hasInternalDot = false;
         while (i > 0)
         {
-            char prev = text[i - 1];
-            if (char.IsAsciiDigit(prev) || prev == '_' || prev is 'x' or 'X' or 'b' or 'B' or 'o' or 'O' ||
-                (prev >= 'a' && prev <= 'f') || (prev >= 'A' && prev <= 'F'))
+            byte prev = text[i - 1];
+            if ((prev >= (byte)'0' && prev <= (byte)'9') || prev == (byte)'_' || prev is (byte)'x' or (byte)'X' or (byte)'b' or (byte)'B' or (byte)'o' or (byte)'O' ||
+                (prev >= (byte)'a' && prev <= (byte)'f') || (prev >= (byte)'A' && prev <= (byte)'F'))
             {
                 i--;
             }
-            else if (prev == '.' && i - 2 >= 0 && char.IsAsciiDigit(text[i - 2]))
+            else if (prev == (byte)'.' && i - 2 >= 0 && text[i - 2] >= (byte)'0' && text[i - 2] <= (byte)'9')
             {
                 hasInternalDot = true;
                 i--;
@@ -1526,7 +1531,7 @@ public sealed partial class SemanticModel
             }
         }
 
-        if (i > 0 && IsIdentifierChar(text[i - 1]))
+        if (i > 0 && IsIdentifierByte(text[i - 1]))
             return false;
 
         kind = hasInternalDot ? CompileTimeLiteralKind.Float : CompileTimeLiteralKind.Int;

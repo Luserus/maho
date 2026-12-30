@@ -97,13 +97,11 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         var elidedFnRet = symbol.ReturnType;
-        bool hasExplicitFnLt = symbol.GenericParameters.Any(h => context.GetGenericParameterSymbol(h)?.ParameterKind == GenericParameterKind.Lifetime);
+        bool hasExplicitFnLt = HasExplicitLifetimeGenericParameter(symbol.GenericParameters);
         context.ApplySignatureLifetimeElision(
             symbol.Parameters,
             ref elidedFnRet,
-            symbol.Syntax.Signature.Identifier.GetSpan() ?? symbol.Syntax.GetSpan() ?? default,
-            symbol.Name.Text,
-            symbol.Syntax.GetSource(),
+            symbol,
             reportAmbiguousElision: (!symbol.Flags.HasFlag(FunctionFlags.Intrinsic) && symbol.Syntax.Body is not FunctionEmptyBody) || hasExplicitFnLt);
         symbol.ReturnType = elidedFnRet;
 
@@ -149,6 +147,17 @@ internal sealed partial class DeclarationResolutionPass
 
         if (symbol.Syntax?.Body is not null)
             ResolveBodyOnce(symbol.Syntax.Body, scope, fnHandle);
+    }
+
+    /// <summary>Returns whether any generic parameter in <paramref name="genericParameters"/> is a lifetime parameter.</summary>
+    private bool HasExplicitLifetimeGenericParameter(IReadOnlyList<SymbolHandle> genericParameters)
+    {
+        for (int i = 0; i < genericParameters.Count; i++)
+        {
+            if (context.GetGenericParameterSymbol(genericParameters[i])?.ParameterKind == GenericParameterKind.Lifetime)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Determines whether <paramref name="type"/> resolves to the specified intrinsic type.</summary>
@@ -219,13 +228,11 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         var elidedMethodRet = symbol.ReturnType;
-        bool hasExplicitMethodLt = symbol.GenericParameters.Any(h => context.GetGenericParameterSymbol(h)?.ParameterKind == GenericParameterKind.Lifetime);
+        bool hasExplicitMethodLt = HasExplicitLifetimeGenericParameter(symbol.GenericParameters);
         context.ApplySignatureLifetimeElision(
             symbol.Parameters,
             ref elidedMethodRet,
-            symbol.Syntax.Signature.Identifier.GetSpan() ?? symbol.Syntax.GetSpan() ?? default,
-            symbol.Name.Text,
-            symbol.Syntax.GetSource(),
+            symbol,
             reportAmbiguousElision: (!symbol.Flags.HasFlag(FunctionFlags.Intrinsic) && symbol.Syntax.Body is not FunctionEmptyBody) || hasExplicitMethodLt);
         symbol.ReturnType = elidedMethodRet;
 
@@ -249,14 +256,7 @@ internal sealed partial class DeclarationResolutionPass
             ? TypeRef.Method(symbol.ReturnType, fnParamTypes)
             : TypeRef.Function(symbol.ReturnType, fnParamTypes);
         bool isParentTrait = (parentSym as TypeSymbol)?.TypeKind == TypeKind.Trait;
-        bool isParentIntrinsic = false;
-        if (symbol.Parent is { } pHandle)
-        {
-            foreach (var (_, h) in context.DiscoveredIntrinsics.All)
-            {
-                if (h == pHandle) { isParentIntrinsic = true; break; }
-            }
-        }
+        bool isParentIntrinsic = symbol.Parent is { } pHandle && context.DiscoveredIntrinsics.IsIntrinsicType(pHandle);
 
         if (!isParentTrait && !isParentIntrinsic && context.DiscoveredIntrinsics.IntrinsicTypeAttribute is not null)
         {
@@ -456,18 +456,13 @@ internal sealed partial class DeclarationResolutionPass
 
     /// <summary>Resolves the type, attributes, and initializer of a global variable symbol.</summary>
     private void ResolveVariable(GlobalVariableSymbol symbol, VariableDeclaration? syntax) =>
-        ResolveVariableCore(symbol, syntax, value => symbol.Type = value, value => symbol.Attributes = value, allowInference: true);
+        ResolveVariableCore(symbol, syntax, inManagedParent: false, allowInference: true);
 
     /// <summary>Resolves the type and attributes of a field symbol without type inference.</summary>
     private void ResolveVariable(FieldSymbol symbol, VariableDeclaration? syntax)
     {
         bool inManagedParent = symbol.Parent is { } ph && DeclarationResolutionPass.IsManagedHandle(context, ph);
-        ResolveVariableCore(
-            symbol,
-            syntax,
-            value => symbol.Type = inManagedParent ? NormalizeManagedFieldLifetimes(value) : value,
-            value => symbol.Attributes = value,
-            allowInference: false);
+        ResolveVariableCore(symbol, syntax, inManagedParent, allowInference: false);
     }
 
     private static TypeRef NormalizeManagedFieldLifetimes(TypeRef type) => type.SpecialType switch
@@ -487,7 +482,7 @@ internal sealed partial class DeclarationResolutionPass
 
     /// <summary>Resolves the type, attributes, and initializer of a local variable symbol.</summary>
     private void ResolveVariable(LocalVariableSymbol symbol, VariableDeclaration? syntax) =>
-        ResolveVariableCore(symbol, syntax, value => symbol.Type = value, value => symbol.Attributes = value, allowInference: true);
+        ResolveVariableCore(symbol, syntax, inManagedParent: false, allowInference: true);
 
     /// <summary>Resolves the declared type and attributes of a constant symbol.</summary>
     private void ResolveConstant(ConstantSymbol symbol)
@@ -504,11 +499,41 @@ internal sealed partial class DeclarationResolutionPass
         symbol.Attributes = ResolveAttributes(syntax.Attributes, constScope);
     }
 
+    private static bool HasModifierKind(IReadOnlyList<Token> modifiers, MatchingKeywordKind kind)
+    {
+        for (int i = 0; i < modifiers.Count; i++)
+        {
+            if (modifiers[i].MatchingKind == kind)
+                return true;
+        }
+        return false;
+    }
+
+    private static void SetVariableAttributes(Symbol symbol, List<SymbolHandle> attributes)
+    {
+        switch (symbol)
+        {
+            case GlobalVariableSymbol g: g.Attributes = attributes; break;
+            case FieldSymbol f: f.Attributes = attributes; break;
+            case LocalVariableSymbol l: l.Attributes = attributes; break;
+        }
+    }
+
+    private static void SetVariableType(Symbol symbol, TypeRef type, bool inManagedParent)
+    {
+        switch (symbol)
+        {
+            case GlobalVariableSymbol g: g.Type = type; break;
+            case FieldSymbol f: f.Type = inManagedParent ? NormalizeManagedFieldLifetimes(type) : type; break;
+            case LocalVariableSymbol l: l.Type = type; break;
+        }
+    }
+
     /// <summary>
     /// Shared variable resolution helper that resolves attributes, declared or destructured types,
     /// alias initialization constraints, and initializer expressions.
     /// </summary>
-    private void ResolveVariableCore(Symbol symbol, VariableDeclaration? syntax, Action<TypeRef> setType, Action<List<SymbolHandle>> setAttributes, bool allowInference = false)
+    private void ResolveVariableCore(Symbol symbol, VariableDeclaration? syntax, bool inManagedParent, bool allowInference = false)
     {
         if (syntax is null)
             return;
@@ -521,9 +546,9 @@ internal sealed partial class DeclarationResolutionPass
             attributeHandles = ResolveAttributes(syntax.Attributes, varScope);
             resolvedVariableAttributes[(syntax, varScope)] = attributeHandles;
         }
-        setAttributes(attributeHandles);
+        SetVariableAttributes(symbol, attributeHandles);
 
-        bool isUntagged = syntax.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Untagged) ||
+        bool isUntagged = HasModifierKind(syntax.Modifiers, MatchingKeywordKind.Untagged) ||
                           (symbol is FieldSymbol fs && fs.Flags.HasFlag(VariableFlags.Untagged)) ||
                           (symbol is LocalVariableSymbol ls && ls.Flags.HasFlag(VariableFlags.Untagged)) ||
                           (symbol is GlobalVariableSymbol gs && gs.Flags.HasFlag(VariableFlags.Untagged));
@@ -532,7 +557,15 @@ internal sealed partial class DeclarationResolutionPass
         bool isTupleDestructuring = syntax.Declarator.Identifier is TupleName;
         if (isTupleDestructuring && syntax.Declarator.Identifier is TupleName tupleDeclarator && syntax.Type is TupleType tupleType)
         {
-            var matchedElement = tupleType.Elements.FirstOrDefault(e => e.Name != null && context.GetScopedSymbolName(new SimpleName(e.Name)).Last == symbol.Name);
+            TupleTypeElement? matchedElement = null;
+            foreach (var e in tupleType.Elements)
+            {
+                if (e.Name != null && context.GetScopedSymbolName(new SimpleName(e.Name)).Last == symbol.Name)
+                {
+                    matchedElement = e;
+                    break;
+                }
+            }
             if (matchedElement is null)
             {
                 for (int ti = 0; ti < tupleDeclarator.Elements.Count && ti < tupleType.Elements.Count; ti++)
@@ -577,17 +610,17 @@ internal sealed partial class DeclarationResolutionPass
         }
         if (isUntagged)
             actualType = TypeRef.Untagged(actualType);
-        setType(actualType);
+        SetVariableType(symbol, actualType, inManagedParent);
 
         bool isInferred = actualType.IsInferred;
 
         var declarator = syntax.Declarator;
         if (actualType.SpecialType is AliasSemanticType aliasSym)
         {
-            if (syntax.Modifiers.Any(m => m.MatchingKind == MatchingKeywordKind.Mut))
+            if (HasModifierKind(syntax.Modifiers, MatchingKeywordKind.Mut))
             {
                 actualType = TypeRef.Alias(aliasSym.TargetType, isMutable: true, lifetime: aliasSym.Lifetime, isUnsafe: aliasSym.IsUnsafe, isRValue: aliasSym.IsRValue);
-                setType(actualType);
+                SetVariableType(symbol, actualType, inManagedParent);
             }
 
             if (declarator.Initializer?.Initializer is null)

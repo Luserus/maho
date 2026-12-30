@@ -374,7 +374,8 @@ internal sealed partial class SymbolDiscoveryPass
         symbol.Parent = containingSymbol;
         symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const;
         context.ResolvedTree.AddReference(declaration, constHandle);
-        DiscoverBlockExpressions(declaration.Value, scope, containingSymbol, containingMethod);
+        if (declaration.Value is not null)
+            DiscoverBlockExpressions(declaration.Value, scope, containingSymbol, containingMethod);
     }
 
     /// <summary>

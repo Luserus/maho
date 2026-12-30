@@ -703,11 +703,12 @@ public sealed class LlvmFunctionEmitter
                         ir.Line($"{unwrapped} = extractvalue {retTy.LlvmType} {retVal}, 0");
                         retVal = unwrapped;
                     }
-                    else if (retTy.LlvmType.StartsWith("{ i32, ", StringComparison.Ordinal) && expected is "i8" or "i16" or "i32" or "i64")
+                    else if (LlvmFunctionEmitter.TryParseTaggedEnum(retTy, out string retTagTy, out _, out _, out _, out _, out _) &&
+                             expected is "i8" or "i16" or "i32" or "i64")
                     {
                         string disc = nextTemp();
                         ir.Line($"{disc} = extractvalue {retTy.LlvmType} {retVal}, 0");
-                        retVal = expected == "i32" ? disc : EmitIntCoerce(ir, disc, "i32", expected, nextTemp);
+                        retVal = expected == retTagTy ? disc : EmitIntCoerce(ir, disc, retTagTy, expected, nextTemp);
                     }
                     else if (TryConvertTaggedEnumLayout(ir, retVal, retTy, curSig.ReturnType, nextTemp, out string convertedRet))
                     {
@@ -729,12 +730,13 @@ public sealed class LlvmFunctionEmitter
                         ir.Line($"{cast} = inttoptr {retTy.LlvmType} {retVal} to ptr");
                         retVal = cast;
                     }
-                    else if (retTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) &&
-                             expected.StartsWith("{ i32, [", StringComparison.Ordinal))
+                    else if (LlvmFunctionEmitter.TryParseTaggedEnum(retTy, out _, out _, out bool retIsRaw, out _, out _, out _) && retIsRaw &&
+                             LlvmFunctionEmitter.TryParseTaggedEnum(curSig.ReturnType, out _, out _, out bool expIsRaw, out _, out _, out _) && expIsRaw)
                     {
                         int bufSize = Math.Max(retTy.Size, curSig.ReturnType.Size);
+                        int bufAlign = Math.Max(retTy.Align, curSig.ReturnType.Align);
                         string tmpBuf = nextTemp();
-                        EmitEntryAlloca(tmpBuf, $"[{bufSize} x i8]", 4);
+                        EmitEntryAlloca(tmpBuf, $"[{bufSize} x i8]", bufAlign);
                         ir.Line($"store {expected} zeroinitializer, ptr {tmpBuf}");
                         ir.Line($"store {retTy.LlvmType} {retVal}, ptr {tmpBuf}");
                         string resized = nextTemp();
@@ -1359,7 +1361,13 @@ public sealed class LlvmFunctionEmitter
                     {
                         string tag = nextTemp();
                         ir.Line($"{tag} = extractvalue {sv.Type.LlvmType} {sv.Value}, 0");
-                        if (sv.Type.LlvmType.StartsWith("{ i1,", StringComparison.Ordinal))
+                        if (TryParseTaggedEnum(sv.Type, out string tagLlvm, out _, out _, out _, out _, out _) && tagLlvm != "i32")
+                        {
+                            string z = nextTemp();
+                            ir.Line($"{z} = zext {tagLlvm} {tag} to i32");
+                            tag = z;
+                        }
+                        else if (sv.Type.LlvmType.StartsWith("{ i1,", StringComparison.Ordinal))
                         {
                             string z = nextTemp();
                             ir.Line($"{z} = zext i1 {tag} to i32");
@@ -1378,8 +1386,18 @@ public sealed class LlvmFunctionEmitter
                     }
                 }
                 string addr = ComputePlaceAddress(ir, hdr, inst.TargetPlace, slotInfo, slotType, ssaValues, nextTemp);
+                var targetTy = ResolvePlaceType(inst.TargetPlace, slotType);
+                string loadTagTy = "i32";
+                if (TryParseTaggedEnum(targetTy, out string parsedTagTy, out _, out _, out _, out _, out _))
+                    loadTagTy = parsedTagTy;
+                else if (targetTy.LlvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "i128")
+                    loadTagTy = targetTy.LlvmType;
                 string tagVal = nextTemp();
-                ir.Line($"{tagVal} = load i32, ptr {addr}");
+                ir.Line($"{tagVal} = load {loadTagTy}, ptr {addr}");
+                if (loadTagTy != "i32")
+                {
+                    tagVal = CoerceIntSimple(ir, tagVal, loadTagTy, "i32", nextTemp);
+                }
                 StoreToPlace(ir, hdr, inst.Dst, tagVal, new LlvmTypeInfo("i32", 4, 4), slotInfo, slotType, ssaValues, nextTemp);
                 return false;
             }
@@ -1390,7 +1408,8 @@ public sealed class LlvmFunctionEmitter
                 uint disc = 0;
                 if (inst.Token.Table == TableId.VariantDef && inst.Token.Row < module.Meta.VariantDefs.Length)
                     disc = module.Meta.VariantDefs[(int)inst.Token.Row].DiscriminantOrIndex;
-                ir.Line($"store i32 {disc}, ptr {addr}");
+                var tagTy = ResolveEnumTagType(inst.Token);
+                ir.Line($"store {tagTy.LlvmType} {disc}, ptr {addr}");
                 return false;
             }
 
@@ -1402,29 +1421,31 @@ public sealed class LlvmFunctionEmitter
                     StoreToPlace(ir, hdr, inst.Dst, disc.ToString(CultureInfo.InvariantCulture), scalarTy, slotInfo, slotType, ssaValues, nextTemp);
                     return false;
                 }
+                var tagTy = ResolveEnumTagType(inst.Token);
                 (string Value, LlvmTypeInfo Type)? payload = null;
                 int payloadBytes = 8;
+                int payloadAlign = 1;
                 if (inst.Operands.Length > 0)
                 {
                     var evaluated = EvalOperand(ir, hdr, inst.Operands[0], slotInfo, slotType, ssaValues, nextTemp);
                     payload = evaluated;
                     if (!evaluated.Type.IsZst && evaluated.Type.Size > payloadBytes)
                         payloadBytes = evaluated.Type.Size;
+                    if (!evaluated.Type.IsZst && evaluated.Type.Align > payloadAlign)
+                        payloadAlign = evaluated.Type.Align;
                 }
-                var vTy = new LlvmTypeInfo($"{{ i32, [{payloadBytes} x i8] }}", 4 + payloadBytes, 4);
+                var vTy = TargetLayoutEngine.MakeTaggedBufferLayout(tagTy, payloadBytes, payloadAlign);
                 if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
                     (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0) &&
-                    slotType.TryGetValue(inst.Dst.VarIndex, out var knownDstTy))
+                    slotType.TryGetValue(inst.Dst.VarIndex, out var knownDstTy) &&
+                    TryParseTaggedEnum(knownDstTy, out string dstTagTy, out string dstPayTy, out bool dstIsRaw, out int dstTagSize, out int dstPayOff, out int dstPayAlign))
                 {
-                    if (knownDstTy.LlvmType.StartsWith("{ i32, ", StringComparison.Ordinal) &&
-                        !knownDstTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) &&
-                        knownDstTy.LlvmType.EndsWith(" }", StringComparison.Ordinal))
+                    if (!dstIsRaw)
                     {
-                        string expectedPayTy = knownDstTy.LlvmType[7..^2].Trim();
-                        if (payload is null || payload.Value.Type.IsZst || payload.Value.Type.LlvmType == expectedPayTy)
+                        if (payload is null || payload.Value.Type.IsZst || payload.Value.Type.LlvmType == dstPayTy)
                         {
                             string curTyped = nextTemp();
-                            ir.Line($"{curTyped} = insertvalue {knownDstTy.LlvmType} zeroinitializer, i32 {disc}, 0");
+                            ir.Line($"{curTyped} = insertvalue {knownDstTy.LlvmType} zeroinitializer, {dstTagTy} {disc}, 0");
                             if (payload is { } tpVal && !tpVal.Type.IsZst && tpVal.Type.Size > 0)
                             {
                                 string withPay = nextTemp();
@@ -1435,22 +1456,23 @@ public sealed class LlvmFunctionEmitter
                             return false;
                         }
                     }
-                    else if (knownDstTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) &&
-                             knownDstTy.Size >= vTy.Size)
+                    else if (knownDstTy.Size >= vTy.Size && dstPayOff >= dstTagSize && dstPayAlign >= payloadAlign)
                     {
                         vTy = knownDstTy;
                     }
                 }
+                TryParseTaggedEnum(vTy, out string vTagTy, out _, out _, out _, out int vPayOff, out int vPayAlign);
                 string cur = nextTemp();
-                ir.Line($"{cur} = insertvalue {vTy.LlvmType} zeroinitializer, i32 {disc}, 0");
+                ir.Line($"{cur} = insertvalue {vTy.LlvmType} zeroinitializer, {vTagTy} {disc}, 0");
                 if (payload is { } pVal && !pVal.Type.IsZst && pVal.Type.Size > 0)
                 {
                     string tmpBuf = nextTemp();
                     string payPtr = nextTemp();
-                    EmitEntryAlloca(tmpBuf, vTy.LlvmType, 4);
+                    EmitEntryAlloca(tmpBuf, vTy.LlvmType, vTy.Align);
                     ir.Line($"store {vTy.LlvmType} {cur}, ptr {tmpBuf}");
-                    ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmpBuf}, i64 4");
-                    ir.Line($"store {pVal.Type.LlvmType} {pVal.Value}, ptr {payPtr}");
+                    ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmpBuf}, i64 {vPayOff}");
+                    int storeAlign = Math.Min(vPayAlign, Math.Max(1, pVal.Type.Align));
+                    ir.Line($"store {pVal.Type.LlvmType} {pVal.Value}, ptr {payPtr}, align {storeAlign}");
                     string reloaded = nextTemp();
                     ir.Line($"{reloaded} = load {vTy.LlvmType}, ptr {tmpBuf}");
                     cur = reloaded;
@@ -2034,11 +2056,11 @@ public sealed class LlvmFunctionEmitter
             if (sigIdx < calleeSig.ParamTypes.Length)
             {
                 var expTy = calleeSig.ParamTypes[sigIdx];
-                if (t.LlvmType.StartsWith("{ i32, ", StringComparison.Ordinal) && expTy.LlvmType is "i8" or "i16" or "i32" or "i64")
+                if (TryParseTaggedEnum(t, out string tTagTy, out _, out _, out _, out _, out _) && expTy.LlvmType is "i8" or "i16" or "i32" or "i64")
                 {
                     string disc = nextTemp();
                     ir.Line($"{disc} = extractvalue {t.LlvmType} {v}, 0");
-                    v = expTy.LlvmType == "i32" ? disc : EmitIntCoerce(ir, disc, "i32", expTy.LlvmType, nextTemp);
+                    v = expTy.LlvmType == tTagTy ? disc : EmitIntCoerce(ir, disc, tTagTy, expTy.LlvmType, nextTemp);
                     t = expTy;
                 }
                 else if (t.LlvmType.StartsWith('i') && expTy.LlvmType.StartsWith('i') && t.LlvmType != expTy.LlvmType)
@@ -2403,6 +2425,12 @@ public sealed class LlvmFunctionEmitter
             case EilConstKind.Float:
             {
                 var ty = layout.ResolveToken(c.TypeToken);
+                if (c.FloatWidth == 16)
+                {
+                    string qTmp = nextTemp();
+                    ir.Line($"{qTmp} = bitcast i128 {c.FloatBits128.ToString(CultureInfo.InvariantCulture)} to fp128");
+                    return (qTmp, new LlvmTypeInfo("fp128", 16, 16));
+                }
                 if (ty.LlvmType == "fp128")
                 {
                     string dLit = LlvmIrBuilder.FormatFloatConst(c.FloatValue, 8);
@@ -2426,12 +2454,24 @@ public sealed class LlvmFunctionEmitter
             }
             case EilConstKind.Def:
             {
-                if (c.ConstToken.Table == TableId.ConstDef &&
-                    module.Meta.HasTable(TableId.ConstDef) &&
-                    c.ConstToken.Row < module.Meta.ConstDefs.Length)
+                LoadedModule cMod = module;
+                int cRow = -1;
+                if (graph is not null && graph.TryResolveConst(module, c.ConstToken, out var rc, genericEnv))
                 {
-                    var cd = module.Meta.ConstDefs[(int)c.ConstToken.Row];
-                    var ty = cd.TypeBlob != 0 ? layout.ResolveBlobType(cd.TypeBlob, genericEnv?.TypeArgs) : new LlvmTypeInfo("i64", 8, 8);
+                    cMod = rc.Module;
+                    cRow = rc.ConstRow;
+                }
+                else if (c.ConstToken.Table == TableId.ConstDef &&
+                         module.Meta.HasTable(TableId.ConstDef) &&
+                         c.ConstToken.Row < module.Meta.ConstDefs.Length)
+                {
+                    cRow = (int)c.ConstToken.Row;
+                }
+                if (cRow >= 0 && cMod.Meta.HasTable(TableId.ConstDef) && cRow < cMod.Meta.ConstDefs.Length)
+                {
+                    var cd = cMod.Meta.ConstDefs[cRow];
+                    var cLayout = ReferenceEquals(cMod, module) ? layout : new TargetLayoutEngine(layout.Target, cMod, graph);
+                    var ty = cd.TypeBlob != 0 ? cLayout.ResolveBlobType(cd.TypeBlob, genericEnv?.TypeArgs) : new LlvmTypeInfo("i64", 8, 8);
                     if (ty.IsZst)
                         ty = new LlvmTypeInfo("i64", 8, 8);
                     if (cd.Flags.HasFlag(VarFlags.IsInlineScalar))
@@ -2443,29 +2483,37 @@ public sealed class LlvmFunctionEmitter
                             return (signedVal.ToString(CultureInfo.InvariantCulture), ty);
                         return (signedVal.ToString(CultureInfo.InvariantCulture), new LlvmTypeInfo("i64", 8, 8));
                     }
-                    if (module.Meta.HasTable(TableId.ConstValue) &&
-                        cd.InlineOrConstRow < module.Meta.ConstValues.Length)
+                    if (cMod.Meta.HasTable(TableId.ConstValue) &&
+                        cd.InlineOrConstRow < cMod.Meta.ConstValues.Length)
                     {
-                        var cv = module.Meta.ConstValues[(int)cd.InlineOrConstRow];
+                        var cv = cMod.Meta.ConstValues[(int)cd.InlineOrConstRow];
                         switch (cv.Kind)
                         {
                             case EishoCodec.ConstantValueKind.Int:
                             {
-                                var bytes = module.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
+                                var bytes = cMod.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
                                 var bi = new System.Numerics.BigInteger(bytes, isUnsigned: false, isBigEndian: false);
                                 var intTy = ty.LlvmType.StartsWith('i') ? ty : new LlvmTypeInfo("i64", 8, 8);
                                 return (bi.ToString(CultureInfo.InvariantCulture), intTy);
                             }
                             case EishoCodec.ConstantValueKind.Float:
                             {
-                                var bytes = module.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
+                                var bytes = cMod.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
                                 double dv = System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(bytes);
                                 int w = ty.Size is 2 or 4 or 8 ? ty.Size : 8;
                                 return (LlvmIrBuilder.FormatFloatConst(dv, w), ty.LlvmType is "half" or "float" or "double" ? ty : new LlvmTypeInfo("double", 8, 8));
                             }
+                            case EishoCodec.ConstantValueKind.Float128:
+                            {
+                                var bytes = cMod.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
+                                UInt128 bits = System.Buffers.Binary.BinaryPrimitives.ReadUInt128LittleEndian(bytes);
+                                string qTmp = nextTemp();
+                                ir.Line($"{qTmp} = bitcast i128 {bits.ToString(CultureInfo.InvariantCulture)} to fp128");
+                                return (qTmp, new LlvmTypeInfo("fp128", 16, 16));
+                            }
                             case EishoCodec.ConstantValueKind.Str:
                             {
-                                string text = module.GetUserString(cv.PayloadBlobOrDataOff);
+                                string text = cMod.GetUserString(cv.PayloadBlobOrDataOff);
                                 string globalName = internStringLiteral(text);
                                 int byteLen = System.Text.Encoding.UTF8.GetByteCount(text);
                                 string s0 = nextTemp();
@@ -2582,15 +2630,94 @@ public sealed class LlvmFunctionEmitter
 
     internal static bool TryParseTypedTaggedEnum(LlvmTypeInfo ty, out string elemLlvmType)
     {
-        if (ty.LlvmType.StartsWith("{ i32, ", StringComparison.Ordinal) &&
-            !ty.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) &&
-            ty.LlvmType.EndsWith(" }", StringComparison.Ordinal))
-        {
-            elemLlvmType = ty.LlvmType[7..^2].Trim();
-            return elemLlvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "float" or "double" or "ptr";
-        }
+        if (TryParseTaggedEnum(ty, out _, out elemLlvmType, out bool isRaw, out _, out _, out _) && !isRaw)
+            return true;
         elemLlvmType = string.Empty;
         return false;
+    }
+
+    internal static bool TryParseTaggedEnum(
+        LlvmTypeInfo ty,
+        out string tagLlvmType,
+        out string payloadLlvmType,
+        out bool isRawBuffer,
+        out int tagSize,
+        out int payloadOffset,
+        out int payloadAlign)
+    {
+        tagLlvmType = string.Empty;
+        payloadLlvmType = string.Empty;
+        isRawBuffer = false;
+        tagSize = 0;
+        payloadOffset = 0;
+        payloadAlign = 1;
+
+        string s = ty.LlvmType;
+        if (!s.StartsWith("{ ", StringComparison.Ordinal) || !s.EndsWith(" }", StringComparison.Ordinal))
+            return false;
+
+        int comma = s.IndexOf(", ", 2, StringComparison.Ordinal);
+        if (comma < 0)
+            return false;
+
+        string tag = s[2..comma];
+        int tagSz = tag switch
+        {
+            "i1" => 1,
+            "i8" => 1,
+            "i16" => 2,
+            "i32" => 4,
+            "i64" => 8,
+            "i128" => 16,
+            _ => 0
+        };
+        if (tagSz == 0)
+            return false;
+
+        string pay = s[(comma + 2)..^2].Trim();
+        if (pay.IndexOf(',') >= 0)
+            return false;
+
+        int pAlign;
+        if (pay.StartsWith('[') && pay.EndsWith(']'))
+        {
+            int xIdx = pay.IndexOf(" x ", StringComparison.Ordinal);
+            if (xIdx < 0)
+                return false;
+            string unit = pay[(xIdx + 3)..^1].Trim();
+            pAlign = unit switch
+            {
+                "i8" => 1,
+                "i16" => 2,
+                "i32" => 4,
+                "i64" => 8,
+                _ => 0
+            };
+            if (pAlign == 0)
+                return false;
+            isRawBuffer = true;
+        }
+        else if (pay is "i1" or "i8" or "i16" or "i32" or "i64" or "float" or "double" or "ptr")
+        {
+            pAlign = pay switch
+            {
+                "i1" or "i8" => 1,
+                "i16" => 2,
+                "i32" or "float" => 4,
+                _ => 8
+            };
+        }
+        else
+        {
+            return false;
+        }
+
+        tagLlvmType = tag;
+        payloadLlvmType = pay;
+        tagSize = tagSz;
+        payloadAlign = pAlign;
+        payloadOffset = TargetLayoutEngine.AlignUp(tagSz, pAlign);
+        return true;
     }
 
     private bool TryConvertTaggedEnumLayout(
@@ -2601,43 +2728,79 @@ public sealed class LlvmFunctionEmitter
         Func<string> nextTemp,
         out string result)
     {
-        bool srcIsRaw = srcTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) && srcTy.LlvmType.EndsWith(" x i8] }", StringComparison.Ordinal);
-        bool dstIsRaw = dstTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) && dstTy.LlvmType.EndsWith(" x i8] }", StringComparison.Ordinal);
+        if (!TryParseTaggedEnum(srcTy, out string srcTag, out string srcPay, out bool srcIsRaw, out _, out int srcPayOff, out int srcPayAlign) ||
+            !TryParseTaggedEnum(dstTy, out string dstTag, out string dstPay, out bool dstIsRaw, out _, out int dstPayOff, out int dstPayAlign))
+        {
+            result = string.Empty;
+            return false;
+        }
 
-        if (srcIsRaw && TryParseTypedTaggedEnum(dstTy, out string dstElem))
+        if (srcIsRaw && !dstIsRaw)
         {
             string tmp = nextTemp();
-            EmitEntryAlloca(tmp, srcTy.LlvmType, 4);
+            EmitEntryAlloca(tmp, srcTy.LlvmType, srcTy.Align);
             ir.Line($"store {srcTy.LlvmType} {val}, ptr {tmp}");
             string disc = nextTemp();
-            ir.Line($"{disc} = load i32, ptr {tmp}");
+            ir.Line($"{disc} = load {srcTag}, ptr {tmp}");
+            if (srcTag != dstTag)
+                disc = EmitIntCoerce(ir, disc, srcTag, dstTag, nextTemp);
             string payPtr = nextTemp();
-            ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmp}, i64 4");
+            ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmp}, i64 {srcPayOff}");
             string payVal = nextTemp();
-            ir.Line($"{payVal} = load {dstElem}, ptr {payPtr}, align 1");
+            ir.Line($"{payVal} = load {dstPay}, ptr {payPtr}, align {Math.Min(srcPayAlign, dstPayAlign)}");
             string out0 = nextTemp();
-            ir.Line($"{out0} = insertvalue {dstTy.LlvmType} zeroinitializer, i32 {disc}, 0");
+            ir.Line($"{out0} = insertvalue {dstTy.LlvmType} zeroinitializer, {dstTag} {disc}, 0");
             string out1 = nextTemp();
-            ir.Line($"{out1} = insertvalue {dstTy.LlvmType} {out0}, {dstElem} {payVal}, 1");
+            ir.Line($"{out1} = insertvalue {dstTy.LlvmType} {out0}, {dstPay} {payVal}, 1");
             result = out1;
             return true;
         }
 
-        if (dstIsRaw && TryParseTypedTaggedEnum(srcTy, out string srcElem))
+        if (dstIsRaw && !srcIsRaw)
         {
             string disc = nextTemp();
             ir.Line($"{disc} = extractvalue {srcTy.LlvmType} {val}, 0");
+            if (srcTag != dstTag)
+                disc = EmitIntCoerce(ir, disc, srcTag, dstTag, nextTemp);
             string payVal = nextTemp();
             ir.Line($"{payVal} = extractvalue {srcTy.LlvmType} {val}, 1");
             string tmp = nextTemp();
-            EmitEntryAlloca(tmp, dstTy.LlvmType, 4);
+            EmitEntryAlloca(tmp, dstTy.LlvmType, dstTy.Align);
             ir.Line($"store {dstTy.LlvmType} zeroinitializer, ptr {tmp}");
-            ir.Line($"store i32 {disc}, ptr {tmp}");
+            ir.Line($"store {dstTag} {disc}, ptr {tmp}");
             string payPtr = nextTemp();
-            ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmp}, i64 4");
-            ir.Line($"store {srcElem} {payVal}, ptr {payPtr}, align 1");
+            ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmp}, i64 {dstPayOff}");
+            ir.Line($"store {srcPay} {payVal}, ptr {payPtr}, align {Math.Min(srcPayAlign, dstPayAlign)}");
             string loaded = nextTemp();
             ir.Line($"{loaded} = load {dstTy.LlvmType}, ptr {tmp}");
+            result = loaded;
+            return true;
+        }
+
+        if (srcIsRaw && dstIsRaw)
+        {
+            string srcTmp = nextTemp();
+            EmitEntryAlloca(srcTmp, srcTy.LlvmType, srcTy.Align);
+            ir.Line($"store {srcTy.LlvmType} {val}, ptr {srcTmp}");
+            string disc = nextTemp();
+            ir.Line($"{disc} = load {srcTag}, ptr {srcTmp}");
+            if (srcTag != dstTag)
+                disc = EmitIntCoerce(ir, disc, srcTag, dstTag, nextTemp);
+            string dstTmp = nextTemp();
+            EmitEntryAlloca(dstTmp, dstTy.LlvmType, dstTy.Align);
+            ir.Line($"store {dstTy.LlvmType} zeroinitializer, ptr {dstTmp}");
+            ir.Line($"store {dstTag} {disc}, ptr {dstTmp}");
+            int copyBytes = Math.Min(srcTy.Size - srcPayOff, dstTy.Size - dstPayOff);
+            if (copyBytes > 0)
+            {
+                string srcPayPtr = nextTemp();
+                string dstPayPtr = nextTemp();
+                ir.Line($"{srcPayPtr} = getelementptr inbounds i8, ptr {srcTmp}, i64 {srcPayOff}");
+                ir.Line($"{dstPayPtr} = getelementptr inbounds i8, ptr {dstTmp}, i64 {dstPayOff}");
+                ir.Line($"call void @llvm.memcpy.p0.p0.i64(ptr {dstPayPtr}, ptr {srcPayPtr}, i64 {copyBytes}, i1 false)");
+            }
+            string loaded = nextTemp();
+            ir.Line($"{loaded} = load {dstTy.LlvmType}, ptr {dstTmp}");
             result = loaded;
             return true;
         }
@@ -2790,9 +2953,9 @@ public sealed class LlvmFunctionEmitter
                     int payloadOffset = 4;
                     if (place.RootKind == EilPlaceRootKind.Var &&
                         slotType.TryGetValue(place.VarIndex, out var vt) &&
-                        vt.LlvmType is "{ i32, i64 }" or "{ i32, double }" or "{ i32, ptr }")
+                        TryParseTaggedEnum(vt, out _, out _, out _, out _, out int parsedPayOff, out _))
                     {
-                        payloadOffset = 8;
+                        payloadOffset = parsedPayOff;
                     }
                     string next = nextTemp();
                     ir.Line($"{next} = getelementptr inbounds i8, ptr {addr}, i64 {payloadOffset}");
@@ -2804,10 +2967,10 @@ public sealed class LlvmFunctionEmitter
         return addr;
     }
 
-    internal bool TryResolveScalarEnumType(MetaToken variantTok, out LlvmTypeInfo scalarTy)
+    internal bool TryResolveEnumOwner(MetaToken variantTok, out LoadedModule ownerMod, out MetaToken ownerTok)
     {
-        MetaToken ownerTok = MetaToken.Null;
-        LoadedModule ownerMod = module;
+        ownerTok = MetaToken.Null;
+        ownerMod = module;
         if (variantTok.Table == TableId.VariantDef && variantTok.Row < module.Meta.VariantDefs.Length)
         {
             uint vRow = variantTok.Row;
@@ -2821,7 +2984,7 @@ public sealed class LlvmFunctionEmitter
                 if (vRow >= first && vRow < end)
                 {
                     ownerTok = MetaToken.Make(TableId.TypeDef, (uint)ti);
-                    break;
+                    return true;
                 }
             }
         }
@@ -2832,16 +2995,33 @@ public sealed class LlvmFunctionEmitter
             {
                 ownerMod = rt.Module;
                 ownerTok = rt.Token;
+                return ownerTok.Table == TableId.TypeDef && ownerTok.Row < ownerMod.Meta.TypeDefs.Length;
             }
         }
-        if (ownerTok.Table == TableId.TypeDef && ownerTok.Row < ownerMod.Meta.TypeDefs.Length)
+        return false;
+    }
+
+    internal LlvmTypeInfo ResolveEnumTagType(MetaToken variantTok)
+    {
+        if (TryResolveEnumOwner(variantTok, out var ownerMod, out var ownerTok))
+        {
+            var td = ownerMod.Meta.TypeDefs[(int)ownerTok.Row];
+            if (td.TypeKind == EishoCodec.TypeKind.Enum)
+                return layout.GetDiscriminantLlvmType((DiscriminantPrim)td.KindFlags);
+        }
+        return new LlvmTypeInfo("i32", 4, 4, IsSigned: false);
+    }
+
+    internal bool TryResolveScalarEnumType(MetaToken variantTok, out LlvmTypeInfo scalarTy)
+    {
+        if (TryResolveEnumOwner(variantTok, out var ownerMod, out var ownerTok))
         {
             var td = ownerMod.Meta.TypeDefs[(int)ownerTok.Row];
             if (td.TypeKind == EishoCodec.TypeKind.Enum)
             {
                 var modLayout = ReferenceEquals(ownerMod, module) ? layout : new TargetLayoutEngine(layout.Target, ownerMod, graph);
                 var resolved = modLayout.ResolveToken(ownerTok);
-                if (resolved.LlvmType is "i8" or "i16" or "i32" or "i64" or "i128")
+                if (resolved.LlvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "i128")
                 {
                     scalarTy = resolved;
                     return true;
@@ -4003,18 +4183,21 @@ public sealed class LlvmFunctionEmitter
                 else if (inst.OpCode == EilOpCode.AggVariant && inst.Dst.RootKind == EilPlaceRootKind.Var)
                 {
                     int payloadBytes = 8;
+                    int payloadAlign = 1;
                     if (inst.Operands.Length > 0 &&
                         inst.Operands[0].Kind != EilOperandKind.Const &&
                         inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
                         slotType.TryGetValue(inst.Operands[0].Place.VarIndex, out var payTy) &&
-                        !payTy.IsZst &&
-                        payTy.Size > payloadBytes)
+                        !payTy.IsZst)
                     {
-                        payloadBytes = payTy.Size;
+                        if (payTy.Size > payloadBytes)
+                            payloadBytes = payTy.Size;
+                        if (payTy.Align > payloadAlign)
+                            payloadAlign = payTy.Align;
                     }
-                    var cand = new LlvmTypeInfo($"{{ i32, [{payloadBytes} x i8] }}", 4 + payloadBytes, 4);
+                    var cand = TargetLayoutEngine.MakeTaggedBufferLayout(ResolveEnumTagType(inst.Token), payloadBytes, payloadAlign);
                     if (!slotType.TryGetValue(inst.Dst.VarIndex, out var curSlotTy) ||
-                        (curSlotTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) && cand.Size > curSlotTy.Size))
+                        (TryParseTaggedEnum(curSlotTy, out _, out _, out bool curIsRaw, out _, out _, out _) && curIsRaw && cand.Size > curSlotTy.Size))
                     {
                         slotType[inst.Dst.VarIndex] = cand;
                     }
@@ -4431,15 +4614,17 @@ public sealed class LlvmFunctionEmitter
                 };
                 bool isKind = fnSimple == "ReflectionLookupKind";
                 bool isOptType = fnSimple == "ReflectionLookupTypeById";
+                var optTagTy = layout.GetOptionalTagType();
+                var optTypeLayout = TargetLayoutEngine.MakeTaggedPayloadLayout(layout.PtrType, optTagTy);
                 LlvmTypeInfo dstTy = isKind
                     ? new LlvmTypeInfo("i8", 1, 1, IsSigned: false)
                     : isOptType
-                        ? new LlvmTypeInfo("{ i32, ptr }", layout.Target.PointerBytes * 2, layout.Target.PointerBytes)
+                        ? optTypeLayout
                         : layout.SliceType;
                 string missVal = isKind
                     ? "0"
                     : isOptType
-                        ? "{ i32 1, ptr null }"
+                        ? $"{{ {optTagTy.LlvmType} 1, ptr null }}"
                         : "zeroinitializer";
 
                 int lid = reflLabelCounter++;
@@ -4462,7 +4647,7 @@ public sealed class LlvmFunctionEmitter
                     string tiPtr = nextTemp();
                     ir.Line($"{tiPtr} = load ptr, ptr {fp}, align {layout.Target.PointerBytes}");
                     string opt0 = nextTemp();
-                    ir.Line($"{opt0} = insertvalue {{ i32, ptr }} {{ i32 0, ptr null }}, ptr {tiPtr}, 1");
+                    ir.Line($"{opt0} = insertvalue {optTypeLayout.LlvmType} {{ {optTagTy.LlvmType} 0, ptr null }}, ptr {tiPtr}, 1");
                     hitVal = opt0;
                 }
                 else

@@ -336,19 +336,19 @@ public sealed class WorkspaceBuildTests
             string output = swOut.ToString();
 
             // Verify header (defaults to relative paths)
-            Assert.Contains("Building workspace 'MahoSuite' (3 projects)", output);
+            Assert.Contains("Checking workspace 'MahoSuite' (3 projects)", output);
             Assert.Contains($"From: {Path.GetFileName(wsFile)}", output);
             Assert.DoesNotContain($"From: {wsFile}", output);
 
-            // Verify tier indexed building
-            Assert.Contains("[1/2] Building 'Lib' (Tier 0)...", output);
-            Assert.Contains("[2/2] Building 'App' (Tier 1)...", output);
+            // Verify tier indexed checking
+            Assert.Contains("[1/2] Checking 'Lib' (Tier 0)...", output);
+            Assert.Contains("[2/2] Checking 'App' (Tier 1)...", output);
             Assert.Contains("Loaded project", output);
             Assert.Contains("Compiled project", output);
             Assert.Contains("Errors: 0, Warnings: 0", output);
 
             // Verify final summary
-            Assert.Contains("workspace build succeeded", output);
+            Assert.Contains("workspace check succeeded", output);
             Assert.Contains("succeeded: 2, skipped: 1, failed: 0", output);
             Assert.Contains("errors: 0, warnings: 0", output);
         }
@@ -401,8 +401,8 @@ public sealed class WorkspaceBuildTests
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
 
-            Assert.Contains("[1/2] Building", output);
-            Assert.Contains("[2/2] Building", output);
+            Assert.Contains("[1/2] Checking", output);
+            Assert.Contains("[2/2] Checking", output);
             Assert.Contains("succeeded: 2, skipped: 0, failed: 0", output);
         }
         finally
@@ -497,15 +497,15 @@ public sealed class WorkspaceBuildTests
             string output = swOut.ToString();
             string errOutput = swErr.ToString();
 
-            // Verify BadLib built and failed
-            Assert.Contains("[1/2] Building 'BadLib' (Tier 0)...", output);
+            // Verify BadLib checked and failed
+            Assert.Contains("[1/2] Checking 'BadLib' (Tier 0)...", output);
             Assert.Contains("Errors: 6, Warnings: 0", output);
 
             // Verify GoodApp skipped due to BadLib
             Assert.Contains("[2/2] Skipping 'GoodApp' (Tier 1) due to failure in 'BadLib'", output);
 
             // Verify summary stats
-            Assert.Contains("workspace build failed", output);
+            Assert.Contains("workspace check failed", output);
             Assert.Contains("succeeded: 0, skipped: 1, failed: 1", output);
             Assert.Contains("errors: 6, warnings: 0", output);
 
@@ -567,9 +567,9 @@ public sealed class WorkspaceBuildTests
             string output = swOut.ToString();
 
             // Total 3 projects in workspace, plan has 2 (A and B). C is skipped.
-            Assert.Contains("[1/2] Building 'A' (Tier 0)...", output);
-            Assert.Contains("[2/2] Building 'B' (Tier 1)...", output);
-            Assert.DoesNotContain("Building 'C'", output);
+            Assert.Contains("[1/2] Checking 'A' (Tier 0)...", output);
+            Assert.Contains("[2/2] Checking 'B' (Tier 1)...", output);
+            Assert.DoesNotContain("Checking 'C'", output);
             Assert.Contains("succeeded: 2, skipped: 1, failed: 0", output);
         }
         finally
@@ -620,8 +620,8 @@ public sealed class WorkspaceBuildTests
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
 
-            Assert.Contains("[1/1] Building 'P1'", output);
-            Assert.DoesNotContain("Building 'P2'", output);
+            Assert.Contains("[1/1] Checking 'P1'", output);
+            Assert.DoesNotContain("Checking 'P2'", output);
             Assert.Contains("succeeded: 1, skipped: 1, failed: 0", output);
         }
         finally
@@ -857,12 +857,12 @@ public sealed class WorkspaceBuildTests
 
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
-            Assert.Contains("Building workspace 'RootSuite' [root] (1 nested workspaces, 2 projects)", output);
+            Assert.Contains("Checking workspace 'RootSuite' [root] (1 nested workspaces, 2 projects)", output);
             Assert.Contains("Workspace 'SubTools'", output);
             Assert.Contains("== Workspace 'RootSuite / SubTools' ==", output);
-            Assert.Contains("[RootSuite / SubTools] Building 'SubLib'", output);
+            Assert.Contains("[RootSuite / SubTools] Checking 'SubLib'", output);
             Assert.Contains("== Workspace 'RootSuite' ==", output);
-            Assert.Contains("[RootSuite] Building 'App'", output);
+            Assert.Contains("[RootSuite] Checking 'App'", output);
             Assert.Contains("workspace summary:", output);
             Assert.Contains("RootSuite / SubTools: succeeded: 1", output);
         }

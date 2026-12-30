@@ -2,13 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
-using System.Threading.Tasks;
 using Miryo.Build;
 using Miryo.Toolchain;
 
@@ -36,7 +33,7 @@ public static partial class MiryoCommandLine
         }
     }
 
-    public static string ToolchainVersion => Miryo.Toolchain.MahoPaths.NormalizeVersion(VersionString);
+    public static string ToolchainVersion => MahoPaths.NormalizeVersion(VersionString);
 
     /// <summary> Executes the Miryo CLI using standard console streams after configuring UTF-8 output. </summary>
     /// <param name="args">Command-line arguments passed to Miryo.</param>
@@ -154,7 +151,8 @@ public static partial class MiryoCommandLine
                         invocation.ColorMode,
                         invocation.RelativePaths,
                         invocation.OptionError,
-                        invocation.Verbosity);
+                        invocation.Verbosity,
+                        invocation.ProfileMode);
                 }
             }
         }
@@ -177,6 +175,9 @@ public static partial class MiryoCommandLine
 
             case "build":
                 return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: false, invocation: invocation, toolchain: toolchain);
+
+            case "check":
+                return ExecuteBuild(invocation.Arguments, stdout, stderr, checkOnly: true, invocation: invocation, toolchain: toolchain);
 
             case "run":
                 return ExecuteRun(invocation.Arguments, stdout, stderr, invocation: invocation, toolchain: toolchain);
@@ -1068,6 +1069,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  new <bin|lib|workspace>  Create a new Maho application, library, or workspace");
         writer.WriteLine("  workspace <subcommand>   Manage workspaces (setroot)");
         writer.WriteLine("  build [path]             Compile the project, workspace, or directory");
+        writer.WriteLine("  check [path]             Verify syntax and semantics without code generation (alias for build --check)");
         writer.WriteLine("  compile [flags]          Directly invoke the compiler (mahoc)");
         writer.WriteLine("  run [path]               Build and execute the program");
         writer.WriteLine("  test [path]              Run test suite for project or directory");
@@ -1080,7 +1082,10 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  clean [path]             Remove build artifact directories (target/, bin/, obj/)");
         writer.WriteLine();
         writer.WriteLine("Properties:");
-        writer.WriteLine("  [v: <version>]           Specify target major.minor toolchain version (e.g. [v: 0.2])");
+        writer.WriteLine("  [--v=<version>]               Specify target major.minor toolchain version (e.g. [--v=0.3])");
+        writer.WriteLine("  [--profile[=concise|verbose]] Profile Miryo and toolchain stages (default: concise)");
+        writer.WriteLine("  [--color[=<mode>]]            Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  [--relative-paths[=bool]]     Print relative file paths in output and diagnostics (default: true)");
         writer.WriteLine();
         writer.WriteLine("General Options:");
         writer.WriteLine("  --config=<path>          Specify manager configuration file (default: miryo.config)");
@@ -1215,7 +1220,6 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --emit-il               Emit human-readable Eisho IL text (.eil) into obj/<config>/il/ (or -o/--output=)");
         writer.WriteLine("  --emit-ll               Emit LLVM IR (.ll + eirt.ll) into obj/<config>/llvm/ (or -o/--output=, skipping native link)");
         writer.WriteLine("  --check                 Verify syntax and semantics without code generation");
-        writer.WriteLine("  --timings               Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC)");
         writer.WriteLine("  -o <dir>, --output=<dir> Set output directory destination");
         writer.WriteLine("  --color[=<mode>]        Control ANSI colored diagnostics (auto, always, never)");
         writer.WriteLine("  --verbosity=<lvl>       Output verbosity: none or verbose (default: verbose)");

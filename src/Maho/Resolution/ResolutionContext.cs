@@ -79,8 +79,23 @@ internal sealed partial class ResolutionContext
 
     /// <summary>
     /// Gets or sets the file path of the syntax tree currently being processed by the resolver.
+    /// Uses thread-local storage while <see cref="IsParallelExpressionPass"/> is active.
     /// </summary>
-    public string? CurrentTreeFilePath { get; set; }
+    internal bool IsParallelExpressionPass;
+    private readonly System.Threading.Lock exprStateGate = new();
+    private string? currentTreeFilePath;
+    [ThreadStatic] private static string? parallelCurrentTreeFilePath;
+    public string? CurrentTreeFilePath
+    {
+        get => IsParallelExpressionPass ? parallelCurrentTreeFilePath : currentTreeFilePath;
+        set
+        {
+            if (IsParallelExpressionPass)
+                parallelCurrentTreeFilePath = value;
+            else
+                currentTreeFilePath = value;
+        }
+    }
     private readonly Dictionary<string, List<SymbolHandle>> treeSymbols = new(StringComparer.Ordinal);
     private readonly Dictionary<SymbolHandle, string> symbolTree = [];
 
@@ -159,6 +174,13 @@ internal sealed partial class ResolutionContext
     private readonly Dictionary<SymbolHandle, OwnershipFacts> ownershipFacts = [];
     private readonly Dictionary<SymbolHandle, List<Expression>> genericValueConstraints = [];
 
+    /// <summary> Pre-sizes expression-type storage to avoid repeated dictionary resize copies. </summary>
+    internal void EnsureExpressionTypeCapacity(int estimatedExpressions)
+    {
+        if (estimatedExpressions > 0)
+            expressionTypes.EnsureCapacity(estimatedExpressions);
+    }
+
     /// <summary> Records compile-time boolean value constraints (<c>where N >= 0, ...</c>) for a generic declaration. </summary>
     internal void SetGenericValueConstraints(SymbolHandle owner, List<Expression> constraints)
     {
@@ -206,6 +228,21 @@ internal sealed partial class ResolutionContext
         if (targetPath is null)
             return;
 
+        if (IsParallelExpressionPass)
+        {
+            lock (exprStateGate)
+            {
+                if (!treeMacroInvocations.TryGetValue(targetPath, out var plist))
+                {
+                    plist = [];
+                    treeMacroInvocations[targetPath] = plist;
+                }
+                if (!plist.Contains(site))
+                    plist.Add(site);
+            }
+            return;
+        }
+
         if (!treeMacroInvocations.TryGetValue(targetPath, out var list))
         {
             list = [];
@@ -218,50 +255,104 @@ internal sealed partial class ResolutionContext
     /// <summary> Records resolved literal metadata for <paramref name="literal"/> and associates it with the current syntax tree path. </summary>
     public void SetLiteralInfo(LiteralExpression literal, ResolvedLiteralInfo info)
     {
-        literalInfos[literal] = info;
-        if (CurrentTreeFilePath != null)
+        var path = CurrentTreeFilePath;
+        if (IsParallelExpressionPass)
         {
-            if (!treeLiteralInfos.TryGetValue(CurrentTreeFilePath, out var dict))
+            lock (exprStateGate)
+            {
+                literalInfos[literal] = info;
+                if (path != null)
+                {
+                    if (!treeLiteralInfos.TryGetValue(path, out var pdict))
+                    {
+                        pdict = [];
+                        treeLiteralInfos[path] = pdict;
+                    }
+                    pdict[literal] = info;
+                }
+            }
+            return;
+        }
+        literalInfos[literal] = info;
+        if (path != null)
+        {
+            if (!treeLiteralInfos.TryGetValue(path, out var dict))
             {
                 dict = [];
-                treeLiteralInfos[CurrentTreeFilePath] = dict;
+                treeLiteralInfos[path] = dict;
             }
             dict[literal] = info;
         }
     }
 
     /// <summary> Attempts to retrieve resolved literal metadata for a <see cref="LiteralExpression"/>. </summary>
-    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolvedLiteralInfo? info) =>
-        literalInfos.TryGetValue(literal, out info);
+    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolvedLiteralInfo? info)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return literalInfos.TryGetValue(literal, out info); }
+        return literalInfos.TryGetValue(literal, out info);
+    }
 
     /// <summary> Stores a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
-    public void SetConstantValue(Expression expr, ConstantValue value) => constantValues[expr] = value;
+    public void SetConstantValue(Expression expr, ConstantValue value)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) constantValues[expr] = value; return; }
+        constantValues[expr] = value;
+    }
+
     /// <summary> Attempts to retrieve a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
-    public bool TryGetConstantValue(Expression expr, out ConstantValue value) => constantValues.TryGetValue(expr, out value);
+    public bool TryGetConstantValue(Expression expr, out ConstantValue value)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return constantValues.TryGetValue(expr, out value); }
+        return constantValues.TryGetValue(expr, out value);
+    }
     public IReadOnlyDictionary<Expression, ConstantValue> ConstantValues => constantValues;
 
     /// <summary> Records the resolved semantic type of <paramref name="expr"/> and tracks it under the current syntax tree path. </summary>
     public void SetExpressionType(Expression expr, TypeRef type)
     {
-        expressionTypes[expr] = type;
-        if (CurrentTreeFilePath != null)
+        var path = CurrentTreeFilePath;
+        if (IsParallelExpressionPass)
         {
-            if (!treeExpressionTypes.TryGetValue(CurrentTreeFilePath, out var dict))
+            lock (exprStateGate)
+            {
+                expressionTypes[expr] = type;
+                if (path != null)
+                {
+                    if (!treeExpressionTypes.TryGetValue(path, out var pdict))
+                    {
+                        pdict = [];
+                        treeExpressionTypes[path] = pdict;
+                    }
+                    pdict[expr] = type;
+                }
+            }
+            return;
+        }
+        expressionTypes[expr] = type;
+        if (path != null)
+        {
+            if (!treeExpressionTypes.TryGetValue(path, out var dict))
             {
                 dict = [];
-                treeExpressionTypes[CurrentTreeFilePath] = dict;
+                treeExpressionTypes[path] = dict;
             }
             dict[expr] = type;
         }
     }
 
     /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, or <see langword="null"/> if none is recorded. </summary>
-    public TypeRef? GetExpressionType(Expression expr) =>
-        expressionTypes.TryGetValue(expr, out var type) ? type : null;
+    public TypeRef? GetExpressionType(Expression expr)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return expressionTypes.TryGetValue(expr, out var ptype) ? ptype : null; }
+        return expressionTypes.TryGetValue(expr, out var type) ? type : null;
+    }
 
     /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, returning <see cref="TypeRef.Error"/> if none is recorded. </summary>
-    public TypeRef GetRequiredExpressionType(Expression expr) =>
-        expressionTypes.TryGetValue(expr, out var type) ? type : TypeRef.Error;
+    public TypeRef GetRequiredExpressionType(Expression expr)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return expressionTypes.TryGetValue(expr, out var ptype) ? ptype : TypeRef.Error; }
+        return expressionTypes.TryGetValue(expr, out var type) ? type : TypeRef.Error;
+    }
 
     /// <summary> Stores the constructed <see cref="ControlFlow.ControlFlowGraph"/> for a callable symbol handle. </summary>
     public void SetControlFlowGraph(SymbolHandle handle, ControlFlow.ControlFlowGraph cfg) =>
@@ -406,13 +497,20 @@ internal sealed partial class ResolutionContext
     /// <summary> Records that <paramref name="callableHandle"/> performs managed allocations, boxing, or class operations. </summary>
     internal void MarkCallableUsesManaged(SymbolHandle callableHandle)
     {
-        if (callableHandle != default)
-            managedCallables.Add(callableHandle);
+        if (callableHandle == default)
+            return;
+        if (IsParallelExpressionPass) { lock (exprStateGate) managedCallables.Add(callableHandle); return; }
+        managedCallables.Add(callableHandle);
     }
 
     /// <summary> Returns whether <paramref name="callableHandle"/> was recorded as executing managed operations. </summary>
-    internal bool DoesCallableUseManaged(SymbolHandle callableHandle) =>
-        callableHandle != default && managedCallables.Contains(callableHandle);
+    internal bool DoesCallableUseManaged(SymbolHandle callableHandle)
+    {
+        if (callableHandle == default)
+            return false;
+        if (IsParallelExpressionPass) { lock (exprStateGate) return managedCallables.Contains(callableHandle); }
+        return managedCallables.Contains(callableHandle);
+    }
 
     /// <summary> Canonical PascalCase module symbol identity for this compilation (internal metadata; not an implicit source qualifier). </summary>
     public string ModuleName { get; }
@@ -566,12 +664,26 @@ internal sealed partial class ResolutionContext
 
         ResolvedTree.OnReferenceAdded = (syntax, symbol) =>
         {
-            if (CurrentTreeFilePath != null)
+            var path = CurrentTreeFilePath;
+            if (path != null)
             {
-                if (!treeNodeSymbols.TryGetValue(CurrentTreeFilePath, out var dict))
+                if (IsParallelExpressionPass)
+                {
+                    lock (exprStateGate)
+                    {
+                        if (!treeNodeSymbols.TryGetValue(path, out var pdict))
+                        {
+                            pdict = [];
+                            treeNodeSymbols[path] = pdict;
+                        }
+                        pdict[syntax] = symbol;
+                    }
+                    return;
+                }
+                if (!treeNodeSymbols.TryGetValue(path, out var dict))
                 {
                     dict = [];
-                    treeNodeSymbols[CurrentTreeFilePath] = dict;
+                    treeNodeSymbols[path] = dict;
                 }
                 dict[syntax] = symbol;
             }
@@ -887,7 +999,11 @@ internal sealed partial class ResolutionContext
             _ => []
         };
 
-        string targetName = GetTargetDisplayName(this, targetHandle);
+        if (genericParams.Count == 0)
+            return true;
+
+        string? cachedTargetName = null;
+        string GetTargetName() => cachedTargetName ??= GetTargetDisplayName(this, targetHandle);
         int count = fallbackSyntax is not null
             ? Math.Min(genericParams.Count, resolvedArgs.Count)
             : Math.Min(genericParams.Count, Math.Min(argSyntaxes.Count, resolvedArgs.Count));
@@ -937,7 +1053,7 @@ internal sealed partial class ResolutionContext
                             Diagnostics.ReportLifetimeMismatch(
                                 GetArgSpan(i),
                                 $"lifetime '{argLt.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
-                                $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                                $"the parameter '{gp.Name}' of '{GetTargetName()}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
                                 source: GetArgSource(i));
                         }
                     }
@@ -994,7 +1110,7 @@ internal sealed partial class ResolutionContext
                                 : argTypeVal.ToDisplayString(this);
                             Diagnostics.ReportInvalidLiteralGenericArgument(
                                 GetArgSpan(i),
-                                targetName,
+                                GetTargetName(),
                                 gp.Name.ToString(),
                                 expectedKindName,
                                 foundDisp,
@@ -1016,7 +1132,7 @@ internal sealed partial class ResolutionContext
                     Diagnostics.ReportInvalidAnyGenericParameterUsage(
                         GetArgSpan(i),
                         anyParamName,
-                        $"as argument for type generic parameter '{gp.Name}' of '{targetName}'",
+                        $"as argument for type generic parameter '{gp.Name}' of '{GetTargetName()}'",
                         GetArgSource(i));
                 }
                 continue;
@@ -1031,7 +1147,7 @@ internal sealed partial class ResolutionContext
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         "Sized",
                         GetArgSource(i));
                 }
@@ -1047,7 +1163,7 @@ internal sealed partial class ResolutionContext
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         "Unsized",
                         GetArgSource(i));
                 }
@@ -1063,7 +1179,7 @@ internal sealed partial class ResolutionContext
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         KnownIntrinsics.Unmanaged,
                         GetArgSource(i));
                 }
@@ -1079,7 +1195,7 @@ internal sealed partial class ResolutionContext
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         KnownIntrinsics.Struct,
                         GetArgSource(i));
                 }
@@ -1096,7 +1212,7 @@ internal sealed partial class ResolutionContext
                         Diagnostics.ReportByRefTypeCannotBeStoredInField(
                             GetArgSpan(i),
                             argType.ToDisplayString(this),
-                            $"in 'Managed'-constrained generic argument '{gp.Name}' of '{targetName}'",
+                            $"in 'Managed'-constrained generic argument '{gp.Name}' of '{GetTargetName()}'",
                             GetArgSource(i));
                     }
                     continue;
@@ -1111,7 +1227,7 @@ internal sealed partial class ResolutionContext
                             GetArgSpan(i),
                             argType.ToDisplayString(this),
                             gp.Name.ToString(),
-                            targetName,
+                            GetTargetName(),
                             KnownIntrinsics.Managed,
                             GetArgSource(i));
                     }
@@ -1128,7 +1244,7 @@ internal sealed partial class ResolutionContext
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         KnownIntrinsics.Class,
                         GetArgSource(i));
                 }
@@ -1157,7 +1273,7 @@ internal sealed partial class ResolutionContext
                         Diagnostics.ReportLifetimeMismatch(
                             GetArgSpan(i),
                             $"type '{argType.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
-                            $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                            $"the parameter '{gp.Name}' of '{GetTargetName()}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
                             source: GetArgSource(i));
                     }
                 }
@@ -1233,7 +1349,7 @@ internal sealed partial class ResolutionContext
                                 GetArgSpan(i),
                                 TypeRef.UnwrapConformance(argType).ToDisplayString(this),
                                 gp.Name.Text,
-                                targetName,
+                                GetTargetName(),
                                 effectiveConstraint.ToDisplayString(this),
                                 GetArgSource(i));
                         }
@@ -1282,7 +1398,8 @@ internal sealed partial class ResolutionContext
         IReadOnlyList<TypeSyntax> argSyntaxes,
         SyntaxNode? fallbackSyntax = null)
     {
-        string targetName = GetTargetDisplayName(this, targetHandle);
+        string? cachedTargetName = null;
+        string GetTargetName() => cachedTargetName ??= GetTargetDisplayName(this, targetHandle);
         bool ok = true;
         foreach (var expr in constraints)
         {
@@ -1332,7 +1449,7 @@ internal sealed partial class ResolutionContext
                     : (expr.ToString() ?? "");
                 Diagnostics.ReportGenericValueConstraintViolated(
                     site.GetSpan() ?? expr.GetSpan() ?? default,
-                    targetName,
+                    GetTargetName(),
                     constraintText,
                     foundDesc,
                     site.GetSource());
@@ -1951,9 +2068,18 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary> Extracts a <see cref="SymbolName"/> from a <see cref="TypeSyntax"/> node while preserving per-part macro hygiene contexts. </summary>
-    public SymbolName GetScopedSymbolName(TypeSyntax typeSyntax)
+    public SymbolName GetScopedSymbolName(TypeSyntax typeSyntax) => typeSyntax switch
     {
-        var parts = new List<SymbolPart>();
+        SimpleType simple => new SymbolName(new SymbolPart(simple.Name, 0, GetSyntaxContext(simple))),
+        SelfType selfType => new SymbolName(new SymbolPart(selfType.Keyword, 0, GetSyntaxContext(selfType))),
+        GenericType generic => new SymbolName(new SymbolPart(generic.Name, generic.GenericArguments.Count, GetSyntaxContext(generic))),
+        ScopeQualifiedType scopeQualified => GetScopedSymbolName(scopeQualified.MemberType),
+        _ => GetScopedSymbolNameSlow(typeSyntax)
+    };
+
+    private SymbolName GetScopedSymbolNameSlow(TypeSyntax typeSyntax)
+    {
+        var parts = new List<SymbolPart>(4);
         AddScopedTypeNameParts(typeSyntax, parts);
         return new SymbolName([.. parts]);
     }

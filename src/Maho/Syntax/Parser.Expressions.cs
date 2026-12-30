@@ -543,8 +543,8 @@ internal sealed partial class Parser
         return first.Kind is TokenKind.Colon &&
                second.Kind is TokenKind.Colon &&
                first.Span.End == second.Span.Start &&
-               first.TrailingTrivia.Length == 0 &&
-               second.LeadingTrivia.Length == 0;
+               !first.HasTrailingTrivia &&
+               !second.HasLeadingTrivia;
     }
 
     /// <summary> Checks whether the current position starts a turbofish generic argument clause (<c>::&lt;</c>). </summary>
@@ -565,7 +565,7 @@ internal sealed partial class Parser
 
         var first = Consume();
         var second = Consume();
-        return new Token(text, new TextSpan(first.Span.Start, second.Span.End - first.Span.Start), TokenKind.ColonColon, first.LeadingTrivia, second.TrailingTrivia);
+        return Token.CreateMerged(text, new TextSpan(first.Span.Start, second.Span.End - first.Span.Start), TokenKind.ColonColon, first, second);
     }
 
     /// <summary> Parses an identifier expression or a <c>qualifier::member</c> scope-resolution expression. </summary>
@@ -785,7 +785,7 @@ internal sealed partial class Parser
     private (Token OpenBrace, IReadOnlyList<Local> Locals, Expression? FinalExpression, Token CloseBrace) ParseBlock(bool allowFinalExpression)
     {
         var openBrace = Consume();
-        var locals = new List<Local>();
+        var locals = new List<Local>(4);
         Expression? finalExpression = null;
 
         switch (allowFinalExpression)
@@ -1042,7 +1042,10 @@ internal sealed partial class Parser
     /// <summary> Parses a comma-separated call or constructor argument list up to <c>)</c>. </summary>
     private SeparatedSyntaxList<Expression> ParseExpressionArgumentList()
     {
-        List<SyntaxNode> nodesAndSeparators = [];
+        if (CurrentToken.Kind is TokenKind.RightParen or TokenKind.EndToken or TokenKind.Semicolon)
+            return new SeparatedSyntaxList<Expression>([]);
+
+        List<SyntaxNode> nodesAndSeparators = new(3);
 
         while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
         {

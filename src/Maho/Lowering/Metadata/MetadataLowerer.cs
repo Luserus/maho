@@ -503,7 +503,7 @@ internal sealed class MetadataLowerer
             {
                 NameStr = b.Strings.Add(FormatMetadataTypeName(t.Name.Text)),
                 Owner = ownerTok,
-                PackedFlags = TypeDefRow.Pack(eishoFlags, tKind, 0),
+                PackedFlags = TypeDefRow.Pack(eishoFlags, tKind, ResolveEnumDiscriminantPrim(ctx, t)),
                 FirstGenericParam = firstGp,
                 FirstField = firstField,
                 FirstMethod = firstMethod,
@@ -1340,10 +1340,12 @@ internal sealed class MetadataLowerer
         b.AliasDefs.SetSentinel(new AliasDefRow { FirstGenericParam = (uint)b.GenericParamDefs.Count });
 
         Span<byte> f8 = stackalloc byte[8];
+        Span<byte> f16 = stackalloc byte[16];
         foreach (var c in res.ConstantSymbols)
         {
             var acc = AccessibilityExtensions.FromVariableFlags(c.Flags, c.Parent == default);
             var vFlags = MapVarFlags(c.Flags, acc) | VarFlags.Const;
+            if (c.IsAbstract) vFlags |= VarFlags.IsAbstract;
             var eKind = c.Value.Kind;
             vFlags = FlagHelpers.WithSubKind(vFlags, (byte)eKind);
 
@@ -1381,6 +1383,13 @@ internal sealed class MetadataLowerer
                 {
                     System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(f8, c.Value.AsFloat);
                     uint blobOff = b.Blobs.Add(f8);
+                    var tok = b.ConstValues.Add(new ConstValueRow { Kind = eKind, PayloadBlobOrDataOff = blobOff });
+                    inlineOrConst = tok.Row;
+                }
+                else if (c.Value.Kind == ConstantValueKind.Float128)
+                {
+                    System.Buffers.Binary.BinaryPrimitives.WriteUInt128LittleEndian(f16, c.Value.AsFloat128Bits);
+                    uint blobOff = b.Blobs.Add(f16);
                     var tok = b.ConstValues.Add(new ConstValueRow { Kind = eKind, PayloadBlobOrDataOff = blobOff });
                     inlineOrConst = tok.Row;
                 }
@@ -1467,6 +1476,14 @@ internal sealed class MetadataLowerer
                 {
                     TraitMemberToken = ResolveOwnerToken(ctx, ta),
                     ConcreteMemberToken = ResolveOwnerToken(ctx, ca)
+                });
+            }
+            foreach (var (tc, cc) in conf.ConstantMap)
+            {
+                b.ConformanceMemberMaps.Add(new ConformanceMemberMapRow
+                {
+                    TraitMemberToken = ResolveConstantToken(ctx, tc),
+                    ConcreteMemberToken = ResolveConstantToken(ctx, cc)
                 });
             }
             var cf = TraitConformanceFlags.None;
@@ -1927,6 +1944,49 @@ internal sealed class MetadataLowerer
         return tok;
     }
 
+    /// <summary>Interns an associated constant specialization into the <c>ConstSpec</c> table.</summary>
+    internal static MetaToken GetOrCreateConstSpec(LoweringContext ctx, MetaToken ownerTok, MetaToken constTok, IReadOnlyList<TypeRef> typeArgs, bool isMethod)
+    {
+        var enc = new TypeSignatureEncoder();
+        foreach (var a in typeArgs)
+            WriteType(ctx, enc, a, isMethod);
+        uint instBlob = ctx.Builder.Blobs.Add(enc.ToBytes());
+        var key = (ownerTok.Raw, constTok.Raw, instBlob);
+        if (ctx.ConstSpecCache.TryGetValue(key, out var existing))
+            return existing;
+        var tok = ctx.Builder.ConstSpecs.Add(new ConstSpecRow { OwnerType = ownerTok, ConstToken = constTok, InstantiationBlob = instBlob });
+        ctx.ConstSpecCache[key] = tok;
+        return tok;
+    }
+
+    /// <summary>Resolves a constant symbol handle to a local <c>ConstDef</c> or external <c>MemberRef</c> token.</summary>
+    internal static MetaToken ResolveConstantToken(LoweringContext ctx, SymbolHandle handle)
+    {
+        if (ctx.SymbolTokens.TryGetValue(handle, out var local))
+            return local;
+        if (ctx.ExternalMemberRefs.TryGetValue(handle, out var existing))
+            return existing;
+
+        var sym = ctx.Resolution.GetConstantSymbol(handle);
+        if (sym is null)
+            return MetaToken.Null;
+
+        MetaToken parentTok = sym.Parent != default
+            ? ResolveOwnerToken(ctx, sym.Parent)
+            : (ctx.ModuleRefTokens.TryGetValue(sym.ProjectId, out var mr) ? mr : MetaToken.Null);
+        uint sigBlob = sym.Type.IsResolved ? EncodeType(ctx, sym.Type, isMethod: false) : 0;
+        var refTok = ctx.Builder.MemberRefs.Add(new MemberRefRow
+        {
+            Parent = parentTok,
+            NameStr = ctx.Builder.Strings.Add(sym.Name.Text),
+            SignatureBlob = sigBlob,
+            TargetKind = (ushort)TableId.ConstDef,
+            GenericArity = 0
+        });
+        ctx.ExternalMemberRefs[handle] = refTok;
+        return refTok;
+    }
+
     /// <summary>Interns a generic field instantiation into the <c>FieldSpec</c> table.</summary>
     internal static MetaToken GetOrCreateFieldSpec(LoweringContext ctx, MetaToken ownerTok, MetaToken fieldTok, IReadOnlyList<TypeRef> typeArgs, bool isMethod)
     {
@@ -2234,6 +2294,39 @@ internal sealed class MetadataLowerer
         });
         ctx.ExternalTypeRefs[handle] = refTok;
         return refTok;
+    }
+
+    private static byte ResolveEnumDiscriminantPrim(LoweringContext ctx, TypeSymbol t)
+    {
+        if (t is not SumTypeSymbol { TypeKind: EishoCodec.TypeKind.Enum, DiscriminantType: { } dt } ||
+            dt.Handle is not { } rawH)
+        {
+            return (byte)DiscriminantPrim.Default;
+        }
+
+        var res = ctx.Resolution;
+        var uh = res.UnwrapAlias(rawH);
+        if (!res.DiscoveredIntrinsics.TryGetKind(uh, out var ik))
+            return (byte)DiscriminantPrim.Default;
+
+        return (byte)(ik switch
+        {
+            IntrinsicTypeKind.Int8 => DiscriminantPrim.I8,
+            IntrinsicTypeKind.UInt8 => DiscriminantPrim.U8,
+            IntrinsicTypeKind.Int16 => DiscriminantPrim.I16,
+            IntrinsicTypeKind.UInt16 => DiscriminantPrim.U16,
+            IntrinsicTypeKind.Int32 => DiscriminantPrim.I32,
+            IntrinsicTypeKind.UInt32 => DiscriminantPrim.U32,
+            IntrinsicTypeKind.Int64 => DiscriminantPrim.I64,
+            IntrinsicTypeKind.UInt64 => DiscriminantPrim.U64,
+            IntrinsicTypeKind.Int128 => DiscriminantPrim.I128,
+            IntrinsicTypeKind.UInt128 => DiscriminantPrim.U128,
+            IntrinsicTypeKind.NInt => DiscriminantPrim.ISize,
+            IntrinsicTypeKind.NUInt => DiscriminantPrim.USize,
+            IntrinsicTypeKind.Bool => DiscriminantPrim.Bool,
+            IntrinsicTypeKind.Char => DiscriminantPrim.Char,
+            _ => DiscriminantPrim.Default
+        });
     }
 
     private static string FormatMetadataTypeName(string rawName)

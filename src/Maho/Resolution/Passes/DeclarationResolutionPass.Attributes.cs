@@ -91,60 +91,23 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var fn in context.FunctionSymbols)
         {
-            if (!fn.IsFreeFunction || fn.Syntax is null)
+            if (fn.Syntax is null || fn.Syntax.Attributes.Count == 0)
+                continue;
+            if (!fn.IsFreeFunction && !fn.IsMethod)
                 continue;
 
-            ValidateCallableCallingConventionAndExport(
-                fn.Syntax,
-                fn.Syntax.Attributes,
-                fn.Syntax.Signature.Modifiers,
-                fn.Syntax.Body,
-                fn.Syntax.Signature.Identifier.GetSpan() ?? fn.Syntax.GetSpan() ?? default,
-                fn.Syntax.GetSource(),
-                fn.EnclosingScope,
-                fn.Name.Text,
-                fn.Flags,
-                fn.GenericParameters.Count > 0,
-                fn.Parameters,
-                fn.ReturnType,
-                isTopLevel: true,
-                onCallingConvention: cc => fn.CallingConvention = cc,
-                onExported: () => fn.Flags |= FunctionFlags.Exported,
-                exportedNames);
-        }
-
-        foreach (var method in context.FunctionSymbols)
-        {
-            if (!method.IsMethod || method.Syntax is null)
-                continue;
-
-            ValidateCallableCallingConventionAndExport(
-                method.Syntax,
-                method.Syntax.Attributes,
-                method.Syntax.Signature.Modifiers,
-                method.Syntax.Body,
-                method.Syntax.Signature.Identifier.GetSpan() ?? method.Syntax.GetSpan() ?? default,
-                method.Syntax.GetSource(),
-                method.EnclosingScope,
-                method.Name.Text,
-                method.Flags,
-                method.GenericParameters.Count > 0,
-                method.Parameters,
-                method.ReturnType,
-                isTopLevel: false,
-                onCallingConvention: cc => method.CallingConvention = cc,
-                onExported: () => method.Flags |= FunctionFlags.Exported,
-                exportedNames);
+            ValidateCallableCallingConventionAndExport(fn, fn.Syntax, isTopLevel: fn.IsFreeFunction, exportedNames);
         }
     }
 
     private void RejectMisplacedAttributes(IReadOnlyList<AttributeListSyntax>? lists, Scope scope, string targetKind)
     {
-        if (lists is null)
+        if (lists is null || lists.Count == 0)
             return;
 
-        foreach (var list in lists)
+        for (int li = 0; li < lists.Count; li++)
         {
+            var list = lists[li];
             if (list.IsModuleTarget)
             {
                 context.Diagnostics.ReportModuleAttributePlacement(
@@ -166,24 +129,28 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     private void ValidateCallableCallingConventionAndExport(
+        FunctionSymbol callable,
         FunctionDeclaration declSyntax,
-        IReadOnlyList<AttributeListSyntax> attributeLists,
-        IReadOnlyList<Token> modifiers,
-        FunctionBody? body,
-        TextSpan nameSpan,
-        SourceText? source,
-        Scope scope,
-        string name,
-        FunctionFlags flags,
-        bool hasGenerics,
-        IReadOnlyList<SymbolHandle> parameters,
-        TypeRef returnType,
         bool isTopLevel,
-        Action<CallingConventionKind> onCallingConvention,
-        Action onExported,
         Dictionary<string, (TextSpan Span, SourceText? Source)> exportedNames)
     {
-        bool hasInstanceReceiver = HasInstanceReceiver(parameters);
+        var attributeLists = declSyntax.Attributes;
+        var modifiers = declSyntax.Signature.Modifiers;
+        var body = declSyntax.Body;
+        var scope = callable.EnclosingScope;
+        var flags = callable.Flags;
+        bool hasGenerics = callable.GenericParameters.Count > 0;
+        var parameters = callable.Parameters;
+        var returnType = callable.ReturnType;
+
+        TextSpan? cachedNameSpan = null;
+        SourceText? cachedSource = null;
+        string? cachedName = null;
+        TextSpan GetNameSpan() => cachedNameSpan ??= declSyntax.Signature.Identifier.GetSpan() ?? declSyntax.GetSpan() ?? default;
+        SourceText? GetSource() => cachedSource ??= declSyntax.GetSource();
+        string GetName() => cachedName ??= callable.Name.Text;
+
+        bool hasInstanceReceiver = false;
         bool seenCC = false;
         bool seenExport = false;
         string? exportSymbol = null;
@@ -207,12 +174,13 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     if (seenCC)
                     {
-                        context.Diagnostics.ReportInvalidCallingConvention(app.GetSpan() ?? nameSpan, $"duplicate '[CallingConvention]' attribute on '{name}'", source);
+                        context.Diagnostics.ReportInvalidCallingConvention(app.GetSpan() ?? GetNameSpan(), $"duplicate '[CallingConvention]' attribute on '{GetName()}'", GetSource());
                         continue;
                     }
                     seenCC = true;
 
                     var attrScope = context.GetSyntaxScope(declSyntax, scope);
+                    var source = GetSource();
                     if (attrScope == context.GlobalScope && source is not null)
                     {
                         var ownerTree = context.SyntaxTrees.FirstOrDefault(t => ReferenceEquals(t.SourceText, source));
@@ -222,7 +190,7 @@ internal sealed partial class DeclarationResolutionPass
                     if (TryExtractCallingAbi(app, attrScope, out var parsedAbi))
                     {
                         abi = parsedAbi;
-                        onCallingConvention(parsedAbi);
+                        callable.CallingConvention = parsedAbi;
                     }
                 }
                 else if (attrName == KnownIntrinsics.ImportAttribute)
@@ -232,9 +200,9 @@ internal sealed partial class DeclarationResolutionPass
                         app.Arguments[1] is not LiteralExpression symLit || symLit.Literal.Kind != TokenKind.String)
                     {
                         context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
-                            app.GetSpan() ?? nameSpan,
+                            app.GetSpan() ?? GetNameSpan(),
                             "requires two string literal arguments: library and symbol",
-                            source,
+                            GetSource(),
                             KnownIntrinsics.ImportAttribute);
                     }
                     else
@@ -244,9 +212,9 @@ internal sealed partial class DeclarationResolutionPass
                         if (string.IsNullOrEmpty(lib) || string.IsNullOrEmpty(sym))
                         {
                             context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
-                                app.GetSpan() ?? nameSpan,
+                                app.GetSpan() ?? GetNameSpan(),
                                 "library and symbol names cannot be empty",
-                                source,
+                                GetSource(),
                                 KnownIntrinsics.ImportAttribute);
                         }
                     }
@@ -255,21 +223,21 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     if (seenExport)
                     {
-                        context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? nameSpan, $"duplicate '[Export]' attribute on '{name}'", source);
+                        context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? GetNameSpan(), $"duplicate '[Export]' attribute on '{GetName()}'", GetSource());
                         continue;
                     }
                     seenExport = true;
-                    onExported();
+                    callable.Flags |= FunctionFlags.Exported;
 
                     if (app.Arguments.Count != 1 || app.Arguments[0] is not LiteralExpression expLit || expLit.Literal.Kind != TokenKind.String)
                     {
-                        context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? nameSpan, "'[Export]' requires a single string literal symbol name argument", source);
+                        context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? GetNameSpan(), "'[Export]' requires a single string literal symbol name argument", GetSource());
                     }
                     else
                     {
                         string sym = Maho.Resolution.Macros.MacroExpander.UnquoteStringLiteral(expLit.Literal.Value);
                         if (string.IsNullOrEmpty(sym))
-                            context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? nameSpan, "'[Export]' symbol name cannot be empty", source);
+                            context.Diagnostics.ReportInvalidExport(app.GetSpan() ?? GetNameSpan(), "'[Export]' symbol name cannot be empty", GetSource());
                         else
                             exportSymbol = sym;
                     }
@@ -277,44 +245,52 @@ internal sealed partial class DeclarationResolutionPass
             }
         }
 
+        if (!seenExport && !(abi is CallingConventionKind.C or CallingConventionKind.StdCall or CallingConventionKind.FastCall or CallingConventionKind.SysV64 or CallingConventionKind.Win64 or CallingConventionKind.VectorCall))
+            return;
+
+        hasInstanceReceiver = HasInstanceReceiver(parameters);
+        var nameSpan = GetNameSpan();
+        var sourceFinal = GetSource();
+        var name = GetName();
+
         if (seenExport)
         {
             if (!isTopLevel)
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' must be declared at top level or inside a namespace", source);
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' must be declared at top level or inside a namespace", sourceFinal);
 
             if (flags.HasFlag(FunctionFlags.Extern))
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"extern import function '{name}' cannot be marked '[Export]'", source);
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"extern import function '{name}' cannot be marked '[Export]'", sourceFinal);
             else if (flags.HasFlag(FunctionFlags.Intrinsic))
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"intrinsic function '{name}' cannot be marked '[Export]'", source);
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"intrinsic function '{name}' cannot be marked '[Export]'", sourceFinal);
             else if (body is FunctionEmptyBody or null)
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' must have a body", source);
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' must have a body", sourceFinal);
 
             foreach (var mod in modifiers)
             {
                 if (mod.MatchingKind is MatchingKeywordKind.Public or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or MatchingKeywordKind.Private)
-                    context.Diagnostics.ReportInvalidExport(mod.Span, $"exported function '{name}' cannot specify explicit visibility modifier '{mod.Value}'", source);
+                    context.Diagnostics.ReportInvalidExport(mod.Span, $"exported function '{name}' cannot specify explicit visibility modifier '{mod.Value}'", sourceFinal);
             }
 
             if (hasInstanceReceiver)
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' cannot have an instance 'this' receiver", source);
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' cannot have an instance 'this' receiver", sourceFinal);
 
             if (hasGenerics)
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' cannot declare generic parameters", source);
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"exported function '{name}' cannot declare generic parameters", sourceFinal);
 
             string effectiveExportName = exportSymbol ?? name;
             if (exportedNames.TryGetValue(effectiveExportName, out _))
-                context.Diagnostics.ReportInvalidExport(nameSpan, $"duplicate exported symbol name '{effectiveExportName}' in this compilation", source);
+                context.Diagnostics.ReportInvalidExport(nameSpan, $"duplicate exported symbol name '{effectiveExportName}' in this compilation", sourceFinal);
             else
-                exportedNames[effectiveExportName] = (nameSpan, source);
+                exportedNames[effectiveExportName] = (nameSpan, sourceFinal);
         }
 
         bool isForeignAbi = abi is CallingConventionKind.C or CallingConventionKind.StdCall or CallingConventionKind.FastCall or CallingConventionKind.SysV64 or CallingConventionKind.Win64 or CallingConventionKind.VectorCall;
         if (isForeignAbi && (flags.HasFlag(FunctionFlags.Extern) || seenExport))
         {
             if (hasInstanceReceiver)
-                context.Diagnostics.ReportInvalidCallingConvention(nameSpan, $"'{abi}' calling convention on '{name}' cannot have an instance 'this' receiver", source);
+                context.Diagnostics.ReportInvalidCallingConvention(nameSpan, $"'{abi}' calling convention on '{name}' cannot have an instance 'this' receiver", sourceFinal);
             if (hasGenerics)
-                context.Diagnostics.ReportInvalidCallingConvention(nameSpan, $"'{abi}' calling convention on '{name}' cannot declare generic parameters", source);
+                context.Diagnostics.ReportInvalidCallingConvention(nameSpan, $"'{abi}' calling convention on '{name}' cannot declare generic parameters", sourceFinal);
 
             foreach (var pHandle in parameters)
             {
@@ -327,7 +303,7 @@ internal sealed partial class DeclarationResolutionPass
                     context.Diagnostics.ReportInvalidCallingConvention(
                         pSpan,
                         $"'{abi}' calling convention on '{name}' cannot use managed type '{p.Type.ToDisplayString(context)}' in parameter '{p.Name.Text}'",
-                        p.Syntax?.GetSource() ?? source);
+                        p.Syntax?.GetSource() ?? sourceFinal);
                 }
             }
 
@@ -337,7 +313,7 @@ internal sealed partial class DeclarationResolutionPass
                 context.Diagnostics.ReportInvalidCallingConvention(
                     rSpan,
                     $"'{abi}' calling convention on '{name}' cannot return managed type '{returnType.ToDisplayString(context)}'",
-                    source);
+                    sourceFinal);
             }
         }
     }
@@ -430,7 +406,7 @@ internal sealed partial class DeclarationResolutionPass
         if (enumSym is not ISumTypeSymbol sym)
             return false;
 
-        string variantName = access.Identifier.Value;
+        var variantSpan = access.Identifier.AsSpan();
         uint nextValue = 0;
         foreach (var vHandle in sym.EnumVariants)
         {
@@ -438,13 +414,26 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
 
             if (variant.ExplicitValue is LiteralExpression lit &&
-                lit.Literal.Kind is TokenKind.Integer or TokenKind.SuffixedInteger &&
-                uint.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), out uint explicitVal))
+                lit.Literal.Kind is TokenKind.Integer or TokenKind.SuffixedInteger)
             {
-                nextValue = explicitVal;
+                var rawLit = lit.Literal.AsSpan();
+                var suffLen = lit.Literal.GetSuffixSpan().Length;
+                if (suffLen > 0)
+                    rawLit = rawLit[..^suffLen].TrimEnd((byte)'_');
+
+                if (rawLit.IndexOf((byte)'_') < 0 &&
+                    System.Buffers.Text.Utf8Parser.TryParse(rawLit, out uint fastVal, out int consumed) &&
+                    consumed == rawLit.Length)
+                {
+                    nextValue = fastVal;
+                }
+                else if (uint.TryParse(lit.ValueWithoutSuffix.Replace("_", ""), out uint explicitVal))
+                {
+                    nextValue = explicitVal;
+                }
             }
 
-            if (variant.Name.Text == variantName)
+            if (variant.Name.MatchesText(variantSpan))
             {
                 value = nextValue;
                 return true;

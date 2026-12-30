@@ -630,6 +630,13 @@ public static class EilReader
                     pos += 8;
                     return EilConst.Float64(tok, val);
                 }
+                if (width == 16)
+                {
+                    if (pos + 16 > data.Length) throw new InvalidDataException("Truncated f128 constant.");
+                    UInt128 bits = BinaryPrimitives.ReadUInt128LittleEndian(data.Slice(pos, 16));
+                    pos += 16;
+                    return EilConst.Float128(tok, bits);
+                }
                 throw new InvalidDataException($"Invalid float constant width {width}.");
             }
             case EilConstKind.Str:

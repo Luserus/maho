@@ -84,13 +84,13 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
         foreach (var constant in context.ConstantSymbols)
         {
-            if (constant.Syntax is { } syntax)
+            if (constant.Syntax is { Value: { } valExpr } syntax)
             {
                 currentSource = syntax.GetSource();
                 constContextDepth = 1;
                 constOnlyDepth = 1;
-                activeConstRootStack.Push(syntax.Value);
-                try { CheckExpression(syntax.Value); }
+                activeConstRootStack.Push(valExpr);
+                try { CheckExpression(valExpr); }
                 finally
                 {
                     activeConstRootStack.Pop();
@@ -236,10 +236,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     {
         foreach (var constant in context.ConstantSymbols)
         {
-            if (constant.Syntax is { } syntax)
+            if (constant.Syntax is { Value: { } valExpr } syntax)
             {
                 currentSource = syntax.GetSource();
-                ValidateReusableConstType(constant.Type, constant.Name.Text, syntax.Value.GetSpan() ?? syntax.Identifier.GetSpan() ?? default, currentSource);
+                ValidateReusableConstType(constant.Type, constant.Name.Text, valExpr.GetSpan() ?? syntax.Identifier.GetSpan() ?? default, currentSource);
             }
         }
 
@@ -564,12 +564,14 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             }
             case LocalConstantDeclaration cs:
             {
-                if (context.GetExpressionType(cs.Declaration.Value) is { } constValType)
+                if (cs.Declaration.Value is not { } localConstExpr)
+                    break;
+                if (context.GetExpressionType(localConstExpr) is { } constValType)
                     ValidateReusableConstType(constValType, cs.Declaration.Identifier.ToString() ?? "", cs.Declaration.Identifier.GetSpan() ?? default, cs.GetSource() ?? currentSource);
 
                 constContextDepth++;
                 constOnlyDepth++;
-                try { CheckExpression(cs.Declaration.Value); }
+                try { CheckExpression(localConstExpr); }
                 finally { constOnlyDepth--; constContextDepth--; }
                 break;
             }

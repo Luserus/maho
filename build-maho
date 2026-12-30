@@ -32,7 +32,7 @@ Build script for the Maho toolchain (miryo, mahoc, Maho) and Eisho runtime tools
 Options:
   --all, all                     Build toolchain for all major platforms (linux-x64, linux-arm64, win-x64, osx-x64, osx-arm64)
   --platform, -p <platform>      Build toolchain for a specific platform (e.g. linux-arm64, win-x64, osx-arm64)
-  --single-file, -s, single      Produce self-contained trimmed NativeAOT executables (no bundled .NET runtime, no JIT)
+  --native, -n, native           Produce self-contained trimmed NativeAOT executables (no bundled .NET runtime, no JIT)
   --debug, -d                    Build with debug configuration and emit PDB symbol files
   --install, -i                  Install built toolchain to ~/.miryo/ and ~/.eisho/
   -h, --help                     Show this help message
@@ -99,7 +99,7 @@ while [ $# -gt 0 ]; do
             target_platform="${1#*=}"
             shift
             ;;
-        --single-file|-s|single)
+        --native|-n|native)
             single_file=true
             shift
             ;;
@@ -178,8 +178,8 @@ publish_target() {
         local cur_host_rid
         cur_host_rid="$(detect_host_rid)"
         if [ "$rid" != "$cur_host_rid" ]; then
-            echo "Error: NativeAOT (-s) currently requires target RID '$rid' to match host RID '$cur_host_rid'." >&2
-            echo "       Build on the target OS/architecture, or omit -s for framework-dependent cross-platform output." >&2
+            echo "Error: NativeAOT (-n) currently requires target RID '$rid' to match host RID '$cur_host_rid'." >&2
+            echo "       Build on the target OS/architecture, or omit -n for framework-dependent cross-platform output." >&2
             exit 1
         fi
         local aot_args=(

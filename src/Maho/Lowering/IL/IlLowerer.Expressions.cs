@@ -54,6 +54,9 @@ internal sealed partial class IlLowerer
                 }
                 operand = EilOperand.Constant(EilConst.Float64(typeTok.IsNull ? ctx.F64TypeToken : typeTok, cv.AsFloat));
                 return true;
+            case ConstantValueKind.Float128:
+                operand = EilOperand.Constant(EilConst.Float128(typeTok, cv.AsFloat128Bits));
+                return true;
             case ConstantValueKind.Bool:
                 operand = EilOperand.Constant(EilConst.Int(ctx.BoolTypeToken, cv.AsBool ? 1 : 0));
                 return true;
@@ -129,6 +132,9 @@ internal sealed partial class IlLowerer
                                 return EilOperand.Constant(EilConst.Def(cTok));
                             if (TryLowerConstantValue(s.Ctx, id, handle, out var cOp))
                                 return cOp;
+                            var cRefTok = MetadataLowerer.ResolveConstantToken(s.Ctx, handle);
+                            if (!cRefTok.IsNull)
+                                return EilOperand.Constant(EilConst.Def(cRefTok));
                         }
                         if (handle.Kind == SymbolKind.Field && TryLowerPlace(s, ref bb, id, out var fPlace, out var fType))
                         {
@@ -580,6 +586,13 @@ internal sealed partial class IlLowerer
                             uint dst = s.AllocTemp(bb);
                             if (isStaticProp)
                             {
+                                if (getPropSym.Parent is { } propOwnerH &&
+                                    res.GetTypeSymbol(res.UnwrapAlias(propOwnerH)) is { TypeKind: TypeKind.Trait } &&
+                                    res.GetExpressionType(ma.Expression) is { } recvTy &&
+                                    recvTy.Kind != TypeRefKind.Unresolved && !recvTy.IsError)
+                                {
+                                    getterTok = MetadataLowerer.GetOrCreateMethodSpec(s.Ctx, getterTok, [recvTy], s.IsOpenGeneric);
+                                }
                                 s.Body.EmitCall(bb, EilPlace.Var(dst), getterTok, []);
                             }
                             else
@@ -611,13 +624,31 @@ internal sealed partial class IlLowerer
                         return EilOperand.MoveVar(dst);
                     }
 
-                    // Constant accessed as Type.Const
+                    // Constant accessed as Type.Const (or T.Const / self.Const on a trait bound)
                     if (res.ResolvedTree.TryGetReference(ma, out var ch) && ch.Kind == SymbolKind.Constant)
                     {
+                        var cSym = res.GetConstantSymbol(ch);
+                        if (cSym is not null &&
+                            cSym.Parent != default &&
+                            res.GetTypeSymbol(res.UnwrapAlias(cSym.Parent)) is { TypeKind: TypeKind.Trait } &&
+                            res.GetExpressionType(ma.Expression) is { } recvTy &&
+                            recvTy.Kind != TypeRefKind.Unresolved && !recvTy.IsError)
+                        {
+                            var traitTok = MetadataLowerer.ResolveOwnerToken(s.Ctx, res.UnwrapAlias(cSym.Parent));
+                            var constTok = MetadataLowerer.ResolveConstantToken(s.Ctx, ch);
+                            if (!constTok.IsNull)
+                            {
+                                var specTok = MetadataLowerer.GetOrCreateConstSpec(s.Ctx, traitTok, constTok, [recvTy], s.IsOpenGeneric);
+                                return EilOperand.Constant(EilConst.Def(specTok));
+                            }
+                        }
                         if (s.Ctx.SymbolTokens.TryGetValue(ch, out var cTok))
                             return EilOperand.Constant(EilConst.Def(cTok));
                         if (TryLowerConstantValue(s.Ctx, ma, ch, out var cOp))
                             return cOp;
+                        var cRefTok = MetadataLowerer.ResolveConstantToken(s.Ctx, ch);
+                        if (!cRefTok.IsNull)
+                            return EilOperand.Constant(EilConst.Def(cRefTok));
                     }
 
                     // Static/free function or method value accessed as Type.Method

@@ -15,8 +15,9 @@ internal readonly struct Place : IEquatable<Place>
     /// <see cref="SymbolHandle"/>: local handles are indexed within their owning function and
     /// therefore are not compilation-global identities.
     /// </summary>
+    private readonly PlaceProjection[] projections;
     public Symbol Root { get; }
-    public IReadOnlyList<PlaceProjection> Projections { get; }
+    public IReadOnlyList<PlaceProjection> Projections => projections ?? [];
 
     /// <summary>
     /// Initializes a <see cref="Place"/> from a root storage symbol and optional projection chain.
@@ -26,31 +27,61 @@ internal readonly struct Place : IEquatable<Place>
     public Place(Symbol root, IReadOnlyList<PlaceProjection>? projections = null)
     {
         Root = root;
-        Projections = projections ?? Array.Empty<PlaceProjection>();
+        this.projections = projections switch
+        {
+            null or { Count: 0 } => [],
+            PlaceProjection[] arr => arr,
+            _ => [.. projections]
+        };
+    }
+
+    private Place Append(PlaceProjection next)
+    {
+        var current = projections ?? [];
+        if (current.Length == 0)
+            return new Place(Root, [next]);
+
+        var copy = new PlaceProjection[current.Length + 1];
+        Array.Copy(current, copy, current.Length);
+        copy[^1] = next;
+        return new Place(Root, copy);
     }
 
     /// <summary>Extends this place with a field projection while retaining the same storage root.</summary>
-    public Place ProjectField(SymbolHandle field) =>
-        new(Root, [.. Projections, PlaceProjection.ForField(field)]);
+    public Place ProjectField(SymbolHandle field) => Append(PlaceProjection.ForField(field));
 
     /// <summary>Extends this place with a 0-based tuple element projection.</summary>
-    public Place ProjectTupleElement(int elementIndex) =>
-        new(Root, [.. Projections, PlaceProjection.ForTupleElement(elementIndex)]);
+    public Place ProjectTupleElement(int elementIndex) => Append(PlaceProjection.ForTupleElement(elementIndex));
 
     /// <summary>
     /// Extends this place with an index projection. The index expression itself is evaluated by the
     /// lowerer before this abstract, index-value-independent projection is created.
     /// </summary>
-    public Place ProjectIndex() =>
-        new(Root, [.. Projections, PlaceProjection.Index()]);
+    public Place ProjectIndex() => Append(PlaceProjection.Index());
 
     /// <summary>Extends this place through a safe reference dereference.</summary>
-    public Place Dereference() =>
-        new(Root, [.. Projections, PlaceProjection.Dereference()]);
+    public Place Dereference() => Append(PlaceProjection.Dereference());
 
     /// <summary>Determines whether this place has the same root symbol and projection sequence as <paramref name="other"/>.</summary>
-    public bool Equals(Place other) =>
-        Root == other.Root && Projections.SequenceEqual(other.Projections);
+    public bool Equals(Place other)
+    {
+        if (Root != other.Root)
+            return false;
+
+        var left = projections ?? [];
+        var right = other.projections ?? [];
+        if (left.Length != right.Length)
+            return false;
+        if (left.Length == 0)
+            return true;
+
+        for (int i = 0; i < left.Length; i++)
+        {
+            if (left[i] != right[i])
+                return false;
+        }
+        return true;
+    }
 
     /// <inheritdoc />
     public override bool Equals(object? obj) => obj is Place other && Equals(other);
@@ -58,10 +89,14 @@ internal readonly struct Place : IEquatable<Place>
     /// <inheritdoc />
     public override int GetHashCode()
     {
+        var current = projections ?? [];
+        if (current.Length == 0)
+            return Root?.GetHashCode() ?? 0;
+
         var hash = new HashCode();
         hash.Add(Root);
-        foreach (var projection in Projections)
-            hash.Add(projection);
+        for (int i = 0; i < current.Length; i++)
+            hash.Add(current[i]);
         return hash.ToHashCode();
     }
 

@@ -50,13 +50,11 @@ internal sealed partial class ResolutionContext
     internal void ApplySignatureLifetimeElision(
         IReadOnlyList<SymbolHandle> paramHandles,
         ref TypeRef returnType,
-        TextSpan errorSpan,
-        string functionName,
-        SourceText? source,
+        FunctionSymbol callable,
         bool reportAmbiguousElision = true)
     {
         int nextSlot = 0;
-        var inputLifetimes = new List<LifetimeRef>();
+        List<LifetimeRef>? inputLifetimes = null;
         LifetimeRef? receiverLifetime = null;
 
         for (int i = 0; i < paramHandles.Count; i++)
@@ -64,11 +62,16 @@ internal sealed partial class ResolutionContext
             if (GetParameterSymbol(paramHandles[i]) is not { } param)
                 continue;
 
+            if (!ContainsElidableLifetime(param.Type))
+                continue;
+
+            inputLifetimes ??= [];
+            int prevCount = inputLifetimes.Count;
             var updatedParamType = AssignElidedLifetimes(param.Type, ref nextSlot, inputLifetimes);
             param.Type = updatedParamType;
 
-            if (param.IsReceiver && inputLifetimes.Count > 0 && receiverLifetime is null)
-                receiverLifetime = inputLifetimes[0];
+            if (param.IsReceiver && inputLifetimes.Count > prevCount && receiverLifetime is null)
+                receiverLifetime = inputLifetimes[prevCount];
         }
 
         if (!ContainsElidableLifetime(returnType))
@@ -80,14 +83,17 @@ internal sealed partial class ResolutionContext
             return;
         }
 
-        if (inputLifetimes.Count == 1)
+        if (inputLifetimes is { Count: 1 })
         {
             returnType = FillElidedOutputLifetimes(returnType, inputLifetimes[0]);
             return;
         }
 
-        if (reportAmbiguousElision && inputLifetimes.Count >= 2)
-            Diagnostics.ReportMissingElidedLifetime(errorSpan, functionName, source);
+        if (reportAmbiguousElision && inputLifetimes is { Count: >= 2 } && callable.Syntax is { } syntax)
+        {
+            var errorSpan = syntax.Signature.Identifier.GetSpan() ?? syntax.GetSpan() ?? default;
+            Diagnostics.ReportMissingElidedLifetime(errorSpan, callable.Name.Text, syntax.GetSource());
+        }
     }
 
     /// <summary>
@@ -232,16 +238,141 @@ internal sealed partial class ResolutionContext
         else if (type.SpecialType is DynSemanticType dyn)
             CollectBorrowLifetimes(dyn.TargetType, result, includeNone, excludeStatic);
         else if (type.SpecialType is TupleSemanticType tup)
-            foreach (var elem in tup.Elements)
-                CollectBorrowLifetimes(elem.Type, result, includeNone, excludeStatic);
+            for (int i = 0; i < tup.Elements.Count; i++)
+                CollectBorrowLifetimes(tup.Elements[i].Type, result, includeNone, excludeStatic);
         else if (type.SpecialType is GenericSemanticType gen)
-            foreach (var arg in gen.TypeArguments)
-                CollectBorrowLifetimes(arg, result, includeNone, excludeStatic);
+            for (int i = 0; i < gen.TypeArguments.Count; i++)
+                CollectBorrowLifetimes(gen.TypeArguments[i], result, includeNone, excludeStatic);
         else if (type.SpecialType is ProjectionSemanticType proj)
         {
             CollectBorrowLifetimes(proj.ReceiverType, result, includeNone, excludeStatic);
-            foreach (var arg in proj.TypeArguments)
-                CollectBorrowLifetimes(arg, result, includeNone, excludeStatic);
+            for (int i = 0; i < proj.TypeArguments.Count; i++)
+                CollectBorrowLifetimes(proj.TypeArguments[i], result, includeNone, excludeStatic);
+        }
+    }
+
+    /// <summary>
+    /// Zero-allocation check for whether <paramref name="type"/> contains any borrow lifetime matching the filter options.
+    /// </summary>
+    internal static bool HasBorrowLifetimes(
+        TypeRef type,
+        bool includeNone = true,
+        bool excludeStatic = false)
+    {
+        if (type.SpecialType is ReferenceSemanticType r)
+        {
+            if ((includeNone || r.Lifetime.Kind is not (LifetimeKind.None or LifetimeKind.Inferred)) &&
+                (!excludeStatic || !r.Lifetime.IsStatic))
+                return true;
+            return HasBorrowLifetimes(r.ElementType, includeNone, excludeStatic);
+        }
+
+        if (type.SpecialType is AliasSemanticType al && !al.IsUnsafe)
+        {
+            if ((includeNone || al.Lifetime.Kind is not (LifetimeKind.None or LifetimeKind.Inferred)) &&
+                (!excludeStatic || !al.Lifetime.IsStatic))
+                return true;
+            return HasBorrowLifetimes(al.TargetType, includeNone, excludeStatic);
+        }
+
+        if (type.SpecialType is LifetimeSemanticType ltSem)
+        {
+            return (includeNone || ltSem.Lifetime.Kind is not (LifetimeKind.None or LifetimeKind.Inferred)) &&
+                   (!excludeStatic || !ltSem.Lifetime.IsStatic);
+        }
+
+        if (type.SpecialType is OptionalSemanticType opt)
+            return HasBorrowLifetimes(opt.ElementType, includeNone, excludeStatic);
+        if (type.SpecialType is DynSemanticType dyn)
+            return HasBorrowLifetimes(dyn.TargetType, includeNone, excludeStatic);
+        if (type.SpecialType is TupleSemanticType tup)
+        {
+            for (int i = 0; i < tup.Elements.Count; i++)
+                if (HasBorrowLifetimes(tup.Elements[i].Type, includeNone, excludeStatic))
+                    return true;
+            return false;
+        }
+        if (type.SpecialType is GenericSemanticType gen)
+        {
+            for (int i = 0; i < gen.TypeArguments.Count; i++)
+                if (HasBorrowLifetimes(gen.TypeArguments[i], includeNone, excludeStatic))
+                    return true;
+            return false;
+        }
+        if (type.SpecialType is ProjectionSemanticType proj)
+        {
+            if (HasBorrowLifetimes(proj.ReceiverType, includeNone, excludeStatic))
+                return true;
+            for (int i = 0; i < proj.TypeArguments.Count; i++)
+                if (HasBorrowLifetimes(proj.TypeArguments[i], includeNone, excludeStatic))
+                    return true;
+            return false;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Zero-allocation check for whether <paramref name="type"/> contains at least one borrow lifetime and all of them are <c>'static</c>.
+    /// </summary>
+    internal static bool HasOnlyExplicitStaticLifetimes(TypeRef type)
+    {
+        bool foundAny = false;
+        return VisitStaticLifetimes(type, ref foundAny) && foundAny;
+
+        static bool VisitStaticLifetimes(TypeRef t, ref bool found)
+        {
+            if (t.SpecialType is ReferenceSemanticType r)
+            {
+                if (!r.Lifetime.IsStatic)
+                    return false;
+                found = true;
+                return VisitStaticLifetimes(r.ElementType, ref found);
+            }
+
+            if (t.SpecialType is AliasSemanticType al && !al.IsUnsafe)
+            {
+                if (!al.Lifetime.IsStatic)
+                    return false;
+                found = true;
+                return VisitStaticLifetimes(al.TargetType, ref found);
+            }
+
+            if (t.SpecialType is LifetimeSemanticType ltSem)
+            {
+                if (!ltSem.Lifetime.IsStatic)
+                    return false;
+                found = true;
+                return true;
+            }
+
+            if (t.SpecialType is OptionalSemanticType opt)
+                return VisitStaticLifetimes(opt.ElementType, ref found);
+            if (t.SpecialType is DynSemanticType dyn)
+                return VisitStaticLifetimes(dyn.TargetType, ref found);
+            if (t.SpecialType is TupleSemanticType tup)
+            {
+                for (int i = 0; i < tup.Elements.Count; i++)
+                    if (!VisitStaticLifetimes(tup.Elements[i].Type, ref found))
+                        return false;
+                return true;
+            }
+            if (t.SpecialType is GenericSemanticType gen)
+            {
+                for (int i = 0; i < gen.TypeArguments.Count; i++)
+                    if (!VisitStaticLifetimes(gen.TypeArguments[i], ref found))
+                        return false;
+                return true;
+            }
+            if (t.SpecialType is ProjectionSemanticType proj)
+            {
+                if (!VisitStaticLifetimes(proj.ReceiverType, ref found))
+                    return false;
+                for (int i = 0; i < proj.TypeArguments.Count; i++)
+                    if (!VisitStaticLifetimes(proj.TypeArguments[i], ref found))
+                        return false;
+                return true;
+            }
+            return true;
         }
     }
 
@@ -284,16 +415,20 @@ internal sealed partial class ResolutionContext
         if (type.SpecialType is TupleSemanticType tup)
         {
             var newElems = new List<TupleElement>(tup.Elements.Count);
-            foreach (var elem in tup.Elements)
+            for (int i = 0; i < tup.Elements.Count; i++)
+            {
+                var elem = tup.Elements[i];
                 newElems.Add(new TupleElement(AssignElidedLifetimes(elem.Type, ref nextSlot, collected), elem.Name));
+            }
             return TypeRef.Tuple(newElems, type.Handle);
         }
 
         if (type.SpecialType is GenericSemanticType gen)
         {
             var newArgs = new List<TypeRef>(gen.TypeArguments.Count);
-            foreach (var arg in gen.TypeArguments)
+            for (int i = 0; i < gen.TypeArguments.Count; i++)
             {
+                var arg = gen.TypeArguments[i];
                 if (arg.SpecialType is LifetimeSemanticType ltArg)
                 {
                     var lt = ltArg.Lifetime;

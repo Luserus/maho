@@ -74,6 +74,7 @@ public readonly struct EilConst
     public long IntValue { get; init; }
     public byte FloatWidth { get; init; }
     public double FloatValue { get; init; }
+    public UInt128 FloatBits128 { get; init; }
     public uint UserStringOffset { get; init; }
     public MetaToken ConstToken { get; init; }
     public EilConstInitKind InitKind { get; init; }
@@ -84,6 +85,7 @@ public readonly struct EilConst
     public static EilConst Float32(MetaToken typeTok, float value) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 4, FloatValue = value };
     public static EilConst Float64(MetaToken typeTok, double value) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 8, FloatValue = value };
     public static EilConst Float16(MetaToken typeTok, Half value) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 2, FloatValue = (double)value };
+    public static EilConst Float128(MetaToken typeTok, UInt128 ieeeBits) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 16, FloatBits128 = ieeeBits };
     public static EilConst Str(MetaToken typeTok, uint userStringOffset) => new() { Kind = EilConstKind.Str, TypeToken = typeTok, UserStringOffset = userStringOffset };
     public static EilConst Null(MetaToken typeTok) => new() { Kind = EilConstKind.Null, TypeToken = typeTok };
     public static EilConst Def(MetaToken constDefTok) => new() { Kind = EilConstKind.Def, ConstToken = constDefTok };
@@ -1074,6 +1076,12 @@ public sealed class EilBodyBuilder
                     Span<byte> f = stackalloc byte[4];
                     BinaryPrimitives.WriteSingleLittleEndian(f, (float)c.FloatValue);
                     b.AddRange(f);
+                }
+                else if (c.FloatWidth == 16)
+                {
+                    Span<byte> q = stackalloc byte[16];
+                    BinaryPrimitives.WriteUInt128LittleEndian(q, c.FloatBits128);
+                    b.AddRange(q);
                 }
                 else
                 {

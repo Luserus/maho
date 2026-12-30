@@ -419,7 +419,7 @@ internal sealed partial class ExpressionResolutionPass
                         continue;
 
                     bool matches = m.Name.MatchesText(suffixSpan) ||
-                                   (m.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
+                                   (m.LiteralSuffix is { } ls && SourceText.Utf8EqualsUtf16(suffixSpan, ls.AsSpan()));
 
                     if (matches)
                     {
@@ -443,7 +443,7 @@ internal sealed partial class ExpressionResolutionPass
                         continue;
 
                     bool matches = fn.Name.MatchesText(suffixSpan) ||
-                                   (fn.LiteralSuffix is { } ls && suffixSpan.SequenceEqual(ls.AsSpan()));
+                                   (fn.LiteralSuffix is { } ls && SourceText.Utf8EqualsUtf16(suffixSpan, ls.AsSpan()));
 
                     if (matches)
                     {
@@ -967,10 +967,39 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.Error;
             }
         }
-        var accessibleSyms = syms.Where(static s =>
-            s.Symbol is not MacroSymbol &&
-            (s.Symbol is FunctionSymbol m ? !m.Flags.HasFlag(FunctionFlags.TraitScoped) :
-             s.Symbol is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.TraitScoped) : true)).ToList();
+        static bool IsAccessibleNamedSymbol(Symbol s) =>
+            s is not MacroSymbol &&
+            (s is FunctionSymbol m ? !m.Flags.HasFlag(FunctionFlags.TraitScoped) :
+             s is PropertySymbol p ? !p.Flags.HasFlag(FunctionFlags.TraitScoped) : true);
+
+        IReadOnlyList<SymbolEntry> accessibleSyms;
+        if (syms.Count == 0)
+        {
+            accessibleSyms = syms;
+        }
+        else if (syms.Count == 1)
+        {
+            accessibleSyms = IsAccessibleNamedSymbol(syms[0].Symbol) ? syms : [];
+        }
+        else
+        {
+            List<SymbolEntry>? filtered = null;
+            for (int i = 0; i < syms.Count; i++)
+            {
+                if (!IsAccessibleNamedSymbol(syms[i].Symbol))
+                {
+                    if (filtered is null)
+                    {
+                        filtered = new List<SymbolEntry>(syms.Count - 1);
+                        for (int k = 0; k < i; k++)
+                            filtered.Add(syms[k]);
+                    }
+                    continue;
+                }
+                filtered?.Add(syms[i]);
+            }
+            accessibleSyms = filtered ?? syms;
+        }
 
         SymbolHandle symHandle = default;
         Symbol? sym = null;
@@ -982,11 +1011,13 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (activeCallForCallee.TryGetValue(named, out var callCtx))
             {
-                var callableEntries = accessibleSyms
-                    .Where(static s => s.Symbol is FunctionSymbol)
-                    .Select(static s => new CallableOverloadEntry(s.Symbol))
-                    .ToList();
-                if (callableEntries.Count > 0)
+                List<CallableOverloadEntry>? callableEntries = null;
+                for (int i = 0; i < accessibleSyms.Count; i++)
+                {
+                    if (accessibleSyms[i].Symbol is FunctionSymbol)
+                        (callableEntries ??= new List<CallableOverloadEntry>(accessibleSyms.Count)).Add(new CallableOverloadEntry(accessibleSyms[i].Symbol));
+                }
+                if (callableEntries is { Count: > 0 })
                 {
                     if (!TrySelectCallableOverload(
                             callableEntries,
@@ -1001,24 +1032,51 @@ internal sealed partial class ExpressionResolutionPass
                         return TypeRef.Error;
                     }
                     sym = chosen.Symbol;
-                    symHandle = accessibleSyms.FirstOrDefault(e => ReferenceEquals(e.Symbol, sym)).Handle;
+                    for (int i = 0; i < accessibleSyms.Count; i++)
+                    {
+                        if (ReferenceEquals(accessibleSyms[i].Symbol, sym))
+                        {
+                            symHandle = accessibleSyms[i].Handle;
+                            break;
+                        }
+                    }
                 }
             }
 
             if (sym is null)
             {
-                var uniqueSyms = accessibleSyms
-                    .GroupBy(static s => s.Handle)
-                    .Select(static g => g.First())
-                    .ToList();
+                var uniqueSyms = new List<SymbolEntry>(accessibleSyms.Count);
+                for (int i = 0; i < accessibleSyms.Count; i++)
+                {
+                    var cand = accessibleSyms[i];
+                    bool dup = false;
+                    for (int k = 0; k < uniqueSyms.Count; k++)
+                    {
+                        if (uniqueSyms[k].Handle == cand.Handle)
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup)
+                        uniqueSyms.Add(cand);
+                }
                 if (uniqueSyms.Count > 1)
                 {
-                    bool allCallables = uniqueSyms.All(static s => s.Symbol is FunctionSymbol);
+                    bool allCallables = true;
+                    var rawSyms = new List<Symbol>(uniqueSyms.Count);
+                    for (int i = 0; i < uniqueSyms.Count; i++)
+                    {
+                        var us = uniqueSyms[i].Symbol;
+                        if (us is not FunctionSymbol)
+                            allCallables = false;
+                        rawSyms.Add(us);
+                    }
                     context.Diagnostics.ReportAmbiguousSymbolReference(
                         named.Identifier.Span,
                         named.Identifier.Value,
                         isCall: false,
-                        BuildAmbiguityCandidates(uniqueSyms.Select(static s => s.Symbol).ToList(), includeParamSignature: allCallables),
+                        BuildAmbiguityCandidates(rawSyms, includeParamSignature: allCallables),
                         named.GetSource());
                     return TypeRef.Error;
                 }
@@ -1427,8 +1485,31 @@ internal sealed partial class ExpressionResolutionPass
             reportAmbiguity: true,
             out bool isAmbiguousAcrossModules);
 
-        if (syms.Count > 0)
-            syms = syms.Where(static s => s.Symbol is not MacroSymbol).ToList();
+        if (syms.Count == 1)
+        {
+            if (syms[0].Symbol is MacroSymbol)
+                syms = [];
+        }
+        else if (syms.Count > 1)
+        {
+            List<SymbolEntry>? filtered = null;
+            for (int i = 0; i < syms.Count; i++)
+            {
+                if (syms[i].Symbol is MacroSymbol)
+                {
+                    if (filtered is null)
+                    {
+                        filtered = new List<SymbolEntry>(syms.Count - 1);
+                        for (int k = 0; k < i; k++)
+                            filtered.Add(syms[k]);
+                    }
+                    continue;
+                }
+                filtered?.Add(syms[i]);
+            }
+            if (filtered is not null)
+                syms = filtered;
+        }
 
         if (syms.Count > 0)
         {
@@ -1440,11 +1521,13 @@ internal sealed partial class ExpressionResolutionPass
             }
             else if (activeCallForCallee.TryGetValue(scopeExpr, out var callCtx))
             {
-                var callableEntries = syms
-                    .Where(static s => s.Symbol is FunctionSymbol)
-                    .Select(static s => new CallableOverloadEntry(s.Symbol))
-                    .ToList();
-                if (callableEntries.Count > 0)
+                List<CallableOverloadEntry>? callableEntries = null;
+                for (int i = 0; i < syms.Count; i++)
+                {
+                    if (syms[i].Symbol is FunctionSymbol)
+                        (callableEntries ??= new List<CallableOverloadEntry>(syms.Count)).Add(new CallableOverloadEntry(syms[i].Symbol));
+                }
+                if (callableEntries is { Count: > 0 })
                 {
                     if (!TrySelectCallableOverload(
                             callableEntries,
@@ -1465,18 +1548,38 @@ internal sealed partial class ExpressionResolutionPass
 
             if (sym is null)
             {
-                var uniqueSyms = syms
-                    .GroupBy(static s => s.Handle)
-                    .Select(static g => g.First())
-                    .ToList();
+                var uniqueSyms = new List<SymbolEntry>(syms.Count);
+                for (int i = 0; i < syms.Count; i++)
+                {
+                    var cand = syms[i];
+                    bool dup = false;
+                    for (int k = 0; k < uniqueSyms.Count; k++)
+                    {
+                        if (uniqueSyms[k].Handle == cand.Handle)
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup)
+                        uniqueSyms.Add(cand);
+                }
                 if (uniqueSyms.Count > 1)
                 {
-                    bool allCallables = uniqueSyms.All(static s => s.Symbol is FunctionSymbol);
+                    bool allCallables = true;
+                    var rawSyms = new List<Symbol>(uniqueSyms.Count);
+                    for (int i = 0; i < uniqueSyms.Count; i++)
+                    {
+                        var us = uniqueSyms[i].Symbol;
+                        if (us is not FunctionSymbol)
+                            allCallables = false;
+                        rawSyms.Add(us);
+                    }
                     context.Diagnostics.ReportAmbiguousSymbolReference(
                         scopeExpr.Member.GetSpan() ?? scopeExpr.GetSpan() ?? default,
                         scopeExpr.Member.Identifier.Value,
                         isCall: false,
-                        BuildAmbiguityCandidates(uniqueSyms.Select(static s => s.Symbol).ToList(), includeParamSignature: allCallables),
+                        BuildAmbiguityCandidates(rawSyms, includeParamSignature: allCallables),
                         scopeExpr.GetSource());
                     return TypeRef.Error;
                 }
@@ -1896,6 +1999,7 @@ internal sealed partial class ExpressionResolutionPass
             GenericParameterKind.Str => TypeRef.Literal(CompileTimeLiteralKind.Str, gp.Name.Text),
             GenericParameterKind.Char => TypeRef.Literal(CompileTimeLiteralKind.Char, gp.Name.Text),
             GenericParameterKind.Constant => gp.ConstantType.Kind != TypeRefKind.Unresolved ? gp.ConstantType : TypeRef.Inferred,
+            GenericParameterKind.Type => TypeRef.Resolved(FindHandle(gp)),
             _ => TypeRef.Unresolved
         },
         TypeSymbol typeSymbol => TypeRef.Resolved(FindHandle(typeSymbol)),

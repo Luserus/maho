@@ -39,6 +39,12 @@ internal sealed class TraitConformance
     public Dictionary<SymbolHandle, SymbolHandle> AssociatedTypeMap { get; } = [];
 
     /// <summary>
+    /// Maps each trait associated <see cref="ConstantSymbol"/> handle to the concrete
+    /// implementing <see cref="ConstantSymbol"/> handle (or itself when using its default value).
+    /// </summary>
+    public Dictionary<SymbolHandle, SymbolHandle> ConstantMap { get; } = [];
+
+    /// <summary>
     /// Initializes a new <see cref="TraitConformance"/> record binding a target type to an implemented trait.
     /// </summary>
     /// <param name="serialId">The deterministic declaration-order serial identifier.</param>

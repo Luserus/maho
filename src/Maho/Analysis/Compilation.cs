@@ -364,7 +364,7 @@ public sealed class Compilation
             !cachedCompilation.Options.RequiresReanalysis(options) &&
             cachedCompilation.SyntaxTrees.Count == 1 &&
             string.Equals(cachedCompilation.SyntaxTrees[0].FilePath, filePath, StringComparison.Ordinal) &&
-            string.Equals(cachedCompilation.SyntaxTrees[0].SourceText.ToString(), source, StringComparison.Ordinal))
+            SourceText.Utf8EqualsUtf16(cachedCompilation.SyntaxTrees[0].SourceText.AsBytes(), source))
         {
             if (cachedCompilation.Options.WarningsAsErrors != options.WarningsAsErrors ||
                 cachedCompilation.Options.ColorMode != options.ColorMode ||
@@ -538,12 +538,16 @@ public sealed class Compilation
                 // MacroExpansionPass always operates on an unexpanded AST without mutating cachedCompilation.
                 if (cachedTree.WasMacroExpanded || cachedTree.ContainsMacroSyntax)
                 {
+                    long rpAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long rpStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var tokens = cachedTree.Tokens;
                     roots[i] = ReparseUnexpandedRoot(cachedTree.SourceText, ref tokens, cachedTree.AllowImplicitTopLevel);
                     tokenLists[i] = tokens;
                     if (profiler is not null)
+                    {
                         profiler.AddReparseTicks(Stopwatch.GetTimestamp() - rpStart);
+                        profiler.AddReparseAlloc(GC.GetAllocatedBytesForCurrentThread() - rpAllocStart);
+                    }
                 }
                 else
                 {
@@ -556,12 +560,16 @@ public sealed class Compilation
                 lock (changedPaths) { changedPaths.Add(path); }
                 try
                 {
+                    long ioAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long ioStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var text = overrideText is not null
                         ? new SourceText(overrideText, path)
                         : new SourceText(new SourceFile(path));
                     if (profiler is not null)
+                    {
                         profiler.AddFileIOTicks(Stopwatch.GetTimestamp() - ioStart);
+                        profiler.AddFileIOAlloc(GC.GetAllocatedBytesForCurrentThread() - ioAllocStart);
+                    }
                     sourceTexts[i] = text;
                     isOverrides[i] = overrideText is not null;
 
@@ -571,18 +579,26 @@ public sealed class Compilation
                     var dm = new DiagnosticsManager(text);
                     syntaxDms[i] = dm;
 
+                    long lexAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long lexStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var lexer = new Lexer(text, dm);
                     lexer.Lex();
                     tokenLists[i] = lexer.Tokens;
                     if (profiler is not null)
+                    {
                         profiler.AddLexTicks(Stopwatch.GetTimestamp() - lexStart);
+                        profiler.AddLexAlloc(GC.GetAllocatedBytesForCurrentThread() - lexAllocStart);
+                    }
 
+                    long parseAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long parseStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var parser = new Parser(text, dm, allowImplicit);
                     roots[i] = parser.Parse(lexer.Tokens);
                     if (profiler is not null)
+                    {
                         profiler.AddParseTicks(Stopwatch.GetTimestamp() - parseStart);
+                        profiler.AddParseAlloc(GC.GetAllocatedBytesForCurrentThread() - parseAllocStart);
+                    }
                 }
                 catch (Exception ex)
                 {

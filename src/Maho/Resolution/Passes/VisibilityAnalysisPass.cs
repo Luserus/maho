@@ -118,16 +118,21 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
 
         int diagStart = context.Diagnostics.Count;
+        var profiler = context.Profiler;
         Parallel.For(
             0,
             items.Count,
-            () => new VisibilityAnalysisPass { context = context },
-            (i, _, worker) =>
+            () => (Worker: new VisibilityAnalysisPass { context = context }, AllocStart: profiler is not null ? System.GC.GetAllocatedBytesForCurrentThread() : 0L),
+            (i, _, state) =>
             {
-                worker.ProcessWorkItem(items[i]);
-                return worker;
+                state.Worker.ProcessWorkItem(items[i]);
+                return state;
             },
-            static _ => { });
+            state =>
+            {
+                if (profiler is not null)
+                    profiler.RecordWorkerAlloc(System.GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+            });
 
         context.Diagnostics.SortSince(diagStart);
     }
@@ -539,9 +544,19 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
         if (memberSymbol is PropertySymbol prop)
         {
-            var flags = isAssignmentLhs ? prop.SetterFlags : prop.GetterFlags;
-            var acc = GetFunctionAccessibility(flags, isTopLevel: false);
             var accessorName = isAssignmentLhs ? $"{prop.Name.Text}.set" : $"{prop.Name.Text}.get";
+            Accessibility acc;
+            if (prop.Flags.HasFlag(FunctionFlags.TraitScoped) ||
+                prop.ExplicitTraitName is not null ||
+                (prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Trait }))
+            {
+                acc = GetAccessibility(prop, context);
+            }
+            else
+            {
+                var flags = isAssignmentLhs ? prop.SetterFlags : prop.GetterFlags;
+                acc = GetFunctionAccessibility(flags, isTopLevel: false);
+            }
             CheckAccessibility(prop, acc, span, accessorName);
             return;
         }
@@ -960,6 +975,16 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                 if (context.GetSymbol(ifacePropH) is TypeSymbol { TypeKind: TypeKind.Trait } ts)
                     return GetTypeAccessibility(ts.Flags, isTopLevel: !ts.IsNested);
             }
+        }
+
+        if (symbol is ConstantSymbol ifaceConst)
+        {
+            if (ifaceConst.IsTraitScoped || ifaceConst.ExplicitTraitName is not null)
+                return GetTraitScopedAccessibility(symbol, ifaceConst.Parent != default ? ifaceConst.Parent : null, context);
+
+            if (ifaceConst.Parent != default &&
+                context.GetSymbol(ifaceConst.Parent) is TypeSymbol { TypeKind: TypeKind.Trait } ts)
+                return GetTypeAccessibility(ts.Flags, isTopLevel: !ts.IsNested);
         }
 
         return symbol switch

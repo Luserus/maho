@@ -50,6 +50,7 @@ public sealed class EishoBuilder
     public MetadataTableBuilder<TypeSpecRow> TypeSpecs { get; } = new(TableId.TypeSpec);
     public MetadataTableBuilder<MethodSpecRow> MethodSpecs { get; } = new(TableId.MethodSpec);
     public MetadataTableBuilder<FieldSpecRow> FieldSpecs { get; } = new(TableId.FieldSpec);
+    public MetadataTableBuilder<ConstSpecRow> ConstSpecs { get; } = new(TableId.ConstSpec);
     public MetadataTableBuilder<ExternImportRow> ExternImports { get; } = new(TableId.ExternImport);
     public MetadataTableBuilder<CustomAttributeRow> CustomAttributes { get; } = new(TableId.CustomAttribute, sortedByKey: true);
     public MetadataTableBuilder<ConstValueRow> ConstValues { get; } = new(TableId.ConstValue);
@@ -152,6 +153,7 @@ public sealed class EishoBuilder
         TryAdd(TypeSpecs);
         TryAdd(MethodSpecs);
         TryAdd(FieldSpecs);
+        TryAdd(ConstSpecs);
         TryAdd(ExternImports);
         TryAdd(CustomAttributes, options.Attributes != EishoAttributeScope.None);
         TryAdd(ConstValues, options.ConstValues != EishoFilterScope.None);

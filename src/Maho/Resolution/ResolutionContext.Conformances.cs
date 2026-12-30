@@ -38,7 +38,7 @@ internal sealed partial class ResolutionContext
         var unwrappedTargetH = ResolveTargetHandleForConformance(targetType);
         var unwrappedIfaceH = UnwrapAlias(traitHandle);
         var conformance = new TraitConformance(
-            nextConformanceSerial++,
+            System.Threading.Interlocked.Increment(ref nextConformanceSerial),
             targetType,
             traitType,
             unwrappedIfaceH,
@@ -77,12 +77,24 @@ internal sealed partial class ResolutionContext
         SymbolHandle targetTypeHandle,
         List<TraitConformance> destination)
     {
-        if (conformancesByTarget.TryGetValue(targetTypeHandle, out var ownList))
-            destination.AddRange(ownList);
-
-        for (int i = 0; i < allReferencedProjects.Count; i++)
+        conformancesByTarget.TryGetValue(targetTypeHandle, out var ownList);
+        int refCount = allReferencedProjects.Count;
+        int totalToAdd = ownList?.Count ?? 0;
+        for (int i = 0; i < refCount; i++)
         {
             if (allReferencedProjects[i].conformancesByTarget.TryGetValue(targetTypeHandle, out var localList))
+                totalToAdd += localList.Count;
+        }
+        if (totalToAdd == 0)
+            return;
+
+        destination.EnsureCapacity(destination.Count + totalToAdd);
+        if (ownList is { Count: > 0 })
+            destination.AddRange(ownList);
+
+        for (int i = 0; i < refCount; i++)
+        {
+            if (allReferencedProjects[i].conformancesByTarget.TryGetValue(targetTypeHandle, out var localList) && localList.Count > 0)
                 destination.AddRange(localList);
         }
     }
@@ -184,7 +196,15 @@ internal sealed partial class ResolutionContext
             return null;
 
         var key = (concreteTarget, unwrappedIfaceH);
-        if (synthesizedTransferConformances.TryGetValue(key, out var cached))
+        if (IsParallelExpressionPass)
+        {
+            lock (exprStateGate)
+            {
+                if (synthesizedTransferConformances.TryGetValue(key, out var pcached))
+                    return pcached;
+            }
+        }
+        else if (synthesizedTransferConformances.TryGetValue(key, out var cached))
             return cached;
 
         var classifier = new Ownership.OwnershipTypeClassifier(this);
@@ -192,7 +212,8 @@ internal sealed partial class ResolutionContext
         if ((isCopy && ownership != Ownership.OwnershipKind.Copy) ||
             (isMove && ownership != Ownership.OwnershipKind.Move))
         {
-            synthesizedTransferConformances[key] = null;
+            if (IsParallelExpressionPass) { lock (exprStateGate) synthesizedTransferConformances[key] = null; }
+            else synthesizedTransferConformances[key] = null;
             return null;
         }
 
@@ -203,7 +224,7 @@ internal sealed partial class ResolutionContext
             : TypeRef.Resolved(unwrappedIfaceH);
 
         var conf = new TraitConformance(
-            nextConformanceSerial++,
+            System.Threading.Interlocked.Increment(ref nextConformanceSerial),
             concreteTarget,
             ifaceTypeRef,
             unwrappedIfaceH,
@@ -218,13 +239,27 @@ internal sealed partial class ResolutionContext
         };
 
         var opKind = isCopy ? OperatorKind.Copy : OperatorKind.Move;
-        foreach (var op in DiscoveredOperators.GetOperators(opKind))
+        var ops = DiscoveredOperators.GetOperators(opKind);
+        for (int i = 0; i < ops.Count; i++)
         {
+            var op = ops[i];
             if (UnwrapAlias(op.TraitHandle) == unwrappedIfaceH)
                 conf.MethodMap[op.MethodHandle] = op.MethodHandle;
         }
 
-        synthesizedTransferConformances[key] = conf;
+        if (IsParallelExpressionPass)
+        {
+            lock (exprStateGate)
+            {
+                if (synthesizedTransferConformances.TryGetValue(key, out var existing))
+                    return existing;
+                synthesizedTransferConformances[key] = conf;
+            }
+        }
+        else
+        {
+            synthesizedTransferConformances[key] = conf;
+        }
         return conf;
     }
 
@@ -239,7 +274,9 @@ internal sealed partial class ResolutionContext
         switch (type.SpecialType)
         {
             case GenericSemanticType gen:
-                return gen.TypeArguments.Any(TypeContainsOpenGenericParameter);
+                for (int i = 0; i < gen.TypeArguments.Count; i++)
+                    if (TypeContainsOpenGenericParameter(gen.TypeArguments[i])) return true;
+                return false;
             case ReferenceSemanticType r:
                 return TypeContainsOpenGenericParameter(r.ElementType);
             case PointerSemanticType p:
@@ -259,7 +296,10 @@ internal sealed partial class ResolutionContext
             case DynSemanticType d:
                 return TypeContainsOpenGenericParameter(d.TargetType);
             case FunctionSemanticType fn:
-                return TypeContainsOpenGenericParameter(fn.ReturnType) || fn.ParameterTypes.Any(TypeContainsOpenGenericParameter);
+                if (TypeContainsOpenGenericParameter(fn.ReturnType)) return true;
+                for (int i = 0; i < fn.ParameterTypes.Count; i++)
+                    if (TypeContainsOpenGenericParameter(fn.ParameterTypes[i])) return true;
+                return false;
             default:
                 return false;
         }
@@ -274,21 +314,16 @@ internal sealed partial class ResolutionContext
     {
         var unwrappedIfaceH = UnwrapAlias(traitHandle);
         bool targetIsNonInherit = IsNonInheritTrait(unwrappedIfaceH);
-        var visited = new HashSet<SymbolHandle>();
-        return CheckRecursive(UnwrapAlias(sourceHandle), isInheritedAncestor: false);
+        HashSet<SymbolHandle>? visited = null;
+        return CheckRecursive(UnwrapAlias(sourceHandle), isInheritedAncestor: false, ref visited);
 
-        bool CheckRecursive(SymbolHandle h, bool isInheritedAncestor)
+        bool CheckList(List<TraitConformance>? confs, bool isInheritedAncestor)
         {
-            if (!visited.Add(h))
+            if (confs is null)
                 return false;
-
-            if (isInheritedAncestor && targetIsNonInherit)
-                return false;
-
-            var list = new List<TraitConformance>();
-            CollectConformancesForTarget(h, list);
-            foreach (var conf in list)
+            for (int ci = 0; ci < confs.Count; ci++)
             {
+                var conf = confs[ci];
                 if (isInheritedAncestor && IsNonInheritTrait(conf.TraitHandle))
                     continue;
 
@@ -302,19 +337,38 @@ internal sealed partial class ResolutionContext
                     return true;
                 }
             }
+            return false;
+        }
 
-            IReadOnlyList<TypeRef> bases = (GetSymbol(h)) switch
+        bool CheckRecursive(SymbolHandle h, bool isInheritedAncestor, ref HashSet<SymbolHandle>? vis)
+        {
+            if (isInheritedAncestor && targetIsNonInherit)
+                return false;
+
+            if (vis is not null && !vis.Add(h))
+                return false;
+
+            if (conformancesByTarget.TryGetValue(h, out var ownList) && CheckList(ownList, isInheritedAncestor))
+                return true;
+
+            int refCount = allReferencedProjects.Count;
+            for (int i = 0; i < refCount; i++)
             {
-                TypeSymbol ts => ts.BaseTypes,
-                _ => []
-            };
-            foreach (var b in bases)
+                if (allReferencedProjects[i].conformancesByTarget.TryGetValue(h, out var refList) && CheckList(refList, isInheritedAncestor))
+                    return true;
+            }
+
+            if (GetSymbol(h) is not TypeSymbol { BaseTypes: { Count: > 0 } bases })
+                return false;
+
+            vis ??= [h];
+            for (int bi = 0; bi < bases.Count; bi++)
             {
-                if (b.Handle is { } bh)
+                if (bases[bi].Handle is { } bh)
                 {
                     var unwrappedBh = UnwrapAlias(bh);
                     bool bIsTrait = GetSymbol(unwrappedBh) is TypeSymbol { TypeKind: TypeKind.Trait };
-                    if (CheckRecursive(unwrappedBh, isInheritedAncestor || !bIsTrait))
+                    if (CheckRecursive(unwrappedBh, isInheritedAncestor || !bIsTrait, ref vis))
                         return true;
                 }
             }
@@ -654,7 +708,33 @@ internal sealed partial class ResolutionContext
             return new(ConformanceLookupStatus.Found, tier3[0]);
 
         if (tier3.Count > 1)
+        {
+            // Prefer exact trait conformances over indirect supertrait conformances (e.g. Int32:LessThan over Int32:SignedInteger -> LessThan).
+            var exactMatches = tier3.Where(c => c.TraitHandle == ifaceH).ToList();
+            if (exactMatches.Count == 1)
+                return new(ConformanceLookupStatus.Found, exactMatches[0]);
+            if (exactMatches.Count > 1)
+                tier3 = exactMatches;
+
+            // Multiple conformances from the same single imported module are not a cross-module ambiguity.
+            bool singleModule = true;
+            int firstModId = tier3[0].ModuleProjectId;
+            for (int i = 1; i < tier3.Count; i++)
+            {
+                if (tier3[i].ModuleProjectId != firstModId)
+                {
+                    singleModule = false;
+                    break;
+                }
+            }
+            if (singleModule)
+            {
+                var nonExt = tier3.FirstOrDefault(c => !c.IsExtension);
+                return new(ConformanceLookupStatus.Found, nonExt ?? tier3[0]);
+            }
+
             return new(ConformanceLookupStatus.Ambiguous, null, tier3);
+        }
 
         // Tier 4: An inaccessible conformance existed (e.g. private or foreign internal)
         inaccessibleFallback ??= candidates[0];
@@ -1326,7 +1406,7 @@ internal sealed partial class ResolutionContext
         }
 
         return new TraitConformance(
-            nextConformanceSerial++,
+            System.Threading.Interlocked.Increment(ref nextConformanceSerial),
             unwrappedSource,
             effectiveIfaceType,
             ifaceH,
@@ -1455,15 +1535,34 @@ internal sealed partial class ResolutionContext
         var declaringIfaceH = UnwrapAlias(proj.TraitHandle);
 
         AliasSymbol? implAlias = null;
-        var confs = new List<TraitConformance>();
-        CollectConformancesForTarget(targetHandle, confs);
-        foreach (var conf in confs)
+        if (conformancesByTarget.TryGetValue(targetHandle, out var ownConfs))
         {
-            if (conf.AssociatedTypeMap.TryGetValue(proj.AssociatedTypeHandle, out var mappedAliasH) &&
-                GetAliasSymbol(mappedAliasH) is { } mappedAlias)
+            for (int ci = 0; ci < ownConfs.Count; ci++)
             {
-                implAlias = mappedAlias;
-                break;
+                if (ownConfs[ci].AssociatedTypeMap.TryGetValue(proj.AssociatedTypeHandle, out var mappedAliasH) &&
+                    GetAliasSymbol(mappedAliasH) is { } mappedAlias)
+                {
+                    implAlias = mappedAlias;
+                    break;
+                }
+            }
+        }
+        if (implAlias is null)
+        {
+            for (int ri = 0; ri < allReferencedProjects.Count && implAlias is null; ri++)
+            {
+                if (allReferencedProjects[ri].conformancesByTarget.TryGetValue(targetHandle, out var refConfs))
+                {
+                    for (int ci = 0; ci < refConfs.Count; ci++)
+                    {
+                        if (refConfs[ci].AssociatedTypeMap.TryGetValue(proj.AssociatedTypeHandle, out var mappedAliasH) &&
+                            GetAliasSymbol(mappedAliasH) is { } mappedAlias)
+                        {
+                            implAlias = mappedAlias;
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -1571,6 +1670,16 @@ internal sealed partial class ResolutionContext
     /// Resolves a dotted associated type projection (e.g. <c>self.Item&lt;'a&gt;</c>, <c>T.Item&lt;'a&gt;</c>,
     /// <c>(T as Iface).Item&lt;'a&gt;</c>, or <c>Lines.Item&lt;'a&gt;</c>).
     /// </summary>
+    internal bool NeedsAssociatedTypeProjection(QualifiedType qualified, Scope scope)
+    {
+        if (qualified.Left is SelfType or GroupedType or ConformanceQualifiedType)
+            return true;
+
+        var scopedName = GetScopedSymbolName(qualified);
+        var directHits = scope.ResolveType(scopedName);
+        return directHits.Count == 0 || directHits[0].Symbol is AliasSymbol { IsAbstractAssociatedType: true };
+    }
+
     internal bool TryResolveAssociatedTypeProjection(
         QualifiedType qualified,
         Scope scope,

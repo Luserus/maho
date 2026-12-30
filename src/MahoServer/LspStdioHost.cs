@@ -34,6 +34,7 @@ public sealed class LspStdioHost
 
     private bool supportsSemanticTokensRefresh;
     private bool supportsCodeLensRefresh;
+    private bool useUtf16Positions;
     private bool shutdownRequested;
     private int serverRequestCounter;
     private bool showFunctionRuntimeType = true;
@@ -196,25 +197,42 @@ public sealed class LspStdioHost
         switch (method)
         {
             case "initialize":
+                useUtf16Positions = true;
                 if (@params.ValueKind == JsonValueKind.Object)
                 {
                     if (@params.TryGetProperty("initializationOptions", out var initOpts))
                         ApplyHoverSettings(initOpts);
-                    if (@params.TryGetProperty("capabilities", out var caps) &&
-                        caps.TryGetProperty("workspace", out var wsCaps))
+                    if (@params.TryGetProperty("capabilities", out var caps))
                     {
-                        if (wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
-                            stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
-                            rsProp.ValueKind == JsonValueKind.True)
+                        if (caps.TryGetProperty("general", out var genCaps) &&
+                            genCaps.TryGetProperty("positionEncodings", out var encArr) &&
+                            encArr.ValueKind == JsonValueKind.Array)
                         {
-                            supportsSemanticTokensRefresh = true;
+                            foreach (var enc in encArr.EnumerateArray())
+                            {
+                                if (string.Equals(enc.GetString(), "utf-8", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    useUtf16Positions = false;
+                                    break;
+                                }
+                            }
                         }
 
-                        if (wsCaps.TryGetProperty("codeLens", out var clCaps) &&
-                            clCaps.TryGetProperty("refreshSupport", out var clRsProp) &&
-                            clRsProp.ValueKind == JsonValueKind.True)
+                        if (caps.TryGetProperty("workspace", out var wsCaps))
                         {
-                            supportsCodeLensRefresh = true;
+                            if (wsCaps.TryGetProperty("semanticTokens", out var stCaps) &&
+                                stCaps.TryGetProperty("refreshSupport", out var rsProp) &&
+                                rsProp.ValueKind == JsonValueKind.True)
+                            {
+                                supportsSemanticTokensRefresh = true;
+                            }
+
+                            if (wsCaps.TryGetProperty("codeLens", out var clCaps) &&
+                                clCaps.TryGetProperty("refreshSupport", out var clRsProp) &&
+                                clRsProp.ValueKind == JsonValueKind.True)
+                            {
+                                supportsCodeLensRefresh = true;
+                            }
                         }
                     }
                 }
@@ -234,7 +252,7 @@ public sealed class LspStdioHost
                 {
                     ["capabilities"] = new JsonObject
                     {
-                        ["positionEncoding"] = "utf-16",
+                        ["positionEncoding"] = useUtf16Positions ? "utf-16" : "utf-8",
                         ["textDocumentSync"] = new JsonObject
                         {
                             ["openClose"] = true,
@@ -272,7 +290,11 @@ public sealed class LspStdioHost
                     string? path = ExtractTextDocumentPath(@params);
                     if (path is null) return new JsonObject { ["data"] = new JsonArray() };
                     var resp = await ExecuteToolingAsync("textDocument/semanticTokens", path, 1, 1, ct).ConfigureAwait(false);
-                    return new JsonObject { ["data"] = ToJsonIntArray(SemanticTokensEncoder.Encode(resp?.Result)) };
+                    var docText = useUtf16Positions ? GetDocumentText(path) : null;
+                    Func<int, int, int, (int Col0, int Length)>? conv = docText is not null
+                        ? (line0, col0, len) => Utf8SpanToUtf16Span(docText, line0, col0, len)
+                        : null;
+                    return new JsonObject { ["data"] = ToJsonIntArray(SemanticTokensEncoder.Encode(resp?.Result, utf8ToClientSpan: conv)) };
                 }
 
             case "textDocument/semanticTokens/range":
@@ -280,21 +302,29 @@ public sealed class LspStdioHost
                     string? path = ExtractTextDocumentPath(@params);
                     if (path is null) return new JsonObject { ["data"] = new JsonArray() };
                     int startLine = 0, startChar = 0, endLine = int.MaxValue, endChar = int.MaxValue;
+                    var docText = useUtf16Positions ? GetDocumentText(path) : null;
                     if (@params.TryGetProperty("range", out var range))
                     {
                         if (range.TryGetProperty("start", out var st))
                         {
                             startLine = st.TryGetProperty("line", out var sl) ? sl.GetInt32() : 0;
                             startChar = st.TryGetProperty("character", out var sc) ? sc.GetInt32() : 0;
+                            if (docText is not null)
+                                startChar = Utf16ColToUtf8Col(docText, startLine, startChar);
                         }
                         if (range.TryGetProperty("end", out var en))
                         {
                             endLine = en.TryGetProperty("line", out var el) ? el.GetInt32() : int.MaxValue;
                             endChar = en.TryGetProperty("character", out var ec) ? ec.GetInt32() : int.MaxValue;
+                            if (docText is not null && endLine != int.MaxValue && endChar != int.MaxValue)
+                                endChar = Utf16ColToUtf8Col(docText, endLine, endChar);
                         }
                     }
                     var resp = await ExecuteToolingAsync("textDocument/semanticTokens", path, 1, 1, ct).ConfigureAwait(false);
-                    return new JsonObject { ["data"] = ToJsonIntArray(SemanticTokensEncoder.Encode(resp?.Result, startLine, startChar, endLine, endChar)) };
+                    Func<int, int, int, (int Col0, int Length)>? conv = docText is not null
+                        ? (line0, col0, len) => Utf8SpanToUtf16Span(docText, line0, col0, len)
+                        : null;
+                    return new JsonObject { ["data"] = ToJsonIntArray(SemanticTokensEncoder.Encode(resp?.Result, startLine, startChar, endLine, endChar, conv)) };
                 }
 
             case "textDocument/hover":
@@ -302,7 +332,7 @@ public sealed class LspStdioHost
                     if (!TryExtractPositionParams(@params, out string? path, out int line, out int col))
                         return null;
                     var resp = await ExecuteToolingAsync("textDocument/hover", path!, line, col, ct).ConfigureAwait(false);
-                    return ConvertHover(resp?.Result);
+                    return ConvertHover(resp?.Result, useUtf16Positions ? GetDocumentText(path!) : null);
                 }
 
             case "textDocument/definition":
@@ -327,7 +357,7 @@ public sealed class LspStdioHost
                         return null;
                     var resp = await ExecuteToolingAsync("textDocument/prepareRename", path!, line, col, ct).ConfigureAwait(false);
                     if (resp?.Result is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("span", out var span))
-                        return ToLspRange(span);
+                        return ToLspRange(span, useUtf16Positions ? GetDocumentText(path!) : null);
                     return null;
                 }
 
@@ -347,7 +377,7 @@ public sealed class LspStdioHost
                     string? path = ExtractTextDocumentPath(@params);
                     if (path is null) return new JsonArray();
                     var resp = await ExecuteToolingAsync("textDocument/documentSymbol", path, 1, 1, ct).ConfigureAwait(false);
-                    return ConvertDocumentSymbols(resp?.Result);
+                    return ConvertDocumentSymbols(resp?.Result, useUtf16Positions ? GetDocumentText(path) : null);
                 }
 
             case "textDocument/codeLens":
@@ -779,11 +809,12 @@ public sealed class LspStdioHost
             currentUris.Add(uri);
 
             var diags = new JsonArray();
+            string? docText = useUtf16Positions ? GetDocumentText(file.SourcePath) : null;
             foreach (var d in file.Diagnostics)
             {
                 var lspDiag = new JsonObject
                 {
-                    ["range"] = ToLspRange(d.Span),
+                    ["range"] = ToLspRange(d.Span, docText),
                     ["severity"] = d.Severity switch
                     {
                         CompilerDiagnosticSeverity.Error => 1,
@@ -877,8 +908,8 @@ public sealed class LspStdioHost
         return null;
     }
 
-    /// <summary>Extracts the document path and converts 0-based LSP position coordinates into 1-based line and column numbers.</summary>
-    private static bool TryExtractPositionParams(JsonElement @params, out string? path, out int line1, out int col1)
+    /// <summary>Extracts the document path and converts 0-based LSP positions (UTF-8 or UTF-16) into 1-based UTF-8 line and column numbers.</summary>
+    private bool TryExtractPositionParams(JsonElement @params, out string? path, out int line1, out int col1)
     {
         path = ExtractTextDocumentPath(@params);
         line1 = 1;
@@ -886,9 +917,28 @@ public sealed class LspStdioHost
         if (path is null || !@params.TryGetProperty("position", out var pos))
             return false;
 
-        line1 = (pos.TryGetProperty("line", out var l) ? l.GetInt32() : 0) + 1;
-        col1 = (pos.TryGetProperty("character", out var c) ? c.GetInt32() : 0) + 1;
+        int line0 = pos.TryGetProperty("line", out var l) ? l.GetInt32() : 0;
+        int char0 = pos.TryGetProperty("character", out var c) ? c.GetInt32() : 0;
+        if (useUtf16Positions && GetDocumentText(path) is { } text)
+            char0 = Utf16ColToUtf8Col(text, line0, char0);
+
+        line1 = line0 + 1;
+        col1 = char0 + 1;
         return true;
+    }
+
+    private string? GetDocumentText(string path, Dictionary<string, string?>? cache = null)
+    {
+        if (cache is not null && cache.TryGetValue(path, out var cached))
+            return cached;
+
+        string? text = openDocuments.TryGetValue(path, out var open)
+            ? open
+            : (File.Exists(path) ? File.ReadAllText(path) : null);
+
+        if (cache is not null)
+            cache[path] = text;
+        return text;
     }
 
     /// <summary>Converts a <c>file://</c> URI or raw path string into a normalized full local file path.</summary>
@@ -922,7 +972,7 @@ public sealed class LspStdioHost
         new Uri(Path.GetFullPath(filePath)).AbsoluteUri;
 
     /// <summary>Applies a sequence of LSP full or incremental <c>contentChanges</c> to <paramref name="text"/>.</summary>
-    private static string ApplyContentChanges(string text, JsonElement changes)
+    private string ApplyContentChanges(string text, JsonElement changes)
     {
         foreach (var change in changes.EnumerateArray())
         {
@@ -938,8 +988,12 @@ public sealed class LspStdioHost
             int endLine = range.GetProperty("end").GetProperty("line").GetInt32();
             int endChar = range.GetProperty("end").GetProperty("character").GetInt32();
 
-            int startOffset = GetOffsetFromPosition(text, startLine, startChar);
-            int endOffset = GetOffsetFromPosition(text, endLine, endChar);
+            int startOffset = useUtf16Positions
+                ? GetOffsetFromUtf16Position(text, startLine, startChar)
+                : GetOffsetFromUtf8Position(text, startLine, startChar);
+            int endOffset = useUtf16Positions
+                ? GetOffsetFromUtf16Position(text, endLine, endChar)
+                : GetOffsetFromUtf8Position(text, endLine, endChar);
             if (endOffset < startOffset)
                 endOffset = startOffset;
 
@@ -948,8 +1002,7 @@ public sealed class LspStdioHost
         return text;
     }
 
-    /// <summary>Converts a 0-based LSP line and UTF-16 character offset into a linear string index within <paramref name="text"/>.</summary>
-    private static int GetOffsetFromPosition(string text, int line0, int char0)
+    private static int GetLineStartOffset(string text, int line0)
     {
         int curLine = 0;
         int i = 0;
@@ -967,13 +1020,130 @@ public sealed class LspStdioHost
                 curLine++;
             }
         }
-
-        int lineStart = i;
-        int target = lineStart + Math.Max(0, char0);
-        while (i < text.Length && i < target && text[i] is not '\r' and not '\n')
-            i++;
-
         return i;
+    }
+
+    private static int GetOffsetFromUtf16Position(string text, int line0, int utf16Col0)
+    {
+        int i = GetLineStartOffset(text, line0);
+        int units = 0;
+        while (i < text.Length && units < utf16Col0 && text[i] is not '\r' and not '\n')
+        {
+            units++;
+            i++;
+        }
+        return i;
+    }
+
+    /// <summary>Converts a 0-based LSP line and UTF-8 byte column into a string index within <paramref name="text"/>.</summary>
+    private static int GetOffsetFromUtf8Position(string text, int line0, int byteCol0)
+    {
+        int i = GetLineStartOffset(text, line0);
+        int utf8Bytes = 0;
+        while (i < text.Length && utf8Bytes < byteCol0 && text[i] is not '\r' and not '\n')
+        {
+            if (System.Text.Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int consumed) == System.Buffers.OperationStatus.Done)
+            {
+                utf8Bytes += rune.Utf8SequenceLength;
+                i += consumed;
+            }
+            else
+            {
+                utf8Bytes++;
+                i++;
+            }
+        }
+        return i;
+    }
+
+    private static int Utf16ColToUtf8Col(string text, int line0, int utf16Col0)
+    {
+        if (utf16Col0 <= 0)
+            return 0;
+        int i = GetLineStartOffset(text, line0);
+        int units = 0;
+        int utf8Bytes = 0;
+        while (i < text.Length && units < utf16Col0 && text[i] is not '\r' and not '\n')
+        {
+            if (System.Text.Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int consumed) == System.Buffers.OperationStatus.Done)
+            {
+                utf8Bytes += rune.Utf8SequenceLength;
+                units += consumed;
+                i += consumed;
+            }
+            else
+            {
+                utf8Bytes++;
+                units++;
+                i++;
+            }
+        }
+        return utf8Bytes;
+    }
+
+    private static int Utf8ColToUtf16Col(string text, int line0, int utf8Col0)
+    {
+        if (utf8Col0 <= 0)
+            return 0;
+        int i = GetLineStartOffset(text, line0);
+        int utf8Bytes = 0;
+        int units = 0;
+        while (i < text.Length && utf8Bytes < utf8Col0 && text[i] is not '\r' and not '\n')
+        {
+            if (System.Text.Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int consumed) == System.Buffers.OperationStatus.Done)
+            {
+                utf8Bytes += rune.Utf8SequenceLength;
+                units += consumed;
+                i += consumed;
+            }
+            else
+            {
+                utf8Bytes++;
+                units++;
+                i++;
+            }
+        }
+        return units;
+    }
+
+    private static (int Col0, int Length) Utf8SpanToUtf16Span(string text, int line0, int utf8Col0, int utf8Len)
+    {
+        int i = GetLineStartOffset(text, line0);
+        int utf8Bytes = 0;
+        int units = 0;
+        while (i < text.Length && utf8Bytes < utf8Col0 && text[i] is not '\r' and not '\n')
+        {
+            if (System.Text.Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int consumed) == System.Buffers.OperationStatus.Done)
+            {
+                utf8Bytes += rune.Utf8SequenceLength;
+                units += consumed;
+                i += consumed;
+            }
+            else
+            {
+                utf8Bytes++;
+                units++;
+                i++;
+            }
+        }
+        int startUnits = units;
+        int endBytes = utf8Col0 + utf8Len;
+        while (i < text.Length && utf8Bytes < endBytes && text[i] is not '\r' and not '\n')
+        {
+            if (System.Text.Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int consumed) == System.Buffers.OperationStatus.Done)
+            {
+                utf8Bytes += rune.Utf8SequenceLength;
+                units += consumed;
+                i += consumed;
+            }
+            else
+            {
+                utf8Bytes++;
+                units++;
+                i++;
+            }
+        }
+        return (startUnits, units - startUnits);
     }
 
     private static JsonArray ToJsonStringArray(IReadOnlyList<string> items)
@@ -993,23 +1163,40 @@ public sealed class LspStdioHost
     }
 
     /// <summary>Converts a 1-based <see cref="CompilerTextSpan"/> into a 0-based LSP range object.</summary>
-    private static JsonObject ToLspRange(CompilerTextSpan span) => new()
+    private static JsonObject ToLspRange(CompilerTextSpan span, string? docText = null)
     {
-        ["start"] = new JsonObject { ["line"] = Math.Max(0, span.StartLocation.Line - 1), ["character"] = Math.Max(0, span.StartLocation.Column - 1) },
-        ["end"] = new JsonObject { ["line"] = Math.Max(0, span.EndLocation.Line - 1), ["character"] = Math.Max(0, span.EndLocation.Column - 1) }
-    };
-
-    /// <summary>Converts a 1-based serialized span JSON element into a 0-based LSP range object.</summary>
-    private static JsonObject ToLspRange(JsonElement span)
-    {
-        int sl = span.GetProperty("startLocation").GetProperty("line").GetInt32();
-        int sc = span.GetProperty("startLocation").GetProperty("column").GetInt32();
-        int el = span.GetProperty("endLocation").GetProperty("line").GetInt32();
-        int ec = span.GetProperty("endLocation").GetProperty("column").GetInt32();
+        int sl0 = Math.Max(0, span.StartLocation.Line - 1);
+        int sc0 = Math.Max(0, span.StartLocation.Column - 1);
+        int el0 = Math.Max(0, span.EndLocation.Line - 1);
+        int ec0 = Math.Max(0, span.EndLocation.Column - 1);
+        if (docText is not null)
+        {
+            sc0 = Utf8ColToUtf16Col(docText, sl0, sc0);
+            ec0 = Utf8ColToUtf16Col(docText, el0, ec0);
+        }
         return new JsonObject
         {
-            ["start"] = new JsonObject { ["line"] = Math.Max(0, sl - 1), ["character"] = Math.Max(0, sc - 1) },
-            ["end"] = new JsonObject { ["line"] = Math.Max(0, el - 1), ["character"] = Math.Max(0, ec - 1) }
+            ["start"] = new JsonObject { ["line"] = sl0, ["character"] = sc0 },
+            ["end"] = new JsonObject { ["line"] = el0, ["character"] = ec0 }
+        };
+    }
+
+    /// <summary>Converts a 1-based serialized span JSON element into a 0-based LSP range object.</summary>
+    private static JsonObject ToLspRange(JsonElement span, string? docText = null)
+    {
+        int sl0 = Math.Max(0, span.GetProperty("startLocation").GetProperty("line").GetInt32() - 1);
+        int sc0 = Math.Max(0, span.GetProperty("startLocation").GetProperty("column").GetInt32() - 1);
+        int el0 = Math.Max(0, span.GetProperty("endLocation").GetProperty("line").GetInt32() - 1);
+        int ec0 = Math.Max(0, span.GetProperty("endLocation").GetProperty("column").GetInt32() - 1);
+        if (docText is not null)
+        {
+            sc0 = Utf8ColToUtf16Col(docText, sl0, sc0);
+            ec0 = Utf8ColToUtf16Col(docText, el0, ec0);
+        }
+        return new JsonObject
+        {
+            ["start"] = new JsonObject { ["line"] = sl0, ["character"] = sc0 },
+            ["end"] = new JsonObject { ["line"] = el0, ["character"] = ec0 }
         };
     }
 
@@ -1062,7 +1249,7 @@ public sealed class LspStdioHost
     }
 
     /// <summary>Converts a compiler hover JSON payload into an LSP Markdown hover object.</summary>
-    private JsonObject? ConvertHover(JsonElement? elem)
+    private JsonObject? ConvertHover(JsonElement? elem, string? docText = null)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj)
             return null;
@@ -1090,12 +1277,12 @@ public sealed class LspStdioHost
             ["contents"] = new JsonObject { ["kind"] = "markdown", ["value"] = sb.ToString() }
         };
         if (obj.TryGetProperty("span", out var span))
-            res["range"] = ToLspRange(span);
+            res["range"] = ToLspRange(span, docText);
         return res;
     }
 
     /// <summary>Converts a compiler definition JSON payload into an LSP <c>Location</c> object.</summary>
-    private static JsonObject? ConvertDefinition(JsonElement? elem)
+    private JsonObject? ConvertDefinition(JsonElement? elem)
     {
         if (elem is not { ValueKind: JsonValueKind.Object } obj ||
             !obj.TryGetProperty("filePath", out var fp) ||
@@ -1106,32 +1293,36 @@ public sealed class LspStdioHost
         return new JsonObject
         {
             ["uri"] = PathToUri(path),
-            ["range"] = ToLspRange(spanProp)
+            ["range"] = ToLspRange(spanProp, useUtf16Positions ? GetDocumentText(path) : null)
         };
     }
 
     /// <summary>Converts a compiler references JSON array into an array of LSP <c>Location</c> objects.</summary>
-    private static JsonArray ConvertReferences(JsonElement? elem)
+    private JsonArray ConvertReferences(JsonElement? elem, Dictionary<string, string?>? textCache = null)
     {
         var list = new JsonArray();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
             return list;
 
+        if (useUtf16Positions)
+            textCache ??= new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var item in arr.EnumerateArray())
         {
             if (item.TryGetProperty("filePath", out var fp) && fp.GetString() is { } path && item.TryGetProperty("span", out var span))
-                list.Add((JsonNode)new JsonObject { ["uri"] = PathToUri(path), ["range"] = ToLspRange(span) });
+                list.Add((JsonNode)new JsonObject { ["uri"] = PathToUri(path), ["range"] = ToLspRange(span, useUtf16Positions ? GetDocumentText(path, textCache) : null) });
         }
         return list;
     }
 
     /// <summary>Converts a compiler references JSON array into an LSP <c>WorkspaceEdit</c> replacing each unique span with <paramref name="newName"/>.</summary>
-    private static JsonObject ConvertRenameToWorkspaceEdit(JsonElement? elem, string newName)
+    private JsonObject ConvertRenameToWorkspaceEdit(JsonElement? elem, string newName)
     {
         var changes = new JsonObject();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
             return new JsonObject { ["changes"] = changes };
 
+        var textCache = useUtf16Positions ? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) : null;
         var seen = new HashSet<(string Uri, int Start, int Length)>();
         foreach (var item in arr.EnumerateArray())
         {
@@ -1150,7 +1341,7 @@ public sealed class LspStdioHost
             }
             edits.Add((JsonNode)new JsonObject
             {
-                ["range"] = ToLspRange(span),
+                ["range"] = ToLspRange(span, useUtf16Positions ? GetDocumentText(path, textCache) : null),
                 ["newText"] = newName
             });
         }
@@ -1159,13 +1350,15 @@ public sealed class LspStdioHost
     }
 
     /// <summary>Converts a compiler CodeLens JSON array into LSP <c>CodeLens</c> items bound to <c>maho.showReferences</c>.</summary>
-    private static JsonArray ConvertCodeLenses(string documentPath, JsonElement? elem)
+    private JsonArray ConvertCodeLenses(string documentPath, JsonElement? elem)
     {
         var list = new JsonArray();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
             return list;
 
         string docUri = PathToUri(documentPath);
+        var textCache = useUtf16Positions ? new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) : null;
+        string? docText = useUtf16Positions ? GetDocumentText(documentPath, textCache) : null;
 
         foreach (var item in arr.EnumerateArray())
         {
@@ -1176,19 +1369,23 @@ public sealed class LspStdioHost
 
             var targetSpan = item.TryGetProperty("targetSpan", out var ts) ? ts : span;
             var targetStart = targetSpan.GetProperty("startLocation");
+            int targetLine0 = Math.Max(0, targetStart.GetProperty("line").GetInt32() - 1);
+            int targetCol0 = Math.Max(0, targetStart.GetProperty("column").GetInt32() - 1);
+            if (docText is not null)
+                targetCol0 = Utf8ColToUtf16Col(docText, targetLine0, targetCol0);
             var targetPos = new JsonObject
             {
-                ["line"] = Math.Max(0, targetStart.GetProperty("line").GetInt32() - 1),
-                ["character"] = Math.Max(0, targetStart.GetProperty("column").GetInt32() - 1)
+                ["line"] = targetLine0,
+                ["character"] = targetCol0
             };
 
             JsonArray locations = item.TryGetProperty("locations", out var locs)
-                ? ConvertReferences(locs)
+                ? ConvertReferences(locs, textCache)
                 : new JsonArray();
 
             list.Add((JsonNode)new JsonObject
             {
-                ["range"] = ToLspRange(span),
+                ["range"] = ToLspRange(span, docText),
                 ["command"] = new JsonObject
                 {
                     ["title"] = title,
@@ -1202,7 +1399,7 @@ public sealed class LspStdioHost
     }
 
     /// <summary>Converts a compiler document-symbol JSON array into LSP <c>DocumentSymbol</c> objects.</summary>
-    private static JsonArray ConvertDocumentSymbols(JsonElement? elem)
+    private static JsonArray ConvertDocumentSymbols(JsonElement? elem, string? docText = null)
     {
         var list = new JsonArray();
         if (elem is not { ValueKind: JsonValueKind.Array } arr)
@@ -1210,18 +1407,18 @@ public sealed class LspStdioHost
 
         foreach (var item in arr.EnumerateArray())
         {
-            if (ConvertOneDocumentSymbol(item) is { } sym)
+            if (ConvertOneDocumentSymbol(item, docText) is { } sym)
                 list.Add((JsonNode)sym);
         }
         return list;
     }
 
     /// <summary>Converts a single compiler document-symbol JSON entry and its children into an LSP <c>DocumentSymbol</c>.</summary>
-    private static JsonObject? ConvertOneDocumentSymbol(JsonElement item)
+    private static JsonObject? ConvertOneDocumentSymbol(JsonElement item, string? docText = null)
     {
         string name = item.TryGetProperty("name", out var n) ? (n.GetString() ?? string.Empty) : string.Empty;
         JsonArray? children = item.TryGetProperty("children", out var ch) && ch.ValueKind == JsonValueKind.Array
-            ? ConvertDocumentSymbols(ch)
+            ? ConvertDocumentSymbols(ch, docText)
             : null;
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -1236,8 +1433,8 @@ public sealed class LspStdioHost
             return null;
 
         var selElem = item.TryGetProperty("selectionSpan", out var sel) && sel.ValueKind == JsonValueKind.Object ? sel : spanElem;
-        var range = ToLspRange(spanElem);
-        var selRange = IsSpanContainedIn(selElem, spanElem) ? ToLspRange(selElem) : range.DeepClone();
+        var range = ToLspRange(spanElem, docText);
+        var selRange = IsSpanContainedIn(selElem, spanElem) ? ToLspRange(selElem, docText) : range.DeepClone();
 
         int lspKind = kindStr switch
         {

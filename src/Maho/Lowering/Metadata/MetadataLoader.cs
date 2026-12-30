@@ -282,7 +282,10 @@ internal static class MetadataLoader
         {
             var cr = reader.ConstDefs[i];
             var cSym = context.CreateConstantSymbol(context.GlobalScope, new SymbolPart(strings.GetString(cr.NameStr)), GetNs(cr.Owner), syntax: null, out _);
+            if (cr.Owner.Table == TableId.TypeDef && tokenToHandle.TryGetValue(cr.Owner, out var cOwnerH))
+                cSym.Parent = cOwnerH;
             cSym.Flags = MapVarFlags(cr.Flags) | VariableFlags.Const;
+            cSym.IsAbstract = cr.Flags.HasFlag(VarFlags.IsAbstract);
             cSym.Type = DecodeTypeBlob(reader, context, tokenToHandle, cr.TypeBlob, null);
             cSym.Value = DecodeConstValue(reader, cr);
         }
@@ -315,6 +318,7 @@ internal static class MetadataLoader
                 ConstantValueKind.Str => ConstantValue.FromStr(reader.UserStrings.GetString(cv.PayloadBlobOrDataOff)),
                 ConstantValueKind.Int => ConstantValue.FromInt(new BigInteger(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff), isUnsigned: false, isBigEndian: false)),
                 ConstantValueKind.Float => ConstantValue.FromFloat(BinaryPrimitives.ReadDoubleLittleEndian(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff))),
+                ConstantValueKind.Float128 => ConstantValue.FromFloat128Bits(BinaryPrimitives.ReadUInt128LittleEndian(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff))),
                 _ => ConstantValue.None
             };
         }

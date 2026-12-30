@@ -239,6 +239,9 @@ public static partial class CommandLine
             return 0;
         }
 
+        if (args[0] == "--batch")
+            return RunBatch(args);
+
         if (!TryParseArguments(args, out CliOptions options, out string? argumentError))
         {
             bool useColors = ShouldUseColors(ExtractColorMode(args));
@@ -521,8 +524,14 @@ public static partial class CommandLine
         CompilerProfileReport? Profile = null,
         int InfoCount = 0);
 
+    private sealed record BatchJobRequest(int Id, string[] Args, string[] SourcePaths);
+
+    private sealed record BatchJobResponse(int Id, PipeAnalysisSummary Summary, string Diagnostics, int ExitCode);
+
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
     [JsonSerializable(typeof(PipeAnalysisSummary))]
+    [JsonSerializable(typeof(BatchJobRequest))]
+    [JsonSerializable(typeof(BatchJobResponse))]
     [JsonSerializable(typeof(CompilerProfileReport))]
     [JsonSerializable(typeof(CompilerStageTiming))]
     [JsonSerializable(typeof(CompilerStageTiming[]))]
@@ -541,12 +550,8 @@ public static partial class CommandLine
     /// <param name="pipeName">Named pipe created by the build orchestrator.</param>
     /// <param name="analysis">Completed compilation analysis result.</param>
     /// <param name="pipelineError">Optional post-analysis pipeline error message.</param>
-    private static void WriteResultPipe(string pipeName, CompilerProjectAnalysisResult analysis, string? pipelineError)
+    private static PipeAnalysisSummary BuildPipeAnalysisSummary(CompilerProjectAnalysisResult analysis, string? pipelineError)
     {
-        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
-        pipe.Connect(5000);
-        using var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
-
         int errorCount = 0;
         int warningCount = 0;
         int infoCount = 0;
@@ -570,16 +575,134 @@ public static partial class CommandLine
         if (pipelineError is not null)
             errorCount++;
 
+        return new PipeAnalysisSummary(
+            analysis.Elapsed.Ticks,
+            analysis.HasErrors,
+            errorCount,
+            warningCount,
+            pipelineError,
+            analysis.CompilationKey,
+            analysis.Profile,
+            infoCount);
+    }
+
+    /// <summary>
+    /// Runs a persistent batch driver over stdin and a single named result pipe.
+    /// Each incoming job carries its own module identity, arguments, and source paths and
+    /// compiles as an isolated <see cref="CompilerServerRequest"/>.
+    /// </summary>
+    private static int RunBatch(string[] args)
+    {
+        string? resultPipeName = null;
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (args[i].StartsWith("--result-pipe=", StringComparison.OrdinalIgnoreCase))
+                resultPipeName = args[i]["--result-pipe=".Length..];
+        }
+
+        if (string.IsNullOrWhiteSpace(resultPipeName))
+        {
+            Console.Error.WriteLine("error: --batch requires --result-pipe=<name>.");
+            return 1;
+        }
+
+        using var pipe = new NamedPipeClientStream(".", resultPipeName, PipeDirection.Out);
+        pipe.Connect(5000);
+        using var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
+        var writeLock = new System.Threading.Lock();
+        var inFlight = new List<System.Threading.Tasks.Task>();
+
+        void WriteResponse(BatchJobResponse resp)
+        {
+            string json = JsonSerializer.Serialize(resp, PipeSummaryJsonContext.Default.BatchJobResponse);
+            lock (writeLock)
+                writer.WriteLine(json);
+        }
+
+        string? line;
+        while ((line = Console.In.ReadLine()) is not null)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            BatchJobRequest? job;
+            try
+            {
+                job = JsonSerializer.Deserialize(line, PipeSummaryJsonContext.Default.BatchJobRequest);
+            }
+            catch (JsonException ex)
+            {
+                Console.Error.WriteLine($"error: invalid batch job JSON: {ex.Message}");
+                continue;
+            }
+
+            if (job is null)
+                continue;
+
+            var capturedJob = job;
+            inFlight.Add(System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    if (!TryParseArguments(capturedJob.Args, out CliOptions options, out string? argError))
+                    {
+                        WriteResponse(new BatchJobResponse(
+                            capturedJob.Id,
+                            new PipeAnalysisSummary(0, true, 1, 0, argError, null),
+                            $"error: {argError}",
+                            1));
+                        return;
+                    }
+
+                    options = options with
+                    {
+                        SourceInputs = capturedJob.SourcePaths,
+                        SourcePathsStdin = false,
+                        ResultPipeName = resultPipeName
+                    };
+
+                    CompilerProjectAnalysisResult analysis = Compile(options);
+                    bool hasEishoEmit = options.EmitMetaPath is not null || options.EmitIlPath is not null;
+                    string? pipelineError = options.EmitIl && !hasEishoEmit && !options.CheckOnly && !analysis.HasErrors
+                        ? "The lowering and code-generation pipeline has not been implemented."
+                        : null;
+
+                    var summary = BuildPipeAnalysisSummary(analysis, pipelineError);
+                    string primaryInput = options.SourceInputs.Count > 0 ? options.SourceInputs[0] : Directory.GetCurrentDirectory();
+                    string diagnosticsOutput = options.DiagnosticsFormat switch
+                    {
+                        DiagnosticsFormat.Json => BuildDiagnosticsJsonOutput(primaryInput, analysis, null),
+                        DiagnosticsFormat.Text => BuildDiagnosticsTextOutput(primaryInput, analysis, null, options.PathStyle, options.WarningsAsErrors, includeSummary: false),
+                        _ => BuildDiagnosticsPrettyOutput(primaryInput, analysis, null, options.ColorMode, options.PathStyle, options.WarningsAsErrors, includeSummary: false)
+                    };
+
+                    bool hasErrors = analysis.HasErrors ||
+                        (options.WarningsAsErrors && summary.WarningCount > 0);
+                    int exitCode = hasErrors || pipelineError is not null ? 1 : 0;
+                    WriteResponse(new BatchJobResponse(capturedJob.Id, summary, diagnosticsOutput, exitCode));
+                }
+                catch (Exception ex)
+                {
+                    WriteResponse(new BatchJobResponse(
+                        capturedJob.Id,
+                        new PipeAnalysisSummary(0, true, 1, 0, ex.Message, null),
+                        $"error: {ex.Message}",
+                        1));
+                }
+            }));
+        }
+
+        System.Threading.Tasks.Task.WhenAll(inFlight).GetAwaiter().GetResult();
+        return 0;
+    }
+
+    private static void WriteResultPipe(string pipeName, CompilerProjectAnalysisResult analysis, string? pipelineError)
+    {
+        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
+        pipe.Connect(5000);
+        using var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
         writer.WriteLine(JsonSerializer.Serialize(
-            new PipeAnalysisSummary(
-                analysis.Elapsed.Ticks,
-                analysis.HasErrors,
-                errorCount,
-                warningCount,
-                pipelineError,
-                analysis.CompilationKey,
-                analysis.Profile,
-                infoCount),
+            BuildPipeAnalysisSummary(analysis, pipelineError),
             PipeSummaryJsonContext.Default.PipeAnalysisSummary));
     }
 
@@ -608,21 +731,27 @@ public static partial class CommandLine
             headerRows.Add(("parse (sum)", FormatDuration(profile.ParsingTicks), null));
             headerRows.Add(("syntax (wall)", FormatDuration(profile.SyntaxTicks), null));
             headerRows.Add(("semantic", FormatDuration(profile.SemanticTicks), null));
-            if (profile.LoweringTicks > 0 || profile.CodeGenTicks > 0)
-            {
-                headerRows.Add(("lowering", FormatDuration(profile.LoweringTicks), null));
-                headerRows.Add(("codegen", FormatDuration(profile.CodeGenTicks), null));
-            }
+        }
+        if (profile.LoweringTicks > 0 || profile.CodeGenTicks > 0)
+        {
+            headerRows.Add(("lowering", FormatDuration(profile.LoweringTicks), null));
+            headerRows.Add(("codegen", FormatDuration(profile.CodeGenTicks), null));
         }
         headerRows.Add(("server total", FormatDuration(profile.ServerTotalTicks), $"refs: {FormatDuration(profile.RefResolutionTicks)}"));
+        if (profile.AllocatedBytes > 0 || profile.Gen0Collections > 0 || profile.Gen1Collections > 0 || profile.Gen2Collections > 0)
+            headerRows.Add(("managed alloc", FormatBytes(profile.AllocatedBytes), $"GC gen0: {profile.Gen0Collections}, gen1: {profile.Gen1Collections}, gen2: {profile.Gen2Collections}"));
         headerRows.Add(("ipc round-trip", FormatDuration(profile.IpcRoundTripTicks), $"connect: {FormatDuration(profile.IpcConnectTicks)}"));
 
         var groups = new List<(string Label, CompilerStageTiming[] Stages)>();
-        if (!profile.CacheHit && profile.Stages.Length > 0)
+        if (profile.Stages.Length > 0)
         {
-            AddStageGroup(groups, "macro / passes", profile.Stages, "macro", "semantic");
-            AddStageGroup(groups, "decl checks", profile.Stages, "decl");
-            AddStageGroup(groups, "ownership", profile.Stages, "ownership");
+            if (!profile.CacheHit)
+            {
+                AddStageGroup(groups, "macro / passes", profile.Stages, "macro", "semantic");
+                AddStageGroup(groups, "decl checks", profile.Stages, "decl");
+                AddStageGroup(groups, "ownership", profile.Stages, "ownership");
+            }
+            AddStageGroup(groups, "lowering", profile.Stages, "lowering");
             AddStageGroup(groups, "codegen", profile.Stages, "codegen");
         }
 
@@ -640,10 +769,20 @@ public static partial class CommandLine
         {
             sb.AppendLine($"  [{groupLabel}]");
             foreach (var stage in stages)
-                sb.AppendLine($"    {stage.Name.PadRight(labelWidth - 2)} : {FormatDuration(stage.ElapsedTicks),10}");
+            {
+                string allocSuffix = stage.AllocatedBytes > 0 ? $"  (alloc: {FormatBytes(stage.AllocatedBytes)})" : string.Empty;
+                sb.AppendLine($"    {stage.Name.PadRight(labelWidth - 2)} : {FormatDuration(stage.ElapsedTicks),10}{allocSuffix}");
+            }
         }
 
         return sb.ToString();
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes / (1024.0 * 1024.0):F2} MB";
     }
 
     private static void AddStageGroup(List<(string Label, CompilerStageTiming[] Stages)> groups, string label, CompilerStageTiming[] stages, params string[] categories)

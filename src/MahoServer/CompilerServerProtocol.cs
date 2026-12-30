@@ -115,10 +115,10 @@ public sealed record CompilerOptions
 /// <summary>Client-side named-pipe timing measurements captured during one server exchange.</summary>
 public readonly record struct CompilerIpcTimings(long ConnectTicks, long RoundTripTicks);
 
-/// <summary>Wire DTO representing elapsed <see cref="TimeSpan"/> ticks for a single compiler stage or pass.</summary>
-public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category);
+/// <summary>Wire DTO representing elapsed <see cref="TimeSpan"/> ticks and managed allocations for a single compiler stage or pass.</summary>
+public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category, long AllocatedBytes = 0);
 
-/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, future codegen, and IPC timings.</summary>
+/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, codegen, GC allocation, and IPC timings.</summary>
 public sealed record CompilerProfileReport(
     long FileIOTicks,
     long LexingTicks,
@@ -133,7 +133,11 @@ public sealed record CompilerProfileReport(
     long IpcRoundTripTicks,
     long ResultPipeTicks,
     bool CacheHit,
-    CompilerStageTiming[] Stages);
+    CompilerStageTiming[] Stages,
+    long AllocatedBytes = 0,
+    int Gen0Collections = 0,
+    int Gen1Collections = 0,
+    int Gen2Collections = 0);
 
 /// <summary>One-based line and column coordinates within a source file.</summary>
 public readonly record struct CompilerTextLocation(int Line, int Column);

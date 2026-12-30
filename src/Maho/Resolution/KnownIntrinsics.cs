@@ -285,6 +285,23 @@ internal static class KnownIntrinsics
     /// </summary>
     internal static bool TryGetBuiltInConstLiteralMethodReturn(
         CompileTimeLiteralKind receiverKind,
+        ReadOnlySpan<byte> memberName,
+        out CompileTimeLiteralKind returnKind)
+    {
+        if (memberName.SequenceEqual("ToConstStr"u8) &&
+            receiverKind is CompileTimeLiteralKind.Int or CompileTimeLiteralKind.Float
+                or CompileTimeLiteralKind.Char or CompileTimeLiteralKind.Str)
+        {
+            returnKind = CompileTimeLiteralKind.Str;
+            return true;
+        }
+
+        returnKind = default;
+        return false;
+    }
+
+    internal static bool TryGetBuiltInConstLiteralMethodReturn(
+        CompileTimeLiteralKind receiverKind,
         ReadOnlySpan<char> memberName,
         out CompileTimeLiteralKind returnKind)
     {

@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Float16")]
-public struct Float16 : Addition<Float16, Float16>,
+public struct Float16 : FloatingPoint, Addition<Float16, Float16>,
                         Addition<Float32, Float32>,
                         Addition<Float64, Float64>,
                         Addition<Float128, Float128>,
@@ -257,6 +257,11 @@ public struct Float16 : Addition<Float16, Float16>,
     public const MinPositiveNormal: Float16 = Std.Memory.Transmute::<UInt16, Float16>(Float16.MinPositiveNormalBits);
     public const Epsilon: Float16 = Std.Memory.Transmute::<UInt16, Float16>(Float16.EpsilonBits);
 
+    public const Zero: Float16 = 0.0f16;
+    public const One: Float16 = 1.0f16;
+    public const Half: Float16 = 0.5f16;
+    public const MaxExactTrunc: Float16 = 2048.0f16;
+    
     func Comparable.Compare(this&, other: Float16&) -> Ordering
     {
         let aBits: UInt16 = Std.Memory.Transmute::<Float16, UInt16>(*this);
@@ -271,4 +276,7 @@ public struct Float16 : Addition<Float16, Float16>,
         if (aKey > bKey) { return Ordering.Greater; }
         return Ordering.Equal;
     }
+
+    func FloatingPoint.FromInt64(value: Int64) -> Float16 => value as Float16;
+    func FloatingPoint.ToInt64(this) -> Int64 => this as Int64;
 }

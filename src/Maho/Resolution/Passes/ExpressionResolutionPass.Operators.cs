@@ -265,6 +265,9 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="result">The return type of the matching operator method.</param>
     /// <returns><see langword="true"/> if a matching operator overload was found and bound; otherwise <see langword="false"/>.</returns>
     private readonly Dictionary<(OperatorKind Kind, TypeRef From, TypeRef To, bool IncludePointee), (bool Found, SymbolHandle Handle, FunctionSymbol? Method)> castOperatorCache = [];
+    private readonly Dictionary<Scope, List<(SymbolHandle Handle, FunctionSymbol Method)>> castMethodsByScopeCache = [];
+    private readonly HashSet<SymbolPart> castMethodNameSet = new(SymbolPart.NameOnlyComparer.Instance);
+    private bool castMethodNameSetInitialized;
     private readonly Dictionary<(OperatorKind Kind, TypeRef Lhs, TypeRef Rhs), (bool Found, SymbolHandle MethodHandle, TypeRef ResultType, SymbolHandle LhsCast, SymbolHandle RhsCast)> binaryOpCache = [];
     private readonly Dictionary<(OperatorKind Kind, CompileTimeLiteralKind LitKind, TypeRef ConcreteType, bool IsLhsLiteral), (bool Found, SymbolHandle MethodHandle, TypeRef LitParam, TypeRef ResultType)> literalBinaryOpCache = [];
     private readonly Dictionary<SymbolHandle, TypeRef> scratchExtSubs = [];
@@ -274,6 +277,9 @@ internal sealed partial class ExpressionResolutionPass
     private void ResetOperatorCaches()
     {
         castOperatorCache.Clear();
+        castMethodsByScopeCache.Clear();
+        castMethodNameSet.Clear();
+        castMethodNameSetInitialized = false;
         binaryOpCache.Clear();
         literalBinaryOpCache.Clear();
         literalMethodsCache.Clear();
@@ -1885,7 +1891,7 @@ internal sealed partial class ExpressionResolutionPass
     private bool TryGetOperatorsForType(
         OperatorKind kind,
         TypeRef operandType,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<DiscoveredOperatorMethod>? candidates) =>
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<DiscoveredOperatorMethod>? candidates) =>
         TryGetOperatorsForType(context, kind, operandType, out candidates);
 
     /// <summary> Static overload routing managed operand types to <c>Managed*</c> operator counterparts. </summary>
@@ -1893,7 +1899,7 @@ internal sealed partial class ExpressionResolutionPass
         ResolutionContext context,
         OperatorKind kind,
         TypeRef operandType,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<DiscoveredOperatorMethod>? candidates)
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<DiscoveredOperatorMethod>? candidates)
     {
         var unwrapped = TypeRef.UnwrapDyn(operandType);
         if (unwrapped.SpecialType is AliasSemanticType aliasSem)

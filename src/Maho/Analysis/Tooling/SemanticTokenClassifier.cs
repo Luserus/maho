@@ -331,8 +331,10 @@ internal sealed class SemanticTokenClassifier
                 if (cd.Type is not null)
                     CollectAstDeclarationsAndKeywords(cd.Type);
                 EmitDeclarationNamed(cd.Identifier, "variable", ["declaration", "readonly"]);
-                AddToken(cd.EqualsToken, "operator", priority: 100);
-                CollectAstDeclarationsAndKeywords(cd.Value);
+                if (cd.EqualsToken is not null)
+                    AddToken(cd.EqualsToken, "operator", priority: 100);
+                if (cd.Value is not null)
+                    CollectAstDeclarationsAndKeywords(cd.Value);
                 return;
 
             case MemberPropertyDeclaration prop:
@@ -1386,8 +1388,8 @@ internal sealed class SemanticTokenClassifier
             if (!ReferenceEquals(token.Source, sourceText))
                 continue;
 
-            EmitCommentTrivia(token.LeadingTrivia);
-            EmitCommentTrivia(token.TrailingTrivia);
+            EmitCommentTrivia(token.GetLeadingTriviaSpan());
+            EmitCommentTrivia(token.GetTrailingTriviaSpan());
 
             if (token.Kind is TokenKind.EndToken or TokenKind.MissingToken or TokenKind.NullToken or TokenKind.BadToken)
                 continue;
@@ -1464,9 +1466,9 @@ internal sealed class SemanticTokenClassifier
     }
 
     /// <summary> Emits <c>comment</c> semantic tokens (with <c>documentation</c> modifier for doc comments) from trivia. </summary>
-    private void EmitCommentTrivia(SyntaxTrivia[]? trivia)
+    private void EmitCommentTrivia(ReadOnlySpan<SyntaxTrivia> trivia)
     {
-        if (trivia is null || trivia.Length == 0)
+        if (trivia.IsEmpty)
             return;
 
         foreach (var tr in trivia)
@@ -1478,8 +1480,8 @@ internal sealed class SemanticTokenClassifier
                 continue;
 
             var text = sourceText.AsSpan(tr.Span);
-            bool isDoc = (tr.Kind is SyntaxTriviaKind.SingleLineComment && text.StartsWith("///")) ||
-                         (tr.Kind is SyntaxTriviaKind.MultiLineComment && text.StartsWith("/**"));
+            bool isDoc = (tr.Kind is SyntaxTriviaKind.SingleLineComment && text.StartsWith("///"u8)) ||
+                         (tr.Kind is SyntaxTriviaKind.MultiLineComment && text.StartsWith("/**"u8));
             AddCandidate(tr.Span, "comment", isDoc ? ["documentation"] : null, priority: 130);
         }
     }

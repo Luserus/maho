@@ -882,7 +882,7 @@ internal sealed partial class Parser
             var minusTok = Consume();
             var litTok = Consume();
             var combinedSpan = new TextSpan(minusTok.Span.Start, litTok.Span.End - minusTok.Span.Start);
-            var negTok = new Token(litTok.Source, combinedSpan, litTok.Kind, minusTok.LeadingTrivia, litTok.TrailingTrivia, litTok.MatchingKind, "-" + litTok.Value, litTok.IsEscapedIdentifier);
+            var negTok = Token.Create(litTok.Source, combinedSpan, litTok.Kind, minusTok.LeadingTrivia, litTok.TrailingTrivia, litTok.MatchingKind, "-" + litTok.Value, litTok.IsEscapedIdentifier);
             return new LiteralGenericArgument(new LiteralExpression(negTok));
         }
 
@@ -934,7 +934,7 @@ internal sealed partial class Parser
         }
 
         var tokenSource = token.Source ?? fallbackText;
-        if ((uint)token.Span.Start >= (uint)tokenSource.Length || !currentNode.Next.TryGetValue(tokenSource[token.Span.Start], out var matched))
+        if ((uint)token.Span.Start >= (uint)tokenSource.Length || !currentNode.Next.TryGetValue((char)tokenSource[token.Span.Start], out var matched))
             return false;
 
         nextNode = matched;
@@ -963,8 +963,8 @@ internal sealed partial class Parser
 
             if (prevToken is not null && ((prevToken.Source ?? text) != tokenSource ||
                                           prevToken.Span.End != token.Span.Start ||
-                                          prevToken.TrailingTrivia.Length > 0 ||
-                                          token.LeadingTrivia.Length > 0))
+                                          prevToken.HasTrailingTrivia ||
+                                          token.HasLeadingTrivia))
                 break; // trivia or source boundary between operator characters
 
             if (!TryStepOperatorTrie(token, text, node, out node))
@@ -999,7 +999,7 @@ internal sealed partial class Parser
 
         Token last = token;
 
-        return new Token(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first.LeadingTrivia, last.TrailingTrivia);
+        return Token.CreateMerged(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first, last);
     }
 
     /// <summary> Parses a top-level statement, reporting a diagnostic when top-level statements are not enabled by a pragma. </summary>

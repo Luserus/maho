@@ -42,14 +42,8 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         DiscoverAndValidateIntrinsicTypes(candidateAttr);
         DiscoverAndValidateIntrinsicConstTypes();
 
-        // 4. Discover and validate operator functions on traits
-        DiscoverAndValidateOperatorFunctions();
-
-        // 5. Discover and validate intrinsic functions, const functions, properties, and macro attributes
-        DiscoverAndValidateIntrinsicFunctions();
-        DiscoverAndValidateIntrinsicConstFunctions();
-        DiscoverAndValidateIntrinsicProperties();
-        DiscoverAndValidateIntrinsicConstProperties();
+        // 4-5. Discover and validate operator functions, intrinsic functions, const functions, properties, const properties, macros, and reflection attributes
+        DiscoverAndValidateFunctionsAndProperties();
         DiscoverAndValidateIntrinsicMacros();
         DiscoverReflectionEffectAttributes();
     }

@@ -28,6 +28,7 @@ internal sealed class LoweringContext
     public Dictionary<uint, MetaToken> TypeSpecCache { get; } = [];
     public Dictionary<(uint MethodRaw, uint InstBlob), MetaToken> MethodSpecCache { get; } = [];
     public Dictionary<(uint OwnerRaw, uint FieldRaw, uint InstBlob), MetaToken> FieldSpecCache { get; } = [];
+    public Dictionary<(uint OwnerRaw, uint ConstRaw, uint InstBlob), MetaToken> ConstSpecCache { get; } = [];
     public Dictionary<string, MetaToken> IntrinsicTypesByOp { get; } = new(System.StringComparer.Ordinal);
     public Dictionary<uint, MetaToken> IntrinsicFuncsByOpId { get; } = [];
     public MetaToken ModuleInitFuncToken { get; set; } = MetaToken.Null;

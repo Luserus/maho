@@ -174,14 +174,14 @@ internal sealed partial class ExpressionResolutionPass
             };
 
         TypeRef effectiveReturnType = TypeRef.Unresolved;
-        List<TypeRef> effectiveParamTypes = [];
+        IReadOnlyList<TypeRef> effectiveParamTypes = [];
         List<TypeRef> argTypes;
 
         if (TryAsFunctionSemanticType(calleeType, out var fnType))
         {
             int recvSkip = (isBoundMethodCall || (fnType.IsMethod && !isUnboundStaticTypeInstanceCall)) && fnType.ParameterTypes.Count > 0 ? 1 : 0;
             effectiveReturnType = fnType.ReturnType;
-            effectiveParamTypes = fnType.ParameterTypes.Skip(recvSkip).ToList();
+            effectiveParamTypes = SliceFrom(fnType.ParameterTypes, recvSkip);
 
             if (callableGenericParams.Count > 0 && resolvedCalleeSym is not null)
             {
@@ -323,7 +323,7 @@ internal sealed partial class ExpressionResolutionPass
         Scope scope,
         SymbolHandle containingFunction,
         ref TypeRef effectiveReturnType,
-        ref List<TypeRef> effectiveParamTypes)
+        ref IReadOnlyList<TypeRef> effectiveParamTypes)
     {
         var inferredSubs = new Dictionary<SymbolHandle, TypeRef>();
         FunctionSemanticType? rawFn = GetTypeFromSymbol(resolvedCalleeSym).SpecialType as FunctionSemanticType;
@@ -337,7 +337,6 @@ internal sealed partial class ExpressionResolutionPass
                 UnifyReceiverLifetimesForCallInference(rawFn.ParameterTypes[0], recvType, inferredSubs);
         }
 
-        var genericParamSet = new HashSet<SymbolHandle>(callableGenericParams);
         var argResults = new TypeRef[call.Arguments.Count];
         var isDeferred = new bool[call.Arguments.Count];
 
@@ -378,7 +377,7 @@ internal sealed partial class ExpressionResolutionPass
             var arg = call.Arguments[i];
             var curParam = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs);
             if (curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
-                genericParamSet.Contains(gpLit))
+                ContainsHandle(callableGenericParams, gpLit))
             {
                 argResults[i] = CollapseLiteralToDefault(argResults[i]);
                 CollapseExpression(arg, argResults[i], scope, containingFunction, allowDefaultUnconstrained: true);
@@ -468,15 +467,40 @@ internal sealed partial class ExpressionResolutionPass
         if (instantiated.SpecialType is FunctionSemanticType instFn)
         {
             effectiveReturnType = instFn.ReturnType;
-            effectiveParamTypes = instFn.ParameterTypes.Skip(recvSkip).ToList();
+            effectiveParamTypes = SliceFrom(instFn.ParameterTypes, recvSkip);
         }
         else if (inferredSubs.Count > 0)
         {
             effectiveReturnType = SubstituteTypeRef(effectiveReturnType, inferredSubs, context);
-            effectiveParamTypes = effectiveParamTypes.Select(p => SubstituteTypeRef(p, inferredSubs, context)).ToList();
+            var substituted = new TypeRef[effectiveParamTypes.Count];
+            for (int i = 0; i < substituted.Length; i++)
+                substituted[i] = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs, context);
+            effectiveParamTypes = substituted;
         }
 
         return [.. argResults];
+    }
+
+    private static IReadOnlyList<TypeRef> SliceFrom(IReadOnlyList<TypeRef> list, int skip)
+    {
+        if (skip == 0)
+            return list;
+        if (skip >= list.Count)
+            return [];
+        var sliced = new TypeRef[list.Count - skip];
+        for (int i = 0; i < sliced.Length; i++)
+            sliced[i] = list[i + skip];
+        return sliced;
+    }
+
+    private static bool ContainsHandle(IReadOnlyList<SymbolHandle> list, SymbolHandle target)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] == target)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Determines whether an argument expression is a lambda whose resolution should be deferred until Pass 2 of call inference.</summary>

@@ -221,7 +221,9 @@ public static class EilTextFormatter
     private static string FormatConst(EilConst c, Func<MetaToken, string> tok, Func<uint, string> ustr) => c.Kind switch
     {
         EilConstKind.Int => $"const.int {tok(c.TypeToken)}, {c.IntValue}",
-        EilConstKind.Float => $"const.float {tok(c.TypeToken)}, {c.FloatValue}",
+        EilConstKind.Float => c.FloatWidth == 16
+            ? $"const.float128 {tok(c.TypeToken)}, 0x{c.FloatBits128:X32}"
+            : $"const.float {tok(c.TypeToken)}, {c.FloatValue}",
         EilConstKind.Str => $"const.str {tok(c.TypeToken)}, {ustr(c.UserStringOffset)}",
         EilConstKind.Null => $"const.null {tok(c.TypeToken)}",
         EilConstKind.Def => $"const.def {tok(c.ConstToken)}",

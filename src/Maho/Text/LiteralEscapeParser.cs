@@ -13,7 +13,7 @@ internal enum LiteralEscapeErrorKind : byte
     InvalidUnicodeEscape
 }
 
-/// <summary> Records an invalid escape sequence together with its exact source span. </summary>
+/// <summary> Records an invalid escape sequence together with its exact UTF-8 byte source span. </summary>
 internal readonly record struct LiteralEscapeError(TextSpan Span, LiteralEscapeErrorKind Kind, string Detail);
 
 /// <summary> Decoded payload, Unicode scalar count, escape spans, and escape errors for a quoted literal. </summary>
@@ -29,8 +29,8 @@ internal sealed record ResolvedLiteralInfo(
 
 /// <summary>
 /// Shared escape decoder and validator for Maho string and character literals (unsuffixed and suffixed).
-/// Validates escape syntax, rejects UTF-16 surrogates and out-of-range Unicode scalars, counts <see cref="Rune"/> scalars,
-/// and preserves exact source <see cref="TextSpan"/> coordinates for syntax highlighting.
+/// Operates directly on UTF-8 bytes, validates escape syntax, rejects surrogates and out-of-range scalars,
+/// counts <see cref="Rune"/> scalars, and preserves exact UTF-8 byte <see cref="TextSpan"/> coordinates.
 /// </summary>
 internal static class LiteralEscapeParser
 {
@@ -40,15 +40,16 @@ internal static class LiteralEscapeParser
         if (token.Kind is not (TokenKind.String or TokenKind.SuffixedString or TokenKind.Char or TokenKind.SuffixedChar))
             return new ResolvedLiteralInfo(token.ValueWithoutSuffix, 0, Array.Empty<TextSpan>(), Array.Empty<LiteralEscapeError>());
 
-        char quote = token.Kind is TokenKind.Char or TokenKind.SuffixedChar ? '\'' : '"';
-        ReadOnlySpan<char> sourceText = token.Span.End <= token.Source.Length
+        byte quote = token.Kind is TokenKind.Char or TokenKind.SuffixedChar ? (byte)'\'' : (byte)'"';
+        ReadOnlySpan<byte> tokenBytes = token.AsSpan();
+        ReadOnlySpan<byte> sourceBytes = token.Span.End <= token.Source.Length
             ? token.Source.AsSpan(token.Span)
             : [];
 
-        bool hasExactSourceSpans = !sourceText.IsEmpty && sourceText.SequenceEqual(token.Value);
-        ReadOnlySpan<char> rawWithoutSuffix = hasExactSourceSpans
-            ? StripSuffix(sourceText, token.HasSuffix, quote)
-            : StripSuffix(token.Value.AsSpan(), token.HasSuffix, quote);
+        bool hasExactSourceSpans = !sourceBytes.IsEmpty && sourceBytes.SequenceEqual(tokenBytes);
+        ReadOnlySpan<byte> rawWithoutSuffix = hasExactSourceSpans
+            ? StripSuffix(sourceBytes, token.HasSuffix, quote)
+            : StripSuffix(tokenBytes, token.HasSuffix, quote);
 
         // Strip enclosing quotes (tolerating unterminated recovery tokens).
         int openOffset = rawWithoutSuffix.Length > 0 && rawWithoutSuffix[0] == quote ? 1 : 0;
@@ -56,14 +57,14 @@ internal static class LiteralEscapeParser
             ? rawWithoutSuffix.Length - 1
             : rawWithoutSuffix.Length;
 
-        ReadOnlySpan<char> content = rawWithoutSuffix[openOffset..closeLength];
+        ReadOnlySpan<byte> content = rawWithoutSuffix[openOffset..closeLength];
         int contentStartOffset = hasExactSourceSpans ? token.Span.Start + openOffset : 0;
 
         return ParseContent(content, contentStartOffset, hasExactSourceSpans);
     }
 
-    /// <summary>Strips a trailing literal suffix after the closing quote when <paramref name="hasSuffix"/> is set.</summary>
-    private static ReadOnlySpan<char> StripSuffix(ReadOnlySpan<char> raw, bool hasSuffix, char quote)
+    /// <summary> Strips a trailing literal suffix after the closing quote when <paramref name="hasSuffix"/> is set. </summary>
+    private static ReadOnlySpan<byte> StripSuffix(ReadOnlySpan<byte> raw, bool hasSuffix, byte quote)
     {
         if (!hasSuffix)
             return raw;
@@ -73,13 +74,9 @@ internal static class LiteralEscapeParser
     }
 
     /// <summary>
-    /// Decodes and validates escape sequences in unquoted literal body text, counting Unicode scalars and tracking escape spans.
+    /// Decodes and validates escape sequences in unquoted UTF-8 literal body bytes, counting Unicode scalars and tracking byte escape spans.
     /// </summary>
-    /// <param name="content">The literal character span with enclosing quotes and any suffix removed.</param>
-    /// <param name="contentStartOffset">Absolute character offset of <paramref name="content"/> in the source text.</param>
-    /// <param name="trackSourceSpans">Whether to record source <see cref="TextSpan"/> coordinates for escapes and errors.</param>
-    /// <returns>The decoded value, scalar count, escape spans, and any escape validation errors.</returns>
-    private static ResolvedLiteralInfo ParseContent(ReadOnlySpan<char> content, int contentStartOffset, bool trackSourceSpans)
+    private static ResolvedLiteralInfo ParseContent(ReadOnlySpan<byte> content, int contentStartOffset, bool trackSourceSpans)
     {
         var sb = new StringBuilder(content.Length);
         var escapeSpans = new List<TextSpan>();
@@ -89,15 +86,23 @@ internal static class LiteralEscapeParser
         int i = 0;
         while (i < content.Length)
         {
-            if (content[i] != '\\')
+            if (content[i] != (byte)'\\')
             {
-                if (Rune.DecodeFromUtf16(content[i..], out var rune, out int consumed) == OperationStatus.Done)
+                if (content[i] < 0x80)
                 {
-                    sb.Append(content.Slice(i, consumed));
+                    sb.Append((char)content[i]);
+                    scalarCount++;
+                    i++;
+                    continue;
+                }
+
+                if (Rune.DecodeFromUtf8(content[i..], out var rune, out int consumed) == OperationStatus.Done)
+                {
+                    sb.Append(rune.ToString());
                 }
                 else
                 {
-                    sb.Append(content.Slice(i, Math.Max(1, consumed)));
+                    sb.Append('\uFFFD');
                 }
 
                 scalarCount++;
@@ -114,20 +119,20 @@ internal static class LiteralEscapeParser
                 break;
             }
 
-            char escChar = content[i + 1];
-            char? simpleChar = escChar switch
+            byte escByte = content[i + 1];
+            char? simpleChar = escByte switch
             {
-                '\'' => '\'',
-                '"' => '"',
-                '\\' => '\\',
-                '0' => '\0',
-                'a' => '\a',
-                'b' => '\b',
-                'f' => '\f',
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                'v' => '\v',
+                (byte)'\'' => '\'',
+                (byte)'"' => '"',
+                (byte)'\\' => '\\',
+                (byte)'0' => '\0',
+                (byte)'a' => '\a',
+                (byte)'b' => '\b',
+                (byte)'f' => '\f',
+                (byte)'n' => '\n',
+                (byte)'r' => '\r',
+                (byte)'t' => '\t',
+                (byte)'v' => '\v',
                 _ => null
             };
 
@@ -141,7 +146,7 @@ internal static class LiteralEscapeParser
                 continue;
             }
 
-            if (escChar == 'x')
+            if (escByte == (byte)'x')
             {
                 if (i + 3 < content.Length && TryParseFixedHex(content.Slice(i + 2, 2), out uint byteVal))
                 {
@@ -154,27 +159,27 @@ internal static class LiteralEscapeParser
                 else
                 {
                     int len = 2;
-                    while (len < 4 && i + len < content.Length && char.IsAsciiHexDigit(content[i + len]))
+                    while (len < 4 && i + len < content.Length && IsAsciiHexDigit(content[i + len]))
                         len++;
                     var errSpan = trackSourceSpans ? new TextSpan(contentStartOffset + escStart, len) : default;
                     (errors ??= []).Add(new LiteralEscapeError(errSpan, LiteralEscapeErrorKind.InvalidEscape, "'\\x' escape sequence requires two hexadecimal digits"));
-                    sb.Append(content.Slice(escStart, len));
+                    sb.Append(SourceText.LossyUtf8.GetString(content.Slice(escStart, len)));
                     scalarCount++;
                     i += len;
                 }
                 continue;
             }
 
-            if (escChar == 'u')
+            if (escByte == (byte)'u')
             {
-                if (i + 2 < content.Length && content[i + 2] == '{')
+                if (i + 2 < content.Length && content[i + 2] == (byte)'{')
                 {
-                    int closeBraceRel = content[(i + 3)..].IndexOf('}');
+                    int closeBraceRel = content[(i + 3)..].IndexOf((byte)'}');
                     if (closeBraceRel < 0)
                     {
                         var errSpan = trackSourceSpans ? new TextSpan(contentStartOffset + escStart, content.Length - escStart) : default;
                         (errors ??= []).Add(new LiteralEscapeError(errSpan, LiteralEscapeErrorKind.InvalidEscape, "unterminated '\\u{...}' Unicode escape sequence"));
-                        sb.Append(content[escStart..]);
+                        sb.Append(SourceText.LossyUtf8.GetString(content[escStart..]));
                         scalarCount++;
                         break;
                     }
@@ -222,22 +227,35 @@ internal static class LiteralEscapeParser
                 else
                 {
                     int len = 2;
-                    while (len < 6 && i + len < content.Length && char.IsAsciiHexDigit(content[i + len]))
+                    while (len < 6 && i + len < content.Length && IsAsciiHexDigit(content[i + len]))
                         len++;
                     var errSpan = trackSourceSpans ? new TextSpan(contentStartOffset + escStart, len) : default;
                     (errors ??= []).Add(new LiteralEscapeError(errSpan, LiteralEscapeErrorKind.InvalidEscape, "'\\u' escape sequence requires four hexadecimal digits or braced '\\u{...}'"));
-                    sb.Append(content.Slice(escStart, len));
+                    sb.Append(SourceText.LossyUtf8.GetString(content.Slice(escStart, len)));
                     scalarCount++;
                     i += len;
                 }
                 continue;
             }
 
-            var unkSpan = trackSourceSpans ? new TextSpan(contentStartOffset + escStart, 2) : default;
-            (errors ??= []).Add(new LiteralEscapeError(unkSpan, LiteralEscapeErrorKind.InvalidEscape, $"unrecognized escape sequence '\\{escChar}'"));
-            sb.Append(escChar);
-            scalarCount++;
-            i += 2;
+            if (Rune.DecodeFromUtf8(content[(i + 1)..], out var unkRune, out int unkConsumed) == OperationStatus.Done)
+            {
+                var unkSpan = trackSourceSpans ? new TextSpan(contentStartOffset + escStart, 1 + unkConsumed) : default;
+                string unkStr = unkRune.ToString();
+                (errors ??= []).Add(new LiteralEscapeError(unkSpan, LiteralEscapeErrorKind.InvalidEscape, $"unrecognized escape sequence '\\{unkStr}'"));
+                sb.Append(unkStr);
+                scalarCount++;
+                i += 1 + unkConsumed;
+            }
+            else
+            {
+                int adv = Math.Max(1, unkConsumed);
+                var unkSpan = trackSourceSpans ? new TextSpan(contentStartOffset + escStart, 1 + adv) : default;
+                (errors ??= []).Add(new LiteralEscapeError(unkSpan, LiteralEscapeErrorKind.InvalidEscape, "unrecognized escape sequence"));
+                sb.Append('\uFFFD');
+                scalarCount++;
+                i += 1 + adv;
+            }
         }
 
         return new ResolvedLiteralInfo(
@@ -247,49 +265,50 @@ internal static class LiteralEscapeParser
             errors is null ? Array.Empty<LiteralEscapeError>() : errors);
     }
 
-    /// <summary>Returns whether every character in <paramref name="chars"/> is an ASCII hexadecimal digit.</summary>
-    private static bool AreAllHexDigits(ReadOnlySpan<char> chars)
+    private static bool IsAsciiHexDigit(byte b) =>
+        (b >= (byte)'0' && b <= (byte)'9') ||
+        (b >= (byte)'a' && b <= (byte)'f') ||
+        (b >= (byte)'A' && b <= (byte)'F');
+
+    private static bool AreAllHexDigits(ReadOnlySpan<byte> bytes)
     {
-        foreach (char c in chars)
+        foreach (byte b in bytes)
         {
-            if (!char.IsAsciiHexDigit(c))
+            if (!IsAsciiHexDigit(b))
                 return false;
         }
         return true;
     }
 
-    /// <summary>Attempts to parse all characters in <paramref name="digits"/> as an unsigned hexadecimal integer.</summary>
-    private static bool TryParseFixedHex(ReadOnlySpan<char> digits, out uint value)
+    private static bool TryParseFixedHex(ReadOnlySpan<byte> digits, out uint value)
     {
         value = 0;
-        foreach (char c in digits)
+        foreach (byte b in digits)
         {
-            if (!TryHexDigit(c, out uint digit))
+            if (!TryHexDigit(b, out uint digit))
                 return false;
             value = (value << 4) | digit;
         }
         return true;
     }
 
-    /// <summary>Attempts to parse all characters in <paramref name="digits"/> as a 64-bit unsigned hexadecimal integer.</summary>
-    private static bool TryParseHexUInt64(ReadOnlySpan<char> digits, out ulong value)
+    private static bool TryParseHexUInt64(ReadOnlySpan<byte> digits, out ulong value)
     {
         value = 0;
-        foreach (char c in digits)
+        foreach (byte b in digits)
         {
-            if (!TryHexDigit(c, out uint digit))
+            if (!TryHexDigit(b, out uint digit))
                 return false;
             value = (value << 4) | digit;
         }
         return true;
     }
 
-    /// <summary>Converts a single ASCII hexadecimal character to its numeric value from 0 to 15.</summary>
-    private static bool TryHexDigit(char c, out uint digit)
+    private static bool TryHexDigit(byte b, out uint digit)
     {
-        if (c is >= '0' and <= '9') { digit = (uint)(c - '0'); return true; }
-        if (c is >= 'a' and <= 'f') { digit = (uint)(c - 'a' + 10); return true; }
-        if (c is >= 'A' and <= 'F') { digit = (uint)(c - 'A' + 10); return true; }
+        if (b >= (byte)'0' && b <= (byte)'9') { digit = (uint)(b - (byte)'0'); return true; }
+        if (b >= (byte)'a' && b <= (byte)'f') { digit = (uint)(b - (byte)'a' + 10); return true; }
+        if (b >= (byte)'A' && b <= (byte)'F') { digit = (uint)(b - (byte)'A' + 10); return true; }
         digit = 0;
         return false;
     }

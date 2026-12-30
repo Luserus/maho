@@ -33,6 +33,13 @@ public readonly record struct ResolvedField(LoadedModule Module, int FieldRow, i
     public FieldDefRow Row => Module.Meta.FieldDefs[FieldRow];
 }
 
+/// <summary>Reference to a resolved <c>ConstDef</c> row inside a specific <see cref="LoadedModule"/>.</summary>
+public readonly record struct ResolvedConst(LoadedModule Module, int ConstRow)
+{
+    public MetaToken Token => MetaToken.Make(TableId.ConstDef, (uint)ConstRow);
+    public ConstDefRow Row => Module.Meta.ConstDefs[ConstRow];
+}
+
 /// <summary>
 /// Loaded Eisho module graph (root <c>.eim</c>, plus transitively resolved <c>ModuleRef</c>s).
 /// Supports cross-module <c>TypeRef</c> / <c>MemberRef</c> resolution and <c>IntrinsicBinding</c> propagation.
@@ -53,6 +60,8 @@ public sealed class LoadedModule
     public Dictionary<(string Ns, string Name), List<int>> TypeRowsByNsName { get; } = new();
     public Dictionary<string, List<int>> TypeRowsByName { get; } = new(StringComparer.Ordinal);
     public Dictionary<(int OwnerTypeRow, string Name), List<int>> MethodRowsByOwnerName { get; } = new();
+    public Dictionary<(int OwnerTypeRow, string Name), int> ConstRowsByOwnerName { get; } = new();
+    public Dictionary<(string TargetTypeName, string ConstName), List<int>> ExtensionConstsByTargetName { get; } = new();
     public Dictionary<(string TargetTypeName, string MethodName), List<int>> ExtensionMethodsByTargetName { get; } = new();
     public Dictionary<string, List<int>> ExtensionMethodsByName { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, List<int>> FuncRowsByName { get; } = new(StringComparer.Ordinal);
@@ -376,7 +385,39 @@ public sealed class LoadedModule
                     FuncRowsByName[name] = byName = [];
                 byName.Add(i);
             }
+        }
 
+        if (Meta.HasTable(TableId.ConstDef))
+        {
+            var consts = Meta.ConstDefs;
+            for (int i = 0; i < consts.Length; i++)
+            {
+                string name = GetString(consts[i].NameStr);
+                if (string.IsNullOrEmpty(name)) continue;
+                if (consts[i].Owner.Table == TableId.TypeDef)
+                {
+                    ConstRowsByOwnerName[((int)consts[i].Owner.Row, name)] = i;
+                }
+                else if (consts[i].Owner.Table == TableId.ExtensionDef && consts[i].Owner.Row < Meta.ExtensionDefs.Length)
+                {
+                    var ext = Meta.ExtensionDefs[(int)consts[i].Owner.Row];
+                    string targetName = GetTypeName(ext.TargetTypeToken);
+                    if (string.IsNullOrEmpty(targetName) || targetName.StartsWith("Type", StringComparison.Ordinal))
+                        targetName = ExtractExtensionTargetNameFromBlob(ext.TargetTypeBlob);
+                    if (!string.IsNullOrEmpty(targetName))
+                    {
+                        var key = (targetName, name);
+                        if (!ExtensionConstsByTargetName.TryGetValue(key, out var cList))
+                            ExtensionConstsByTargetName[key] = cList = [];
+                        cList.Add(i);
+                    }
+                }
+            }
+        }
+
+        if (Meta.HasTable(TableId.FuncDef))
+        {
+            var funcs = Meta.FuncDefs;
             // Compute deterministic overload suffixes for any (owner, name) group with >1 FuncDef.
             var grouped = new Dictionary<(MetaToken Owner, string Name), List<int>>();
             for (int i = 0; i < funcs.Length; i++)
@@ -734,6 +775,150 @@ public sealed class ModuleGraph
         }
 
         return graph;
+    }
+
+    /// <summary>
+    /// Resolves a constant token (<c>ConstDef</c>, <c>ConstSpec</c>, or cross-module <c>MemberRef</c>)
+    /// to its defining module and <c>ConstDef</c> row, specializing trait associated constants via
+    /// <see cref="GenericEnv"/> and <c>TraitConformance</c> maps when applicable.
+    /// </summary>
+    public bool TryResolveConst(LoadedModule fromModule, MetaToken token, out ResolvedConst resolved, GenericEnv? specEnv = null)
+    {
+        resolved = default;
+        if (token.IsNull)
+            return false;
+
+        if (token.Table == TableId.ConstSpec && token.Row < fromModule.Meta.ConstSpecs.Length)
+        {
+            var cs = fromModule.Meta.ConstSpecs[(int)token.Row];
+            bool hasTraitConst = TryResolveConst(fromModule, cs.ConstToken, out var traitConst, specEnv: null);
+            string traitConstName = hasTraitConst ? traitConst.Module.GetString(traitConst.Row.NameStr) : string.Empty;
+
+            if (cs.InstantiationBlob != 0)
+            {
+                var sig = fromModule.Meta.Blobs.GetBlob(cs.InstantiationBlob);
+                int pos = 0;
+                if (GenericEnv.TryDecodeOne(fromModule, this, sig, ref pos, specEnv, out var recvArg) &&
+                    recvArg.TryGetBaseNominal(out var concreteType) &&
+                    concreteType.Row.TypeKind != TypeKind.Trait)
+                {
+                    string concreteName = concreteType.Module.GetTypeName(concreteType.Token);
+                    if (hasTraitConst && TryFindConcreteConstViaConformance(concreteType, traitConst, traitConstName, out resolved))
+                        return true;
+
+                    if (!string.IsNullOrEmpty(traitConstName))
+                    {
+                        if (concreteType.Module.ConstRowsByOwnerName.TryGetValue((concreteType.TypeRow, traitConstName), out int directRow))
+                        {
+                            resolved = new ResolvedConst(concreteType.Module, directRow);
+                            return true;
+                        }
+                        foreach (var m in AllModules)
+                        {
+                            if (m.ExtensionConstsByTargetName.TryGetValue((concreteName, traitConstName), out var extRows) && extRows.Count > 0)
+                            {
+                                resolved = new ResolvedConst(m, extRows[0]);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (hasTraitConst && !traitConst.Row.Flags.HasFlag(VarFlags.IsAbstract))
+            {
+                resolved = traitConst;
+                return true;
+            }
+            return hasTraitConst && !traitConst.Row.Flags.HasFlag(VarFlags.IsAbstract);
+        }
+
+        if (token.Table == TableId.ConstDef && token.Row < fromModule.Meta.ConstDefs.Length)
+        {
+            resolved = new ResolvedConst(fromModule, (int)token.Row);
+            return true;
+        }
+
+        if (token.Table == TableId.MemberRef && token.Row < fromModule.Meta.MemberRefs.Length)
+        {
+            var mr = fromModule.Meta.MemberRefs[(int)token.Row];
+            string constName = fromModule.GetString(mr.NameStr);
+            if (TryResolveType(fromModule, mr.Parent, out var ownerType))
+            {
+                if (ownerType.Module.ConstRowsByOwnerName.TryGetValue((ownerType.TypeRow, constName), out int cRow))
+                {
+                    resolved = new ResolvedConst(ownerType.Module, cRow);
+                    return true;
+                }
+                string ownerName = ownerType.Module.GetTypeName(ownerType.Token);
+                foreach (var m in AllModules)
+                {
+                    if (m.ExtensionConstsByTargetName.TryGetValue((ownerName, constName), out var extRows) && extRows.Count > 0)
+                    {
+                        resolved = new ResolvedConst(m, extRows[0]);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryFindConcreteConstViaConformance(
+        ResolvedType concreteType,
+        ResolvedConst traitConst,
+        string traitConstName,
+        out ResolvedConst resolved)
+    {
+        resolved = default;
+        string concreteName = concreteType.Module.GetTypeName(concreteType.Token);
+        string traitOwnerName = traitConst.Row.Owner.Table == TableId.TypeDef
+            ? traitConst.Module.GetTypeName(traitConst.Row.Owner)
+            : string.Empty;
+
+        foreach (var mod in AllModules)
+        {
+            if (!mod.Meta.HasTable(TableId.TraitConformance) || !mod.Meta.HasTable(TableId.ConformanceMemberMap))
+                continue;
+            var confs = mod.Meta.GetTableWithSentinel<TraitConformanceRow>(TableId.TraitConformance);
+            int count = mod.Meta.TraitConformances.Length;
+            bool hasSent = confs.Length > count;
+            var maps = mod.Meta.ConformanceMemberMaps;
+
+            for (int ci = 0; ci < count; ci++)
+            {
+                var conf = confs[ci];
+                if (conf.TargetTypeBlob == 0)
+                    continue;
+                string targetName = mod.ExtractExtensionTargetNameFromBlob(conf.TargetTypeBlob);
+                if (!string.Equals(targetName, concreteName, StringComparison.Ordinal))
+                    continue;
+                if (!string.IsNullOrEmpty(traitOwnerName))
+                {
+                    string confTraitName = mod.GetTypeName(conf.TraitToken);
+                    if (!string.Equals(confTraitName, traitOwnerName, StringComparison.Ordinal))
+                        continue;
+                }
+
+                uint start = conf.FirstMemberMap;
+                uint end = hasSent ? confs[ci + 1].FirstMemberMap : (uint)maps.Length;
+                for (uint mi = start; mi < end && mi < (uint)maps.Length; mi++)
+                {
+                    var mm = maps[(int)mi];
+                    if (mm.TraitMemberToken.Table is not (TableId.ConstDef or TableId.MemberRef))
+                        continue;
+                    if (!TryResolveConst(mod, mm.TraitMemberToken, out var mappedTraitConst))
+                        continue;
+                    string mappedName = mappedTraitConst.Module.GetString(mappedTraitConst.Row.NameStr);
+                    if (!string.Equals(mappedName, traitConstName, StringComparison.Ordinal))
+                        continue;
+                    if (TryResolveConst(mod, mm.ConcreteMemberToken, out resolved))
+                        return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>

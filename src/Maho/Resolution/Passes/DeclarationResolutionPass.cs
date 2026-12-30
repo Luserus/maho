@@ -28,7 +28,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     private Symbol? currentTypeSymbol;
     private SymbolHandle currentTypeHandle;
     private readonly HashSet<SyntaxNode> resolvedBodies = [];
-    private readonly Dictionary<(TypeSyntax, Scope, bool, bool, AliasAllowance), TypeRef> resolvedTypes = [];
+    private readonly Dictionary<TypeSyntax, (TypeRef Type, Scope Scope, byte Flags)> resolvedTypesFast = [];
+    private Dictionary<(TypeSyntax, Scope, byte), TypeRef>? resolvedTypesOverflow;
     private readonly HashSet<VariableDeclarator> resolvedDeclarators = [];
     private readonly HashSet<AliasSymbol> resolvingAliases = [];
     private readonly HashSet<ParameterSymbol> resolvedParameters = [];
@@ -47,7 +48,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     {
         this.context = context;
         resolvedBodies.Clear();
-        resolvedTypes.Clear();
+        resolvedTypesFast.Clear();
+        resolvedTypesOverflow?.Clear();
         resolvedDeclarators.Clear();
         resolvingAliases.Clear();
         resolvedParameters.Clear();
@@ -83,10 +85,20 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     {
         this.context = context;
         resolvedBodies.Clear();
-        resolvedTypes.Clear();
+        resolvedTypesFast.Clear();
+        resolvedTypesOverflow?.Clear();
         resolvedDeclarators.Clear();
         resolvedParameters.Clear();
         resolvedVariableAttributes.Clear();
+
+        // Pre-size core AST dictionaries once per project to avoid repeated resize Entry[] copies.
+        int declEstimate = context.TypeSymbols.Count * 8 + context.FunctionSymbols.Count * 6 + context.FieldSymbols.Count * 2 + context.ParameterSymbols.Count * 2;
+        if (declEstimate > 64)
+        {
+            resolvedTypesFast.EnsureCapacity(declEstimate);
+            context.ResolvedTree.EnsureCapacity(declEstimate * 2);
+            context.EnsureExpressionTypeCapacity(declEstimate);
+        }
 
         for (int i = 0; i < context.AttributeSymbols.Count; i++)
         {
@@ -308,22 +320,47 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             profiler.Measure("Decl.LinearizeAndDeduplicateAllBases", "decl", LinearizeAndDeduplicateAllBases);
             profiler.Measure("Decl.ValidateAllLifecycleOperatorCombinations", "decl", ValidateAllLifecycleOperatorCombinations);
             profiler.Measure("Decl.SynthesizeImplicitTransferConformances", "decl", SynthesizeImplicitTransferConformances);
-            profiler.Measure("Decl.ValidateTypeLayoutsAndSizedness", "decl", ValidateTypeLayoutsAndSizedness);
             profiler.Measure("Decl.ValidateAllowManagedBoundaries", "decl", ValidateAllowManagedBoundaries);
-            profiler.Measure("Decl.CheckDuplicateAndPartialFunctions", "decl", CheckDuplicateAndPartialFunctions);
-            profiler.Measure("Decl.CheckDuplicateVariables", "decl", CheckDuplicateVariables);
-            profiler.Measure("Decl.CheckDuplicateProperties", "decl", CheckDuplicateProperties);
             profiler.Measure("Decl.ValidateModuleConformanceUniqueness", "decl", ValidateModuleConformanceUniqueness);
             profiler.Measure("Decl.SynthesizeDerivedConformances", "decl", SynthesizeDerivedConformances);
             profiler.Measure("Decl.FlushDeferredGenericConstraintChecks", "decl", FlushDeferredGenericConstraintChecks);
-            profiler.Measure("Decl.ValidateTraitImplementations", "decl", ValidateTraitImplementations);
-            profiler.Measure("Decl.ValidateConstructorBaseInitializers", "decl", ValidateConstructorBaseInitializers);
-            profiler.Measure("Decl.ValidateModifiers", "decl", ValidateModifiers);
-            profiler.Measure("Decl.ValidateMethodOverrides", "decl", ValidateMethodOverrides);
-            profiler.Measure("Decl.ValidateGenericParameterDefaults", "decl", ValidateGenericParameterDefaults);
-            profiler.Measure("Decl.ValidateMainEntryPoints", "decl", ValidateMainEntryPoints);
             profiler.Measure("Decl.ResolveAndValidateModuleAttributes", "decl", ResolveAndValidateModuleAttributes);
             profiler.Measure("Decl.ValidateCallingConventionsAndExports", "decl", ValidateCallingConventionsAndExports);
+
+            int diagStart = context.Diagnostics.Count;
+            if (context.TypeSymbols.Count >= 16)
+            {
+                System.Threading.Tasks.Parallel.Invoke(
+                    () => profiler.Measure("Decl.ValidateTraitImplementations", "decl", ValidateTraitImplementations),
+                    () =>
+                    {
+                        profiler.Measure("Decl.ValidateTypeLayoutsAndSizedness", "decl", ValidateTypeLayoutsAndSizedness);
+                        profiler.Measure("Decl.CheckDuplicateAndPartialFunctions", "decl", CheckDuplicateAndPartialFunctions);
+                    },
+                    () =>
+                    {
+                        profiler.Measure("Decl.CheckDuplicateVariables", "decl", CheckDuplicateVariables);
+                        profiler.Measure("Decl.CheckDuplicateProperties", "decl", CheckDuplicateProperties);
+                        profiler.Measure("Decl.ValidateModifiers", "decl", ValidateModifiers);
+                        profiler.Measure("Decl.ValidateMethodOverrides", "decl", ValidateMethodOverrides);
+                        profiler.Measure("Decl.ValidateGenericParameterDefaults", "decl", ValidateGenericParameterDefaults);
+                        profiler.Measure("Decl.ValidateMainEntryPoints", "decl", ValidateMainEntryPoints);
+                    });
+                context.Diagnostics.SortSince(diagStart);
+            }
+            else
+            {
+                profiler.Measure("Decl.ValidateTraitImplementations", "decl", ValidateTraitImplementations);
+                profiler.Measure("Decl.ValidateTypeLayoutsAndSizedness", "decl", ValidateTypeLayoutsAndSizedness);
+                profiler.Measure("Decl.CheckDuplicateAndPartialFunctions", "decl", CheckDuplicateAndPartialFunctions);
+                profiler.Measure("Decl.CheckDuplicateVariables", "decl", CheckDuplicateVariables);
+                profiler.Measure("Decl.CheckDuplicateProperties", "decl", CheckDuplicateProperties);
+                profiler.Measure("Decl.ValidateModifiers", "decl", ValidateModifiers);
+                profiler.Measure("Decl.ValidateMethodOverrides", "decl", ValidateMethodOverrides);
+                profiler.Measure("Decl.ValidateGenericParameterDefaults", "decl", ValidateGenericParameterDefaults);
+                profiler.Measure("Decl.ValidateMainEntryPoints", "decl", ValidateMainEntryPoints);
+            }
+            profiler.Measure("Decl.ValidateConstructorBaseInitializers", "decl", ValidateConstructorBaseInitializers);
         }
         else
         {
@@ -332,23 +369,49 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             LinearizeAndDeduplicateAllBases();
             ValidateAllLifecycleOperatorCombinations();
             SynthesizeImplicitTransferConformances();
-            ValidateTypeLayoutsAndSizedness();
             ValidateAllowManagedBoundaries();
-            CheckDuplicateAndPartialFunctions();
-            CheckDuplicateVariables();
-            CheckDuplicateProperties();
             ValidateModuleConformanceUniqueness();
             SynthesizeDerivedConformances();
             FlushDeferredGenericConstraintChecks();
-            ValidateTraitImplementations();
-            ValidateConstructorBaseInitializers();
-            ValidateModifiers();
-            ValidateMethodOverrides();
-            ValidateGenericParameterDefaults();
-            ValidateGenericVariancePositions();
-            ValidateMainEntryPoints();
             ResolveAndValidateModuleAttributes();
             ValidateCallingConventionsAndExports();
+
+            int diagStart = context.Diagnostics.Count;
+            if (context.TypeSymbols.Count >= 16)
+            {
+                System.Threading.Tasks.Parallel.Invoke(
+                    ValidateTraitImplementations,
+                    () =>
+                    {
+                        ValidateTypeLayoutsAndSizedness();
+                        CheckDuplicateAndPartialFunctions();
+                    },
+                    () =>
+                    {
+                        CheckDuplicateVariables();
+                        CheckDuplicateProperties();
+                        ValidateModifiers();
+                        ValidateMethodOverrides();
+                        ValidateGenericParameterDefaults();
+                        ValidateGenericVariancePositions();
+                        ValidateMainEntryPoints();
+                    });
+                context.Diagnostics.SortSince(diagStart);
+            }
+            else
+            {
+                ValidateTraitImplementations();
+                ValidateTypeLayoutsAndSizedness();
+                CheckDuplicateAndPartialFunctions();
+                CheckDuplicateVariables();
+                CheckDuplicateProperties();
+                ValidateModifiers();
+                ValidateMethodOverrides();
+                ValidateGenericParameterDefaults();
+                ValidateGenericVariancePositions();
+                ValidateMainEntryPoints();
+            }
+            ValidateConstructorBaseInitializers();
         }
     }
 
@@ -440,7 +503,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         symbol.Attributes = ResolveAttributes(syntax.Attributes, symbol.EnclosingScope);
         symbol.BaseTypes = ResolveBaseTypes(syntax.Base, scope, ownerHandle, symbol.Name.Text, isExtension: false, ownerSelfType);
         ApplyImplicitBases(ownerHandle, symbol, syntax);
-        ValidateCallableImplementation(symbol.BaseTypes, ownerHandle, symbol.Name.Text, syntax.Name.GetSpan() ?? default, syntax.GetSource());
+        ValidateCallableImplementation(symbol.BaseTypes, ownerHandle, symbol, syntax);
 
         ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ownerHandle);
         ResolveGenericParameterDeclarations(syntax.Name, symbol.GenericParameters, scope);
@@ -493,11 +556,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 continue;
 
             var unwrappedBaseH = context.UnwrapAlias(rawBaseH);
-            (bool isTypeSym, TypeKind baseKind, TypeFlags baseFlags, string baseDisplayName, TextSpan? baseDeclSpan, SourceText? baseDeclSource) = context.GetSymbol(unwrappedBaseH) switch
-            {
-                TypeSymbol ts => (true, ts.TypeKind, ts.Flags, ts.Name.Text, ts.Syntax?.Name.GetSpan(), ts.Syntax?.GetSource()),
-                _ => (false, TypeKind.Struct, TypeFlags.None, "", (TextSpan?)null, (SourceText?)null)
-            };
+            var baseTypeSym = context.GetSymbol(unwrappedBaseH) as TypeSymbol;
+            bool isTypeSym = baseTypeSym is not null;
+            TypeKind baseKind = baseTypeSym?.TypeKind ?? TypeKind.Struct;
+            TypeFlags baseFlags = baseTypeSym?.Flags ?? TypeFlags.None;
 
             if (!isExtension && isOwnerTypeSym && !isOwnerTrait && isTypeSym && baseKind != TypeKind.Trait)
             {
@@ -507,7 +569,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                         item.Type.GetSpan() ?? default,
                         ownerName,
                         "class",
-                        baseDisplayName,
+                        baseTypeSym!.Name.Text,
                         baseKind.ToString().ToLowerInvariant(),
                         item.GetSource());
                     continue;
@@ -527,7 +589,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                             item.Type.GetSpan() ?? default,
                             ownerName,
                             ownerKind.ToString().ToLowerInvariant(),
-                            baseDisplayName,
+                            baseTypeSym!.Name.Text,
                             "class",
                             item.GetSource());
                         continue;
@@ -546,12 +608,12 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 {
                     context.Diagnostics.ReportCannotDeriveFromSealedOrClosedType(
                         item.Type.GetSpan() ?? default,
-                        baseDisplayName,
+                        baseTypeSym!.Name.Text,
                         baseKind,
                         isClosed: isClosedCrossModuleViolation,
                         item.GetSource(),
-                        baseDeclSpan,
-                        baseDeclSource);
+                        baseTypeSym.Syntax?.Name.GetSpan(),
+                        baseTypeSym.Syntax?.GetSource());
                     continue;
                 }
             }
@@ -573,6 +635,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
                 if (ownerIsManaged && !baseIsManagedTrait)
                 {
+                    string baseDisplayName = baseTypeSym!.Name.Text;
                     context.Diagnostics.ReportManagedTraitSegregationError(
                         item.Type.GetSpan() ?? default,
                         $"managed type '{ownerName}' cannot implement unmanaged trait '{baseDisplayName}'",
@@ -584,6 +647,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
                 if (!isExtension && isOwnerTrait && !ownerIsManaged && baseIsManagedTrait)
                 {
+                    string baseDisplayName = baseTypeSym!.Name.Text;
                     context.Diagnostics.ReportManagedTraitSegregationError(
                         item.Type.GetSpan() ?? default,
                         $"unmanaged trait '{ownerName}' cannot inherit from managed trait '{baseDisplayName}'",
@@ -861,18 +925,45 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// </summary>
     private void ValidateAllLifecycleOperatorCombinations()
     {
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyIntrinsicH);
+        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveIntrinsicH);
+
+        var confsByTarget = new Dictionary<SymbolHandle, List<SymbolHandle>>();
+        for (int ci = 0; ci < context.Conformances.Count; ci++)
+        {
+            var conf = context.Conformances[ci];
+            if (conf.InheritedFromTypeHandle is not null || conf.TargetType.Handle is not { } cth)
+                continue;
+            var uTarget = context.UnwrapAlias(cth);
+            if (!confsByTarget.TryGetValue(uTarget, out var list))
+            {
+                list = [];
+                confsByTarget[uTarget] = list;
+            }
+            list.Add(context.UnwrapAlias(conf.TraitHandle));
+        }
+
+        var directTraits = new List<SymbolHandle>();
+        var seenIface = new HashSet<SymbolHandle>();
         for (int i = 0; i < context.TypeSymbols.Count; i++)
         {
             var type = context.TypeSymbols[i];
             if (type.Syntax is { } syn && type.TypeKind is not (TypeKind.Trait or TypeKind.Class))
             {
+                directTraits.Clear();
+                seenIface.Clear();
                 ValidateTypeLifecycleCombinations(
                     type.BaseTypes,
                     type.LinearizedBases,
                     context.MakeHandle(TableId.TypeDef, i),
                     type.Name.Text,
                     syn.Name.GetSpan() ?? default,
-                    syn.GetSource());
+                    syn.GetSource(),
+                    copyIntrinsicH,
+                    moveIntrinsicH,
+                    confsByTarget,
+                    directTraits,
+                    seenIface);
             }
         }
     }
@@ -887,17 +978,17 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         SymbolHandle typeHandle,
         string typeName,
         TextSpan span,
-        SourceText? source)
+        SourceText? source,
+        SymbolHandle copyIntrinsicH,
+        SymbolHandle moveIntrinsicH,
+        Dictionary<SymbolHandle, List<SymbolHandle>> confsByTarget,
+        List<SymbolHandle> directTraits,
+        HashSet<SymbolHandle> seenIface)
     {
-        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Copy, out var copyIntrinsicH);
-        context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Move, out var moveIntrinsicH);
-
         bool declaresDestructor = false;
         bool declaresCopy = false;
         bool declaresMove = false;
 
-        var directTraits = new List<SymbolHandle>();
-        var seenIface = new HashSet<SymbolHandle>();
         void CollectDirectTraits(TypeRef bt)
         {
             if (!bt.IsResolved || bt.Handle is not { } bh)
@@ -913,22 +1004,20 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 TypeSymbol ts => ts.BaseTypes,
                 _ => []
             };
-            foreach (var nb in next)
-                CollectDirectTraits(nb);
+            for (int ni = 0; ni < next.Count; ni++)
+                CollectDirectTraits(next[ni]);
         }
 
-        foreach (var baseType in directBases)
-            CollectDirectTraits(baseType);
+        for (int bi = 0; bi < directBases.Count; bi++)
+            CollectDirectTraits(directBases[bi]);
 
         // Also check direct conformances (e.g., extensions implementing Copy on this type)
         var unwrappedTypeH = context.UnwrapAlias(typeHandle);
-        foreach (var conf in context.Conformances)
+        if (confsByTarget.TryGetValue(unwrappedTypeH, out var targetTraits))
         {
-            if (conf.InheritedFromTypeHandle is not null)
-                continue;
-            if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == unwrappedTypeH)
+            for (int ti = 0; ti < targetTraits.Count; ti++)
             {
-                var cih = context.UnwrapAlias(conf.TraitHandle);
+                var cih = targetTraits[ti];
                 if (HasOperatorOnTrait(cih, OperatorKind.Destructor) || HasOperatorOnTrait(cih, OperatorKind.Finalizer))
                     declaresDestructor = true;
                 else if (HasOperatorOnTrait(cih, OperatorKind.Move) || (moveIntrinsicH != default && cih == moveIntrinsicH))
@@ -1013,6 +1102,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             return;
 
         var classifier = new Ownership.OwnershipTypeClassifier(context);
+        var ownConfs = new List<TraitConformance>();
 
         void TrySynthesizeForType(Symbol sym, SymbolHandle typeHandle, TypeKind kind, IReadOnlyList<SymbolHandle> gps)
         {
@@ -1025,10 +1115,21 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 return;
 
             var selfRef = BuildSelfTypeRef(unwrapped, sym.Name.Text, gps);
-            var ownConfs = new List<TraitConformance>();
+            ownConfs.Clear();
             context.CollectConformancesForTarget(unwrapped, ownConfs);
-            bool hasExplicitCopy = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.TraitHandle) == copyH);
-            bool hasExplicitMove = ownConfs.Any(c => !c.IsExtension && context.UnwrapAlias(c.TraitHandle) == moveH);
+            bool hasExplicitCopy = false;
+            bool hasExplicitMove = false;
+            for (int ci = 0; ci < ownConfs.Count; ci++)
+            {
+                var c = ownConfs[ci];
+                if (c.IsExtension)
+                    continue;
+                var traitH = context.UnwrapAlias(c.TraitHandle);
+                if (traitH == copyH)
+                    hasExplicitCopy = true;
+                else if (traitH == moveH)
+                    hasExplicitMove = true;
+            }
 
             bool hasUnconditionalMove = classifier.HasExplicitLifecycle(selfRef);
             if (gps.Count > 0 && !hasUnconditionalMove)
@@ -1073,7 +1174,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// <summary>
     /// Validates that <c>Function</c> and <c>Method</c> types implement the <c>Callable</c> operator trait.
     /// </summary>
-    private void ValidateCallableImplementation(IReadOnlyList<TypeRef> baseTypes, SymbolHandle typeHandle, string typeName, TextSpan span, SourceText? source)
+    private void ValidateCallableImplementation(IReadOnlyList<TypeRef> baseTypes, SymbolHandle typeHandle, TypeSymbol symbol, TypeDeclaration syntax)
     {
         bool isFunction = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Function, out var fnH) && typeHandle == fnH;
         bool isMethod = context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Method, out var delH) && typeHandle == delH;
@@ -1093,7 +1194,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (!implementsCallable)
         {
             string intrinsicKind = isMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function;
-            context.Diagnostics.ReportIntrinsicAbiMismatch(span, typeName, intrinsicKind, "must implement an operator trait marked with [OperatorFunction(\"Callable\")]", source);
+            context.Diagnostics.ReportIntrinsicAbiMismatch(syntax.Name.GetSpan() ?? default, symbol.Name.Text, intrinsicKind, "must implement an operator trait marked with [OperatorFunction(\"Callable\")]", syntax.GetSource());
         }
     }
 
@@ -1553,8 +1654,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     internal static bool IsManagedHandle(ResolutionContext context, SymbolHandle handle, HashSet<SymbolHandle>? visited = null)
     {
         var unwrapped = context.UnwrapAlias(handle);
-        visited ??= [];
-        if (!visited.Add(unwrapped))
+        if (visited is not null && !visited.Add(unwrapped))
             return false;
 
         return context.GetSymbol(unwrapped) switch

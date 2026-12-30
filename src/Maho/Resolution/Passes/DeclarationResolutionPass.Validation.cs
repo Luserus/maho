@@ -427,7 +427,8 @@ internal sealed partial class DeclarationResolutionPass
     private void CheckDuplicateAndPartialFunctions()
     {
         // 1. Top-level functions
-        var topGroups = new Dictionary<(NamespaceTrieNode?, SymbolPart), List<FunctionSignatureInfo>>();
+        var topFirst = new Dictionary<(NamespaceTrieNode?, SymbolPart), FunctionSignatureInfo>();
+        Dictionary<(NamespaceTrieNode?, SymbolPart), List<FunctionSignatureInfo>>? topDuplicates = null;
 
         foreach (var fn in context.FunctionSymbols)
         {
@@ -435,21 +436,29 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
 
             var key = (fn.ContainingNamespace, fn.Name);
+            var info = new FunctionSignatureInfo(fn, fn.Flags, fn.Syntax, fn.GenericParameters, fn.Parameters, fn.ReturnType);
 
-            if (!topGroups.TryGetValue(key, out var list))
+            if (topFirst.TryAdd(key, info))
+                continue;
+
+            topDuplicates ??= [];
+            if (!topDuplicates.TryGetValue(key, out var list))
             {
-                list = [];
-                topGroups[key] = list;
+                list = [topFirst[key]];
+                topDuplicates[key] = list;
             }
-
-            list.Add(new FunctionSignatureInfo(fn, fn.Flags, fn.Syntax, fn.GenericParameters, fn.Parameters, fn.ReturnType));
+            list.Add(info);
         }
 
-        foreach (var (_, group) in topGroups)
-            ValidateFunctionSignatureGroup(group);
+        if (topDuplicates is not null)
+        {
+            foreach (var (_, group) in topDuplicates)
+                ValidateFunctionSignatureGroup(group);
+        }
 
         // 2. Member & Local methods
-        var methodGroups = new Dictionary<(Scope, SymbolPart, SymbolName?), List<FunctionSignatureInfo>>();
+        var methodFirst = new Dictionary<(Scope, SymbolPart, SymbolName?), FunctionSignatureInfo>();
+        Dictionary<(Scope, SymbolPart, SymbolName?), List<FunctionSignatureInfo>>? methodDuplicates = null;
 
         foreach (var m in context.FunctionSymbols)
         {
@@ -457,18 +466,25 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
 
             var key = (m.EnclosingScope, m.Name, m.ExplicitTraitName);
+            var info = new FunctionSignatureInfo(m, m.Flags, m.Syntax, m.GenericParameters, m.Parameters, m.ReturnType);
 
-            if (!methodGroups.TryGetValue(key, out var list))
+            if (methodFirst.TryAdd(key, info))
+                continue;
+
+            methodDuplicates ??= [];
+            if (!methodDuplicates.TryGetValue(key, out var list))
             {
-                list = [];
-                methodGroups[key] = list;
+                list = [methodFirst[key]];
+                methodDuplicates[key] = list;
             }
-
-            list.Add(new FunctionSignatureInfo(m, m.Flags, m.Syntax, m.GenericParameters, m.Parameters, m.ReturnType));
+            list.Add(info);
         }
 
-        foreach (var (_, group) in methodGroups)
-            ValidateFunctionSignatureGroup(group);
+        if (methodDuplicates is not null)
+        {
+            foreach (var (_, group) in methodDuplicates)
+                ValidateFunctionSignatureGroup(group);
+        }
     }
 
     /// <summary>
@@ -489,8 +505,6 @@ internal sealed partial class DeclarationResolutionPass
             if (!hasReceiverA)
                 continue;
 
-            var nonReceiverA = fnA.Parameters.Skip(1).ToList();
-
             for (int j = i + 1; j < group.Count; j++)
             {
                 var fnB = group[j];
@@ -499,9 +513,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (!hasReceiverB)
                     continue;
 
-                var nonReceiverB = fnB.Parameters.Skip(1).ToList();
-
-                if (SignaturesMatch(fnA.GenericParameters, nonReceiverA, fnB.GenericParameters, nonReceiverB))
+                if (SignaturesMatch(fnA.GenericParameters, fnA.Parameters, 1, fnB.GenericParameters, fnB.Parameters, 1))
                 {
                     var recvA = context.GetParameterSymbol(fnA.Parameters[0])?.Syntax?.Declarator.ReceiverKind;
                     var recvB = context.GetParameterSymbol(fnB.Parameters[0])?.Syntax?.Declarator.ReceiverKind;
@@ -611,8 +623,17 @@ internal sealed partial class DeclarationResolutionPass
 
                     if (fnName == "Main")
                     {
-                        var earlierInSameFile = subGroup.Take(i).FirstOrDefault(prev => prev.Syntax?.GetSource() == redecl.Syntax?.GetSource());
-                        if (earlierInSameFile.Symbol is null)
+                        bool foundEarlierInSameFile = false;
+                        var redeclSource = redecl.Syntax?.GetSource();
+                        for (int k = 0; k < i; k++)
+                        {
+                            if (subGroup[k].Syntax?.GetSource() == redeclSource)
+                            {
+                                foundEarlierInSameFile = true;
+                                break;
+                            }
+                        }
+                        if (!foundEarlierInSameFile)
                         {
                             // First declaration of 'Main' in this file; multi-file Main is disambiguated by ValidateMainEntryPoints.
                             continue;
@@ -674,18 +695,23 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>Determines whether two function signatures have the same generic arity and matching parameter types.</summary>
-    private bool SignaturesMatch(IReadOnlyList<SymbolHandle> genericParamsA, List<SymbolHandle> paramsA, IReadOnlyList<SymbolHandle> genericParamsB, List<SymbolHandle> paramsB)
+    private bool SignaturesMatch(IReadOnlyList<SymbolHandle> genericParamsA, List<SymbolHandle> paramsA, IReadOnlyList<SymbolHandle> genericParamsB, List<SymbolHandle> paramsB) =>
+        SignaturesMatch(genericParamsA, paramsA, 0, genericParamsB, paramsB, 0);
+
+    private bool SignaturesMatch(IReadOnlyList<SymbolHandle> genericParamsA, List<SymbolHandle> paramsA, int skipA, IReadOnlyList<SymbolHandle> genericParamsB, List<SymbolHandle> paramsB, int skipB)
     {
         if (genericParamsA.Count != genericParamsB.Count)
             return false;
 
-        if (paramsA.Count != paramsB.Count)
+        int countA = paramsA.Count - skipA;
+        int countB = paramsB.Count - skipB;
+        if (countA != countB)
             return false;
 
-        for (int i = 0; i < paramsA.Count; i++)
+        for (int i = 0; i < countA; i++)
         {
-            var paramA = context.ParameterSymbols[paramsA[i].RowIndex];
-            var paramB = context.ParameterSymbols[paramsB[i].RowIndex];
+            var paramA = context.ParameterSymbols[paramsA[skipA + i].RowIndex];
+            var paramB = context.ParameterSymbols[paramsB[skipB + i].RowIndex];
 
             if (!ParameterTypesMatch(paramA.Type, genericParamsA, paramB.Type, genericParamsB, paramA.Syntax, paramB.Syntax))
                 return false;
@@ -782,9 +808,7 @@ internal sealed partial class DeclarationResolutionPass
                 (OptionalSemanticType oA, OptionalSemanticType oB) =>
                     ParameterTypesMatch(oA.ElementType, genericParamsA, oB.ElementType, genericParamsB, null, null),
                 (TupleSemanticType tA, TupleSemanticType tB) when tA.Elements.Count == tB.Elements.Count =>
-                    tA.Elements.Zip(tB.Elements).All(pair =>
-                        ParameterTypesMatch(pair.First.Type, genericParamsA, pair.Second.Type, genericParamsB, null, null) &&
-                        string.Equals(pair.First.Name, pair.Second.Name, StringComparison.Ordinal)),
+                    TupleParameterTypesMatch(tA, genericParamsA, tB, genericParamsB),
                 (AliasSemanticType alA, AliasSemanticType alB) =>
                     alA.IsMutable == alB.IsMutable && ParameterTypesMatch(alA.TargetType, genericParamsA, alB.TargetType, genericParamsB, null, null),
                 _ => unwrappedA.Equals(unwrappedB)
@@ -799,41 +823,56 @@ internal sealed partial class DeclarationResolutionPass
             return targetA == targetB;
         }
 
-        if (syntaxA?.Declarator.Type is { } sTypeA && syntaxB?.Declarator.Type is { } sTypeB)
+        if (syntaxA?.Declarator.Type is { } sTypeA && syntaxB?.Declarator.Type is { } sTypeB &&
+            sTypeA.GetSpan() is { } spA && sTypeA.GetSource() is { } srcA &&
+            sTypeB.GetSpan() is { } spB && sTypeB.GetSource() is { } srcB)
         {
-            var textA = sTypeA.GetSpan() is { } spA && sTypeA.GetSource() is { } srcA ? srcA.ToString(spA) : null;
-            var textB = sTypeB.GetSpan() is { } spB && sTypeB.GetSource() is { } srcB ? srcB.ToString(spB) : null;
-
-            if (textA != null && textB != null)
-                return string.Equals(textA, textB, StringComparison.Ordinal);
+            return srcA.AsSpan(spA).SequenceEqual(srcB.AsSpan(spB));
         }
 
         return typeA == typeB;
+    }
+
+    private bool TupleParameterTypesMatch(TupleSemanticType tA, IReadOnlyList<SymbolHandle> genericParamsA, TupleSemanticType tB, IReadOnlyList<SymbolHandle> genericParamsB)
+    {
+        for (int i = 0; i < tA.Elements.Count; i++)
+        {
+            if (!ParameterTypesMatch(tA.Elements[i].Type, genericParamsA, tB.Elements[i].Type, genericParamsB, null, null) ||
+                !string.Equals(tA.Elements[i].Name, tB.Elements[i].Name, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>Checks for duplicate declarations among globals, fields, parameters, and same-scope local variables (allowing inner-block shadowing).</summary>
     private void CheckDuplicateVariables()
     {
         // 1. Global variables
-        var globalGroups = new Dictionary<(NamespaceTrieNode?, SymbolPart), List<GlobalVariableSymbol>>();
+        var globalFirst = new Dictionary<(NamespaceTrieNode?, SymbolPart), GlobalVariableSymbol>();
+        Dictionary<(NamespaceTrieNode?, SymbolPart), List<GlobalVariableSymbol>>? globalDuplicates = null;
         foreach (var global in context.GlobalVariableSymbols)
         {
             if (global.Name.IsWildcard)
                 continue;
-            AddToGroup(globalGroups, (global.ContainingNamespace, global.Name), global);
+            AddToDuplicateGroup(globalFirst, ref globalDuplicates, (global.ContainingNamespace, global.Name), global);
         }
-        ReportDuplicateGroupList(globalGroups.Values, static (v, pass) => (pass.GetVariableIdentifierSpan(v.Syntax, v.Name), v.Syntax?.GetSource()), static v => v.Name);
+        if (globalDuplicates is not null)
+            ReportDuplicateGroupList(globalDuplicates.Values, static (v, pass) => (pass.GetVariableIdentifierSpan(v.Syntax, v.Name), v.Syntax?.GetSource()), static v => v.Name);
 
         // 2. Fields in product types
-        var fieldGroups = new Dictionary<(SymbolHandle?, SymbolPart), List<FieldSymbol>>();
-        var variadicPacksByParent = new Dictionary<SymbolHandle, List<FieldSymbol>>();
+        var fieldFirst = new Dictionary<(SymbolHandle?, SymbolPart), FieldSymbol>();
+        Dictionary<(SymbolHandle?, SymbolPart), List<FieldSymbol>>? fieldDuplicates = null;
+        Dictionary<SymbolHandle, List<FieldSymbol>>? variadicPacksByParent = null;
         foreach (var field in context.FieldSymbols)
         {
             if (field.Name.IsWildcard)
                 continue;
-            AddToGroup(fieldGroups, (field.Parent, field.Name), field);
+            AddToDuplicateGroup(fieldFirst, ref fieldDuplicates, (field.Parent, field.Name), field);
             if (field.IsVariadicPack && field.Parent is { } parentH)
             {
+                variadicPacksByParent ??= [];
                 if (!variadicPacksByParent.TryGetValue(parentH, out var packs))
                 {
                     packs = [];
@@ -842,62 +881,66 @@ internal sealed partial class DeclarationResolutionPass
                 packs.Add(field);
             }
         }
-        ReportDuplicateGroupList(fieldGroups.Values, static (v, pass) => (pass.GetVariableIdentifierSpan(v.Syntax, v.Name), v.Syntax?.GetSource()), static v => v.Name);
+        if (fieldDuplicates is not null)
+            ReportDuplicateGroupList(fieldDuplicates.Values, static (v, pass) => (pass.GetVariableIdentifierSpan(v.Syntax, v.Name), v.Syntax?.GetSource()), static v => v.Name);
 
-        foreach (var (parentH, packs) in variadicPacksByParent)
+        if (variadicPacksByParent is not null)
         {
-            var unwrappedParent = context.UnwrapAlias(parentH);
-            if (context.GetSymbol(unwrappedParent) is not { } parentSym)
-                continue;
-
-            var parentScope = GetOwnedScope(unwrappedParent, parentSym);
-            foreach (var sym in parentScope.Symbols.Values)
+            foreach (var (parentH, packs) in variadicPacksByParent)
             {
-                if (sym is not (FieldSymbol or PropertySymbol) || sym.Name.IsWildcard)
-                    continue;
-                if (sym is FieldSymbol fs && fs.IsVariadicPack)
+                var unwrappedParent = context.UnwrapAlias(parentH);
+                if (context.GetSymbol(unwrappedParent) is not { } parentSym)
                     continue;
 
-                var symName = sym.Name.Text;
-                foreach (var pack in packs)
+                var parentScope = GetOwnedScope(unwrappedParent, parentSym);
+                foreach (var sym in parentScope.Symbols.Values)
                 {
-                    var packName = pack.Name.Text;
-                    if (!IsPositiveUnpackedSuffix(symName, packName))
+                    if (sym is not (FieldSymbol or PropertySymbol) || sym.Name.IsWildcard)
+                        continue;
+                    if (sym is FieldSymbol fs && fs.IsVariadicPack)
                         continue;
 
-                    (TextSpan conflictSpan, SourceText? conflictSource) = sym switch
+                    var symName = sym.Name.Text;
+                    foreach (var pack in packs)
                     {
-                        FieldSymbol cf => (GetVariableIdentifierSpan(cf.Syntax, cf.Name), cf.Syntax?.GetSource()),
-                        PropertySymbol cp => (cp.Syntax?.Identifier.GetSpan() ?? cp.Syntax?.GetSpan() ?? default, cp.Syntax?.GetSource()),
-                        FunctionSymbol cm => (cm.Syntax?.Signature.Identifier.GetSpan() ?? cm.Syntax?.GetSpan() ?? default, cm.Syntax?.GetSource()),
-                        _ => (default, null)
-                    };
-                    var packSpan = GetVariableIdentifierSpan(pack.Syntax, pack.Name);
-                    context.Diagnostics.ReportVariadicFieldNameConflict(
-                        conflictSpan,
-                        symName,
-                        packName,
-                        packSpan,
-                        conflictSource,
-                        pack.Syntax?.GetSource());
+                        var packName = pack.Name.Text;
+                        if (!IsPositiveUnpackedSuffix(symName, packName))
+                            continue;
+
+                        (TextSpan conflictSpan, SourceText? conflictSource) = sym switch
+                        {
+                            FieldSymbol cf => (GetVariableIdentifierSpan(cf.Syntax, cf.Name), cf.Syntax?.GetSource()),
+                            PropertySymbol cp => (cp.Syntax?.Identifier.GetSpan() ?? cp.Syntax?.GetSpan() ?? default, cp.Syntax?.GetSource()),
+                            FunctionSymbol cm => (cm.Syntax?.Signature.Identifier.GetSpan() ?? cm.Syntax?.GetSpan() ?? default, cm.Syntax?.GetSource()),
+                            _ => (default, null)
+                        };
+                        var packSpan = GetVariableIdentifierSpan(pack.Syntax, pack.Name);
+                        context.Diagnostics.ReportVariadicFieldNameConflict(
+                            conflictSpan,
+                            symName,
+                            packName,
+                            packSpan,
+                            conflictSource,
+                            pack.Syntax?.GetSource());
+                    }
                 }
             }
         }
 
         // 3. Parameters and same-scope local variables (inner block scopes may still shadow outer blocks)
-        var firstParamByScope = new Dictionary<(Scope, SymbolPart), ParameterSymbol>();
-        var paramGroups = new Dictionary<(Scope, SymbolPart), List<ParameterSymbol>>();
+        var firstParamByScope = new Dictionary<(Scope, SymbolPart), ParameterSymbol>(context.ParameterSymbols.Count);
+        Dictionary<(Scope, SymbolPart), List<ParameterSymbol>>? paramDuplicates = null;
         foreach (var param in context.ParameterSymbols)
         {
             if (param.Name.IsWildcard || param.EnclosingScope.IsSink || (param.IsReceiver && param.Syntax is null))
                 continue;
-            var key = (param.EnclosingScope, param.Name);
-            firstParamByScope.TryAdd(key, param);
-            AddToGroup(paramGroups, key, param);
+            AddToDuplicateGroup(firstParamByScope, ref paramDuplicates, (param.EnclosingScope, param.Name), param);
         }
-        ReportDuplicateGroupList(paramGroups.Values, static (p, pass) => (pass.GetParameterIdentifierSpan(p), p.Syntax?.GetSource()), static p => p.Name);
+        if (paramDuplicates is not null)
+            ReportDuplicateGroupList(paramDuplicates.Values, static (p, pass) => (pass.GetParameterIdentifierSpan(p), p.Syntax?.GetSource()), static p => p.Name);
 
-        var localGroups = new Dictionary<(Scope, SymbolPart), List<LocalVariableSymbol>>();
+        var localFirst = new Dictionary<(Scope, SymbolPart), LocalVariableSymbol>();
+        Dictionary<(Scope, SymbolPart), List<LocalVariableSymbol>>? localDuplicates = null;
         foreach (var local in context.LocalVariableSymbols)
         {
             if (local.Name.IsWildcard || local.EnclosingScope.IsSink)
@@ -917,21 +960,32 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
             }
 
-            AddToGroup(localGroups, key, local);
+            AddToDuplicateGroup(localFirst, ref localDuplicates, key, local);
         }
-        ReportDuplicateGroupList(localGroups.Values, static (lv, pass) =>
+        if (localDuplicates is not null)
         {
-            var sp = pass.GetLocalVariableIdentifierSpan(lv, out var src);
-            return (sp, src);
-        }, static lv => lv.Name);
+            ReportDuplicateGroupList(localDuplicates.Values, static (lv, pass) =>
+            {
+                var sp = pass.GetLocalVariableIdentifierSpan(lv, out var src);
+                return (sp, src);
+            }, static lv => lv.Name);
+        }
     }
 
-    private static void AddToGroup<TKey, TVal>(Dictionary<TKey, List<TVal>> groups, TKey key, TVal value) where TKey : notnull
+    private static void AddToDuplicateGroup<TKey, TVal>(
+        Dictionary<TKey, TVal> first,
+        ref Dictionary<TKey, List<TVal>>? duplicates,
+        TKey key,
+        TVal value) where TKey : notnull
     {
-        if (!groups.TryGetValue(key, out var list))
+        if (first.TryAdd(key, value))
+            return;
+
+        duplicates ??= [];
+        if (!duplicates.TryGetValue(key, out var list))
         {
-            list = [];
-            groups[key] = list;
+            list = [first[key]];
+            duplicates[key] = list;
         }
         list.Add(value);
     }
@@ -1550,19 +1604,29 @@ internal sealed partial class DeclarationResolutionPass
     /// Validates sizedness and layout rules across types, globals, constants, functions, methods,
     /// properties, and attributes, including literal function and method signatures.
     /// </summary>
+    private bool IsTypeSizedCached(TypeRef type, Dictionary<TypeRef, bool> sizedCache)
+    {
+        if (sizedCache.TryGetValue(type, out bool known))
+            return known;
+        bool sized = type.IsSized(context);
+        sizedCache[type] = sized;
+        return sized;
+    }
+
     private void ValidateTypeLayoutsAndSizedness()
     {
         context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedHandle);
+        var sizedCache = new Dictionary<TypeRef, bool>(Math.Min(context.TypeSymbols.Count * 2, 512));
 
         for (int ti = 0; ti < context.TypeSymbols.Count; ti++)
         {
             var type = context.TypeSymbols[ti];
-            ValidateTypeSymbolLayout(type, context.MakeHandle(EishoCodec.TableId.TypeDef, ti), sizedHandle);
+            ValidateTypeSymbolLayout(type, context.MakeHandle(EishoCodec.TableId.TypeDef, ti), sizedHandle, sizedCache);
         }
 
         foreach (var global in context.GlobalVariableSymbols)
         {
-            if (!global.Type.IsError && !global.Type.IsUnresolved && !global.Type.IsSized(context))
+            if (!global.Type.IsError && !global.Type.IsUnresolved && !IsTypeSizedCached(global.Type, sizedCache))
             {
                 var span = global.Syntax?.Type?.GetSpan() ?? global.Syntax?.GetSpan() ?? default;
                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, global.Type.ToDisplayString(context), "as a global variable", global.Syntax?.GetSource());
@@ -1571,7 +1635,7 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var constant in context.ConstantSymbols)
         {
-            if (!constant.Type.IsError && !constant.Type.IsUnresolved && !constant.Type.IsInferred && !constant.Type.IsSized(context))
+            if (!constant.Type.IsError && !constant.Type.IsUnresolved && !constant.Type.IsInferred && !IsTypeSizedCached(constant.Type, sizedCache))
             {
                 var span = constant.Syntax?.Type?.GetSpan() ?? constant.Syntax?.GetSpan() ?? default;
                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, constant.Type.ToDisplayString(context), "as a constant", constant.Syntax?.GetSource());
@@ -1580,43 +1644,41 @@ internal sealed partial class DeclarationResolutionPass
 
         foreach (var fn in context.FunctionSymbols)
         {
-            if (!fn.IsFreeFunction)
-                continue;
-            if (fn.SpecialKind is SpecialFunctionKind.Literal)
+            if (fn.IsFreeFunction)
             {
-                ValidateLiteralParameters(fn.Name.Text, fn.Parameters, fn.GenericParameters, fn.Syntax?.GetSource());
-                ValidateLiteralReturnLifetimes(fn.Name.Text, fn.ReturnType, fn.GenericParameters, null, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource());
-                if (fn.Syntax?.Signature.ArrowToken is not null)
-                    ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax.Signature.ReturnType, fn.Syntax.GetSource());
+                if (fn.SpecialKind is SpecialFunctionKind.Literal)
+                {
+                    ValidateLiteralParameters(fn.Name.Text, fn.Parameters, fn.GenericParameters, fn.Syntax?.GetSource());
+                    ValidateLiteralReturnLifetimes(fn.Name.Text, fn.ReturnType, fn.GenericParameters, null, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource());
+                    if (fn.Syntax?.Signature.ArrowToken is not null)
+                        ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax.Signature.ReturnType, fn.Syntax.GetSource(), sizedCache);
+                    else
+                        ValidateParameterListSizedness(fn.Parameters, "as a parameter", fn.Syntax?.GetSource(), sizedCache);
+                }
                 else
-                    ValidateParameterListSizedness(fn.Parameters, "as a parameter", fn.Syntax?.GetSource());
+                {
+                    ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource(), sizedCache);
+                }
             }
-            else
+            else if (fn.IsMethod || fn.IsLocal)
             {
-                ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource());
-            }
-        }
-
-        foreach (var method in context.FunctionSymbols)
-        {
-            if (!method.IsMethod && !method.IsLocal)
-                continue;
-            if (method.SpecialKind is SpecialFunctionKind.Literal)
-            {
-                if (ValidateLiteralMethodSignature(method))
-                    ValidateCallableSizedness(method.Parameters, method.ReturnType, method.Syntax?.Signature.ReturnType, method.Syntax?.GetSource());
+                if (fn.SpecialKind is SpecialFunctionKind.Literal)
+                {
+                    if (ValidateLiteralMethodSignature(fn, sizedCache))
+                        ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource(), sizedCache);
+                    else
+                        ValidateParameterListSizedness(fn.Parameters, "as a parameter", fn.Syntax?.GetSource(), sizedCache);
+                }
                 else
-                    ValidateParameterListSizedness(method.Parameters, "as a parameter", method.Syntax?.GetSource());
-            }
-            else
-            {
-                ValidateCallableSizedness(method.Parameters, method.ReturnType, method.Syntax?.Signature.ReturnType, method.Syntax?.GetSource());
+                {
+                    ValidateCallableSizedness(fn.Parameters, fn.ReturnType, fn.Syntax?.Signature.ReturnType, fn.Syntax?.GetSource(), sizedCache);
+                }
             }
         }
 
         foreach (var prop in context.PropertySymbols)
         {
-            if (!prop.Type.IsError && !prop.Type.IsUnresolved && !prop.Type.IsSized(context))
+            if (!prop.Type.IsError && !prop.Type.IsUnresolved && !IsTypeSizedCached(prop.Type, sizedCache))
             {
                 var span = prop.Syntax?.Type.GetSpan() ?? prop.Syntax?.GetSpan() ?? default;
                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, prop.Type.ToDisplayString(context), "as a property type", prop.Syntax?.GetSource());
@@ -1624,7 +1686,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         foreach (var attr in context.AttributeSymbols)
-            ValidateParameterListSizedness(attr.Parameters, "as an attribute parameter", attr.Syntax?.GetSource());
+            ValidateParameterListSizedness(attr.Parameters, "as an attribute parameter", attr.Syntax?.GetSource(), sizedCache);
 
     }
 
@@ -1632,7 +1694,7 @@ internal sealed partial class DeclarationResolutionPass
     /// Validates parameter and return-type rules for a member or extension literal method,
     /// returning whether return-type sizedness checks should proceed.
     /// </summary>
-    private bool ValidateLiteralMethodSignature(FunctionSymbol method)
+    private bool ValidateLiteralMethodSignature(FunctionSymbol method, Dictionary<TypeRef, bool> sizedCache)
     {
         var source = method.Syntax?.GetSource();
         ValidateLiteralParameters(method.Name.Text, method.Parameters, method.GenericParameters, source);
@@ -1656,7 +1718,7 @@ internal sealed partial class DeclarationResolutionPass
 
         if (method.Syntax?.Signature.ArrowToken is null)
         {
-            if (!enclosingType.IsError && !enclosingType.IsUnresolved && !enclosingType.IsSized(context))
+            if (!enclosingType.IsError && !enclosingType.IsUnresolved && !IsTypeSizedCached(enclosingType, sizedCache))
             {
                 var span = method.Syntax?.Signature.Identifier.GetSpan() ?? method.Syntax?.GetSpan() ?? default;
                 var typeDisplay = enclosingType.ToDisplayString(context);
@@ -1673,7 +1735,7 @@ internal sealed partial class DeclarationResolutionPass
         if (method.Syntax?.Signature.ArrowToken is not null)
             ValidateLiteralReturnLifetimes(method.Name.Text, method.ReturnType, method.GenericParameters, method.Parent, method.Syntax.Signature.ReturnType, source);
 
-        if (!method.ReturnType.IsError && !method.ReturnType.IsUnresolved && method.ReturnType.IsSized(context) &&
+        if (!method.ReturnType.IsError && !method.ReturnType.IsUnresolved && IsTypeSizedCached(method.ReturnType, sizedCache) &&
             enclosingTypeHandle is { } targetH && !TypeRefContainsHandle(method.ReturnType, targetH))
         {
             var span = method.Syntax?.Signature.ReturnType.GetSpan() ?? method.Syntax?.Signature.Identifier.GetSpan() ?? default;
@@ -1843,11 +1905,12 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<SymbolHandle> paramHandles,
         TypeRef returnType,
         TypeSyntax? returnSyntax,
-        SourceText? source)
+        SourceText? source,
+        Dictionary<TypeRef, bool> sizedCache)
     {
-        ValidateParameterListSizedness(paramHandles, "as a parameter", source);
+        ValidateParameterListSizedness(paramHandles, "as a parameter", source, sizedCache);
 
-        if (!returnType.IsError && !returnType.IsUnresolved && !returnType.IsSized(context))
+        if (!returnType.IsError && !returnType.IsUnresolved && !IsTypeSizedCached(returnType, sizedCache))
         {
             var span = returnSyntax?.GetSpan() ?? default;
             context.Diagnostics.ReportUnsizedTypeNotAllowed(span, returnType.ToDisplayString(context), "as a return type", returnSyntax?.GetSource() ?? source);
@@ -1858,7 +1921,8 @@ internal sealed partial class DeclarationResolutionPass
     private void ValidateParameterListSizedness(
         IReadOnlyList<SymbolHandle> paramHandles,
         string contextDescription,
-        SourceText? fallbackSource)
+        SourceText? fallbackSource,
+        Dictionary<TypeRef, bool> sizedCache)
     {
         foreach (var ph in paramHandles)
         {
@@ -1877,7 +1941,7 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
             }
 
-            if (!param.Type.IsSized(context))
+            if (!IsTypeSizedCached(param.Type, sizedCache))
             {
                 var span = param.Syntax?.Declarator.Type.GetSpan() ?? param.Syntax?.GetSpan() ?? default;
                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, param.Type.ToDisplayString(context), contextDescription, param.Syntax?.GetSource() ?? fallbackSource);
@@ -1889,7 +1953,7 @@ internal sealed partial class DeclarationResolutionPass
     /// Validates enum variant payload sizedness, static and non-tail field sizedness, <c>Sized</c> constraints
     /// on implemented traits, and single unsized-base rules for structs and classes.
     /// </summary>
-    private void ValidateTypeSymbolLayout(Symbol typeSym, SymbolHandle handle, SymbolHandle sizedHandle)
+    private void ValidateTypeSymbolLayout(Symbol typeSym, SymbolHandle handle, SymbolHandle sizedHandle, Dictionary<TypeRef, bool> sizedCache)
     {
         TypeKind kind = typeSym switch
         {
@@ -1926,7 +1990,7 @@ internal sealed partial class DeclarationResolutionPass
                         {
                             var span = param.Syntax?.Declarator.Type.GetSpan() ?? param.Syntax?.GetSpan() ?? ev.Syntax?.GetSpan() ?? default;
                             var pSrc = param.Syntax?.GetSource() ?? ev.Syntax?.GetSource();
-                            if (!param.Type.IsSized(context))
+                            if (!IsTypeSizedCached(param.Type, sizedCache))
                                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, param.Type.ToDisplayString(context), "as an enum variant payload", pSrc);
                             ValidateFieldOrVariantIsolation(param.Type, typeSym.Name.Text, param.Name.Text, isManagedAggregate, span, pSrc);
                         }
@@ -1938,7 +2002,7 @@ internal sealed partial class DeclarationResolutionPass
                         {
                             var span = f.Syntax?.Type?.GetSpan() ?? f.Syntax?.GetSpan() ?? ev.Syntax?.GetSpan() ?? default;
                             var fSrc = f.Syntax?.GetSource() ?? ev.Syntax?.GetSource();
-                            if (!f.Type.IsSized(context))
+                            if (!IsTypeSizedCached(f.Type, sizedCache))
                                 context.Diagnostics.ReportUnsizedTypeNotAllowed(span, f.Type.ToDisplayString(context), "as an enum variant payload", fSrc);
                             ValidateFieldOrVariantIsolation(f.Type, typeSym.Name.Text, f.Name.Text, isManagedAggregate, span, fSrc);
                         }
@@ -1952,7 +2016,7 @@ internal sealed partial class DeclarationResolutionPass
                 {
                     var span = uv.Syntax?.Type.GetSpan() ?? uv.Syntax?.GetSpan() ?? default;
                     var uSrc = uv.Syntax?.GetSource();
-                    if (!uv.Type.IsSized(context))
+                    if (!IsTypeSizedCached(uv.Type, sizedCache))
                         context.Diagnostics.ReportUnsizedTypeNotAllowed(span, uv.Type.ToDisplayString(context), "as a union variant", uSrc);
                     ValidateFieldOrVariantIsolation(uv.Type, typeSym.Name.Text, uv.Name.Text, isManagedAggregate, span, uSrc);
                 }
@@ -1978,7 +2042,9 @@ internal sealed partial class DeclarationResolutionPass
         var syntax = declSyntax;
         var source = declSource;
 
-        var instanceFields = new List<FieldSymbol>();
+        int instanceFieldCount = 0;
+        FieldSymbol? firstInstanceField = null;
+        List<FieldSymbol>? instanceFields = fieldHandles.Count > 1 ? new List<FieldSymbol>(fieldHandles.Count) : null;
         foreach (var fh in fieldHandles)
         {
             var field = context.GetFieldSymbol(fh);
@@ -1991,32 +2057,45 @@ internal sealed partial class DeclarationResolutionPass
 
             if (field.Flags.HasFlag(VariableFlags.Static))
             {
-                if (!field.Type.IsError && !field.Type.IsUnresolved && !field.Type.IsSized(context))
+                if (!field.Type.IsError && !field.Type.IsUnresolved && !IsTypeSizedCached(field.Type, sizedCache))
                 {
                     context.Diagnostics.ReportUnsizedTypeNotAllowed(fSpan, field.Type.ToDisplayString(context), "as a static field", fSrc);
                 }
             }
             else
             {
-                instanceFields.Add(field);
+                firstInstanceField ??= field;
+                instanceFieldCount++;
+                instanceFields?.Add(field);
             }
         }
 
-        int lastNonTailCheck = isManagedAggregate ? instanceFields.Count : instanceFields.Count - 1;
-        for (int i = 0; i < lastNonTailCheck; i++)
+        if (instanceFields is not null)
         {
-            var field = instanceFields[i];
-            if (!field.Type.IsError && !field.Type.IsUnresolved && !field.Type.IsSized(context))
+            int lastNonTailCheck = isManagedAggregate ? instanceFields.Count : instanceFields.Count - 1;
+            for (int i = 0; i < lastNonTailCheck; i++)
             {
-                var span = field.Syntax?.Type?.GetSpan() ?? field.Syntax?.GetSpan() ?? default;
-                if (isManagedAggregate)
-                    context.Diagnostics.ReportManagedTypeUnsizedFieldDisallowed(span, typeSym.Name.Text, field.Type.ToDisplayString(context), field.Syntax?.GetSource());
-                else
-                    context.Diagnostics.ReportUnsizedTypeNotAllowed(span, field.Type.ToDisplayString(context), "as a non-tail field (only the final field of a struct may be unsized)", field.Syntax?.GetSource());
+                var field = instanceFields[i];
+                if (!field.Type.IsError && !field.Type.IsUnresolved && !IsTypeSizedCached(field.Type, sizedCache))
+                {
+                    var span = field.Syntax?.Type?.GetSpan() ?? field.Syntax?.GetSpan() ?? default;
+                    if (isManagedAggregate)
+                        context.Diagnostics.ReportManagedTypeUnsizedFieldDisallowed(span, typeSym.Name.Text, field.Type.ToDisplayString(context), field.Syntax?.GetSource());
+                    else
+                        context.Diagnostics.ReportUnsizedTypeNotAllowed(span, field.Type.ToDisplayString(context), "as a non-tail field (only the final field of a struct may be unsized)", field.Syntax?.GetSource());
+                }
             }
         }
+        else if (isManagedAggregate && firstInstanceField is not null &&
+                 !firstInstanceField.Type.IsError && !firstInstanceField.Type.IsUnresolved && !IsTypeSizedCached(firstInstanceField.Type, sizedCache))
+        {
+            var span = firstInstanceField.Syntax?.Type?.GetSpan() ?? firstInstanceField.Syntax?.GetSpan() ?? default;
+            context.Diagnostics.ReportManagedTypeUnsizedFieldDisallowed(span, typeSym.Name.Text, firstInstanceField.Type.ToDisplayString(context), firstInstanceField.Syntax?.GetSource());
+        }
 
-        var unsizedBases = new List<TypeRef>();
+        int unsizedBaseCount = 0;
+        TypeRef firstUnsizedBase = default;
+        TypeRef secondUnsizedBase = default;
         foreach (var b in baseTypes)
         {
             if (b.IsError || b.IsUnresolved || b.Handle is not { } bh)
@@ -2033,38 +2112,40 @@ internal sealed partial class DeclarationResolutionPass
             if (bKind is TypeKind.Trait)
             {
                 if (sizedHandle != default &&
-                    !TypeRef.Resolved(handle).IsSized(context) &&
+                    !IsTypeSizedCached(TypeRef.Resolved(handle), sizedCache) &&
                     DeclarationResolutionPass.SatisfiesConstraint(context, unwrappedB, sizedHandle, []))
                 {
                     var span = syntax?.Base?.GetSpan() ?? syntax?.Name.GetSpan() ?? default;
                     context.Diagnostics.ReportGenericConstraintNotSized(span, typeSym.Name.ToString(), "Self", b.ToDisplayString(context), "Sized", source);
                 }
             }
-            else if (!b.IsSized(context))
+            else if (!IsTypeSizedCached(b, sizedCache))
             {
-                unsizedBases.Add(b);
+                if (unsizedBaseCount == 0) firstUnsizedBase = b;
+                else if (unsizedBaseCount == 1) secondUnsizedBase = b;
+                unsizedBaseCount++;
             }
         }
 
-        if (unsizedBases.Count > 1)
+        if (unsizedBaseCount > 1)
         {
             var span = syntax?.Base?.GetSpan() ?? syntax?.Name.GetSpan() ?? default;
             context.Diagnostics.ReportDerivedTypeAddsFieldsAfterUnsizedBase(
                 span,
                 typeSym.Name.ToString(),
-                unsizedBases[1].ToDisplayString(context),
+                secondUnsizedBase.ToDisplayString(context),
                 "a type cannot inherit from multiple unsized base types",
                 source);
         }
-        else if (unsizedBases.Count == 1 && instanceFields.Count > 0)
+        else if (unsizedBaseCount == 1 && instanceFieldCount > 0 && firstInstanceField is not null)
         {
-            var span = instanceFields[0].Syntax?.GetSpan() ?? syntax?.Name.GetSpan() ?? default;
+            var span = firstInstanceField.Syntax?.GetSpan() ?? syntax?.Name.GetSpan() ?? default;
             context.Diagnostics.ReportDerivedTypeAddsFieldsAfterUnsizedBase(
                 span,
                 typeSym.Name.ToString(),
-                unsizedBases[0].ToDisplayString(context),
+                firstUnsizedBase.ToDisplayString(context),
                 "derived types cannot declare additional instance fields after an unsized base",
-                instanceFields[0].Syntax?.GetSource() ?? source);
+                firstInstanceField.Syntax?.GetSource() ?? source);
         }
     }
 
@@ -2132,16 +2213,17 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private void ValidateAllowManagedBoundaries()
     {
+        bool allowManaged = context.Options.AllowManaged;
+
         foreach (var global in context.GlobalVariableSymbols)
         {
             if (global.Type.IsError || global.Type.IsUnresolved)
                 continue;
 
-            var gSpan = global.Syntax?.Type?.GetSpan() ?? global.Syntax?.GetSpan() ?? default;
-            var gSrc = global.Syntax?.GetSource();
-
             if (ContainsManagedReference(context, global.Type))
             {
+                var gSpan = global.Syntax?.Type?.GetSpan() ?? global.Syntax?.GetSpan() ?? default;
+                var gSrc = global.Syntax?.GetSource();
                 context.Diagnostics.ReportByRefTypeCannotBeStoredInField(gSpan, global.Type.ToDisplayString(context), $"in global '{global.Name.Text}'", gSrc);
                 continue;
             }
@@ -2149,65 +2231,54 @@ internal sealed partial class DeclarationResolutionPass
             if (DeclarationResolutionPass.IsManagedType(context, global.Type))
             {
                 context.UsesManagedRuntime = true;
-                if (!context.Options.AllowManaged)
+                if (!allowManaged)
+                {
+                    var gSpan = global.Syntax?.Type?.GetSpan() ?? global.Syntax?.GetSpan() ?? default;
+                    var gSrc = global.Syntax?.GetSource();
                     context.Diagnostics.ReportManagedRuntimeDisabled(gSpan, $"global variable '{global.Name.Text}' of managed type '{global.Type.ToDisplayString(context)}'", gSrc);
+                }
             }
         }
 
         for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
         {
             var fn = context.FunctionSymbols[fi];
-            if (!fn.IsFreeFunction)
-                continue;
             var fnHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, fi);
-            foreach (var ph in fn.Parameters)
+
+            if (fn.IsFreeFunction)
             {
-                if (context.GetParameterSymbol(ph) is not { } p || p.Type.IsError || p.Type.IsUnresolved)
+                foreach (var ph in fn.Parameters)
+                {
+                    if (context.GetParameterSymbol(ph) is not { } p || p.Type.IsError || p.Type.IsUnresolved)
+                        continue;
+
+                    CheckUnmanagedBoundaryParameter(p.Type, fn, p, isMethod: false, fnHandle);
+                }
+
+                if (!fn.ReturnType.IsError && !fn.ReturnType.IsUnresolved)
+                    CheckUnmanagedBoundaryReturn(fn.ReturnType, fn, isMethod: false, fnHandle);
+            }
+            else if (fn.IsMethod || fn.IsLocal)
+            {
+                bool inManagedOwner = IsMemberInsideManagedOwner(fn.Parent, out bool isClassInstanceMethod, fn.Flags.HasFlag(FunctionFlags.Static));
+
+                if (inManagedOwner)
+                {
+                    if (isClassInstanceMethod || MethodSignatureUsesManaged(fn))
+                        context.MarkCallableUsesManaged(fnHandle);
                     continue;
+                }
 
-                var pSpan = p.Syntax?.Declarator.Type.GetSpan() ?? p.Syntax?.GetSpan() ?? default;
-                var pSrc = p.Syntax?.GetSource();
-                CheckUnmanagedBoundaryParameter(p.Type, $"function '{fn.Name.Text}' parameter '{p.Name.Text}'", fnHandle, pSpan, pSrc);
-            }
+                foreach (var ph in fn.Parameters)
+                {
+                    if (context.GetParameterSymbol(ph) is not { } p || p.Type.IsError || p.Type.IsUnresolved)
+                        continue;
 
-            if (!fn.ReturnType.IsError && !fn.ReturnType.IsUnresolved)
-            {
-                var rSpan = fn.Syntax?.Signature.ReturnType?.GetSpan() ?? fn.Syntax?.Signature.Identifier.GetSpan() ?? default;
-                var rSrc = fn.Syntax?.GetSource();
-                CheckUnmanagedBoundaryType(fn.ReturnType, $"return type of function '{fn.Name.Text}'", fnHandle, rSpan, rSrc);
-            }
-        }
+                    CheckUnmanagedBoundaryParameter(p.Type, fn, p, isMethod: true, fnHandle);
+                }
 
-        for (int mi = 0; mi < context.FunctionSymbols.Count; mi++)
-        {
-            var method = context.FunctionSymbols[mi];
-            if (!method.IsMethod && !method.IsLocal)
-                continue;
-            var mHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, mi);
-            bool inManagedOwner = IsMemberInsideManagedOwner(method.Parent, out bool isClassInstanceMethod, method.Flags.HasFlag(FunctionFlags.Static));
-
-            if (inManagedOwner)
-            {
-                if (isClassInstanceMethod || MethodSignatureUsesManaged(method))
-                    context.MarkCallableUsesManaged(mHandle);
-                continue;
-            }
-
-            foreach (var ph in method.Parameters)
-            {
-                if (context.GetParameterSymbol(ph) is not { } p || p.Type.IsError || p.Type.IsUnresolved)
-                    continue;
-
-                var pSpan = p.Syntax?.Declarator.Type.GetSpan() ?? p.Syntax?.GetSpan() ?? default;
-                var pSrc = p.Syntax?.GetSource();
-                CheckUnmanagedBoundaryParameter(p.Type, $"method '{method.Name.Text}' parameter '{p.Name.Text}'", mHandle, pSpan, pSrc);
-            }
-
-            if (!method.ReturnType.IsError && !method.ReturnType.IsUnresolved)
-            {
-                var rSpan = method.Syntax?.Signature.ReturnType?.GetSpan() ?? method.Syntax?.Signature.Identifier.GetSpan() ?? default;
-                var rSrc = method.Syntax?.GetSource();
-                CheckUnmanagedBoundaryType(method.ReturnType, $"return type of method '{method.Name.Text}'", mHandle, rSpan, rSrc);
+                if (!fn.ReturnType.IsError && !fn.ReturnType.IsUnresolved)
+                    CheckUnmanagedBoundaryReturn(fn.ReturnType, fn, isMethod: true, fnHandle);
             }
         }
 
@@ -2230,11 +2301,57 @@ internal sealed partial class DeclarationResolutionPass
             {
                 context.UsesManagedRuntime = true;
                 context.MarkCallableUsesManaged(propHandle);
-                if (!context.Options.AllowManaged)
+                if (!allowManaged)
                 {
                     var span = prop.Syntax?.Type.GetSpan() ?? prop.Syntax?.GetSpan() ?? default;
                     context.Diagnostics.ReportManagedRuntimeDisabled(span, $"property '{prop.Name.Text}' of managed type '{prop.Type.ToDisplayString(context)}'", prop.Syntax?.GetSource());
                 }
+            }
+        }
+    }
+
+    private void CheckUnmanagedBoundaryParameter(TypeRef paramType, FunctionSymbol callable, ParameterSymbol param, bool isMethod, SymbolHandle ownerCallable)
+    {
+        if (IsConcreteManagedReference(paramType))
+        {
+            context.UsesManagedRuntime = true;
+            context.MarkCallableUsesManaged(ownerCallable);
+            if (!context.Options.AllowManaged)
+            {
+                var pSpan = param.Syntax?.Declarator.Type.GetSpan() ?? param.Syntax?.GetSpan() ?? default;
+                var pSrc = param.Syntax?.GetSource();
+                var kind = isMethod ? "method" : "function";
+                context.Diagnostics.ReportManagedRuntimeDisabled(pSpan, $"concrete 'ref' on {kind} '{callable.Name.Text}' parameter '{param.Name.Text}'", pSrc);
+            }
+            return;
+        }
+
+        if (DeclarationResolutionPass.IsManagedType(context, paramType))
+        {
+            context.UsesManagedRuntime = true;
+            context.MarkCallableUsesManaged(ownerCallable);
+            if (!context.Options.AllowManaged)
+            {
+                var pSpan = param.Syntax?.Declarator.Type.GetSpan() ?? param.Syntax?.GetSpan() ?? default;
+                var pSrc = param.Syntax?.GetSource();
+                var kind = isMethod ? "method" : "function";
+                context.Diagnostics.ReportManagedRuntimeDisabled(pSpan, $"{kind} '{callable.Name.Text}' parameter '{param.Name.Text}' ('{paramType.ToDisplayString(context)}')", pSrc);
+            }
+        }
+    }
+
+    private void CheckUnmanagedBoundaryReturn(TypeRef returnType, FunctionSymbol callable, bool isMethod, SymbolHandle ownerCallable)
+    {
+        if (DeclarationResolutionPass.IsManagedType(context, returnType))
+        {
+            context.UsesManagedRuntime = true;
+            context.MarkCallableUsesManaged(ownerCallable);
+            if (!context.Options.AllowManaged)
+            {
+                var rSpan = callable.Syntax?.Signature.ReturnType?.GetSpan() ?? callable.Syntax?.Signature.Identifier.GetSpan() ?? default;
+                var rSrc = callable.Syntax?.GetSource();
+                var kind = isMethod ? "method" : "function";
+                context.Diagnostics.ReportManagedRuntimeDisabled(rSpan, $"return type of {kind} '{callable.Name.Text}' ('{returnType.ToDisplayString(context)}')", rSrc);
             }
         }
     }
@@ -2294,31 +2411,6 @@ internal sealed partial class DeclarationResolutionPass
         return false;
     }
 
-    private void CheckUnmanagedBoundaryParameter(TypeRef paramType, string desc, SymbolHandle ownerCallable, TextSpan span, SourceText? source)
-    {
-        if (IsConcreteManagedReference(paramType))
-        {
-            context.UsesManagedRuntime = true;
-            context.MarkCallableUsesManaged(ownerCallable);
-            if (!context.Options.AllowManaged)
-                context.Diagnostics.ReportManagedRuntimeDisabled(span, $"concrete 'ref' on {desc}", source);
-            return;
-        }
-
-        CheckUnmanagedBoundaryType(paramType, desc, ownerCallable, span, source);
-    }
-
-    private void CheckUnmanagedBoundaryType(TypeRef type, string desc, SymbolHandle ownerCallable, TextSpan span, SourceText? source)
-    {
-        if (DeclarationResolutionPass.IsManagedType(context, type))
-        {
-            context.UsesManagedRuntime = true;
-            context.MarkCallableUsesManaged(ownerCallable);
-            if (!context.Options.AllowManaged)
-                context.Diagnostics.ReportManagedRuntimeDisabled(span, $"{desc} ('{type.ToDisplayString(context)}')", source);
-        }
-    }
-
     /// <summary> Returns whether <paramref name="type"/> is a non-generic concrete <c>ManagedReference</c> (<c>ref T</c> where <c>T</c> is not an <c>Object</c> generic parameter). </summary>
     private static bool IsConcreteManagedReference(TypeRef type)
     {
@@ -2346,7 +2438,14 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         if (type.SpecialType is TupleSemanticType tup)
-            return tup.Elements.Any(e => ContainsManagedReference(context, e.Type));
+        {
+            for (int i = 0; i < tup.Elements.Count; i++)
+            {
+                if (ContainsManagedReference(context, tup.Elements[i].Type))
+                    return true;
+            }
+            return false;
+        }
 
         if (type.SpecialType is ArraySemanticType arr)
             return ContainsManagedReference(context, arr.ElementType);
@@ -2382,7 +2481,14 @@ internal sealed partial class DeclarationResolutionPass
             return true;
 
         if (type.SpecialType is TupleSemanticType tup)
-            return tup.Elements.All(e => IsTypeStaticForManaged(context, e.Type, visited));
+        {
+            for (int i = 0; i < tup.Elements.Count; i++)
+            {
+                if (!IsTypeStaticForManaged(context, tup.Elements[i].Type, visited))
+                    return false;
+            }
+            return true;
+        }
 
         if (type.SpecialType is ArraySemanticType arr)
             return IsTypeStaticForManaged(context, arr.ElementType, visited);

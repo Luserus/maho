@@ -399,7 +399,7 @@ public sealed class ConstTests
         Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("RuntimeBadReturn"));
         Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BadLiteralParam"));
         Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("BadModifierParam"));
-        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH0120" && d.Message.Contains("expected '='"));
+        Assert.Contains(badCompilation.Diagnostics, static d => d.Code == "MH1501" && d.Message.Contains("missingInit"));
         Assert.Contains(badCompilation.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error && d.Message.Contains("const") && d.Message.Contains("mut"));
     }
 

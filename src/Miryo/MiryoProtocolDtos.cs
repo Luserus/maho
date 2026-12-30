@@ -82,10 +82,10 @@ public sealed record CompilerOptions
     public bool Profile { get; init; }
 }
 
-/// <summary>Wire DTO representing elapsed <see cref="System.TimeSpan"/> ticks for a single compiler stage or pass.</summary>
-public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category);
+/// <summary>Wire DTO representing elapsed <see cref="System.TimeSpan"/> ticks and managed allocations for a single compiler stage or pass.</summary>
+public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category, long AllocatedBytes = 0);
 
-/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, future codegen, and IPC timings.</summary>
+/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, codegen, GC allocation, and IPC timings.</summary>
 public sealed record CompilerProfileReport(
     long FileIOTicks,
     long LexingTicks,
@@ -100,7 +100,11 @@ public sealed record CompilerProfileReport(
     long IpcRoundTripTicks,
     long ResultPipeTicks,
     bool CacheHit,
-    CompilerStageTiming[] Stages);
+    CompilerStageTiming[] Stages,
+    long AllocatedBytes = 0,
+    int Gen0Collections = 0,
+    int Gen1Collections = 0,
+    int Gen2Collections = 0);
 
 /// <summary>One-based line and column coordinates within a source file.</summary>
 public readonly record struct CompilerTextLocation(int Line, int Column);
@@ -179,3 +183,20 @@ public sealed record CompilerToolingResponse(
     JsonElement? Result = null,
     CompilerServerFileResult[]? Files = null,
     string? Error = null);
+
+/// <summary>Single isolated project job submitted to a persistent <c>mahoc --batch</c> process.</summary>
+public sealed record MahocBatchJobRequest(int Id, string[] Args, string[] SourcePaths);
+
+/// <summary>Summary payload returned per project by <c>mahoc</c> over the result pipe.</summary>
+public sealed record MahocPipeAnalysisSummary(
+    long ElapsedTicks,
+    bool HasErrors,
+    int ErrorCount,
+    int WarningCount,
+    string? PipelineError,
+    string? CompilationKey,
+    CompilerProfileReport? Profile = null,
+    int InfoCount = 0);
+
+/// <summary>Per-project response line streamed back by <c>mahoc --batch</c>.</summary>
+public sealed record MahocBatchJobResponse(int Id, MahocPipeAnalysisSummary Summary, string Diagnostics, int ExitCode);

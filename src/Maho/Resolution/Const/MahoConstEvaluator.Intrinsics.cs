@@ -183,12 +183,21 @@ internal sealed partial class MahoConstEvaluator
             return ConstVal.NoneVal;
         }
 
-        // ConstVal.FloatVal and EilConst.FloatValue are currently 64-bit IEEE-754 double,
-        // so Float128 transmutes stay deferred to LLVM IR (bitcast i128 <-> fp128) to preserve full 128-bit precision.
-        if (bits == 128 && (srcIsFloat || dstIsFloat))
-            return ConstVal.NoneVal;
-
         var val = args[0].Deref();
+        if (bits == 128 && (srcIsFloat || dstIsFloat))
+        {
+            if (srcIsFloat && val.Kind != ConstValKind.Float128)
+                return ConstVal.NoneVal;
+            if (!srcIsFloat && val.Kind != ConstValKind.Int)
+                return ConstVal.NoneVal;
+            UInt128 raw = srcIsFloat
+                ? val.FloatBits128
+                : unchecked((UInt128)val.IntVal);
+            return dstIsFloat
+                ? ConstVal.Float128Bits(raw)
+                : ConstVal.Int(dstIsSigned ? (BigInteger)(Int128)raw : (BigInteger)raw);
+        }
+
         if (srcIsFloat && val.Kind != ConstValKind.Float)
             return ConstVal.NoneVal;
         if (!srcIsFloat && val.Kind != ConstValKind.Int)

@@ -125,16 +125,21 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
         else
         {
             int diagStart = context.Diagnostics.Count;
+            var profiler = context.Profiler;
             Parallel.For(
                 0,
                 items.Count,
-                () => new SafetyAnalysisPass { context = context },
-                (i, _, worker) =>
+                () => (Worker: new SafetyAnalysisPass { context = context }, AllocStart: profiler is not null ? System.GC.GetAllocatedBytesForCurrentThread() : 0L),
+                (i, _, state) =>
                 {
-                    worker.ProcessSafetyWorkItem(items[i], baseUnsafe);
-                    return worker;
+                    state.Worker.ProcessSafetyWorkItem(items[i], baseUnsafe);
+                    return state;
                 },
-                static _ => { });
+                state =>
+                {
+                    if (profiler is not null)
+                        profiler.RecordWorkerAlloc(System.GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+                });
             context.Diagnostics.SortSince(diagStart);
         }
 
@@ -161,7 +166,8 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 var syntax = constant.Syntax!;
                 currentSource = syntax.GetSource();
                 unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(constant.Parent)) ? 1 : 0;
-                CheckExpression(syntax.Value, isAssignmentLhs: false);
+                if (syntax.Value is { } valExpr)
+                    CheckExpression(valExpr, isAssignmentLhs: false);
                 break;
             }
             case SafetyWorkKind.Global:

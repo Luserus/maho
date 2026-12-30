@@ -219,8 +219,7 @@ func RunReflectionCorrectness() -> ()
     Console.Write("Loaded modules (");
     Console.Write(loaded.Length);
     Console.WriteLine("):");
-    let mut li: NUInt = 0;
-    while (li < loaded.Length)
+    for (let li in ..loaded.Length)
     {
         let mi = loaded[li].Info;
         Console.Write("  - ");
@@ -232,7 +231,6 @@ func RunReflectionCorrectness() -> ()
         Console.Write(", globals=");
         Console.Write(mi.Globals.Length);
         Console.WriteLine(")");
-        li = li + 1;
     }
     AssertCheck("ModuleHandle.Loaded.Length >= 1", loaded.Length >= 1);
 
@@ -343,129 +341,113 @@ func RunReflectionBenchmarks() -> ()
 
     // 1. Direct TypeInfo.Of::<Player>().id (8 B .rodata ptr read)
     {
-        let iters: UInt64 = 1000000;
+        const iters: UInt64 = 1000000;
         let mut sink: UInt64 = 0;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             sink = sink + TypeInfo.Of::<Player>().id;
-            i = i + 1;
         }
         PrintBench("TypeInfo.Of::<Player>().id", iters, t0.Elapsed(), sink);
     }
 
     // 2. TypeInfo.Name (binary search over @__eisho_reflect_type_map)
     {
-        let iters: UInt64 = 200000;
+        const iters: UInt64 = 200000;
         let mut sink: UInt64 = 0;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             sink = sink + (ti.Name.Length as UInt64);
-            i = i + 1;
         }
         PrintBench("TypeInfo.Name", iters, t0.Elapsed(), sink);
     }
 
     // 3. TypeInfo.Fields slice lookup
     {
-        let iters: UInt64 = 200000;
+        const iters: UInt64 = 200000;
         let mut sink: UInt64 = 0;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             sink = sink + (ti.Fields.Length as UInt64);
-            i = i + 1;
         }
         PrintBench("TypeInfo.Fields", iters, t0.Elapsed(), sink);
     }
 
     // 4. Iterate Player.Fields summing offsets (tests SliceIterator folding)
     {
-        let iters: UInt64 = 200000;
+        const iters: UInt64 = 200000;
         let mut sink: UInt64 = 0;
         let fields = ti.Fields;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             for (let f in fields)
             {
                 sink = sink + (f.Offset as UInt64);
             }
-            i = i + 1;
         }
         PrintBench("for(f in Fields) sum offset", iters, t0.Elapsed(), sink);
     }
 
     // 5. TypeInfo.GetField("score") (binary search + iterator + Str.Equals)
     {
-        let iters: UInt64 = 200000;
+        const iters: UInt64 = 200000;
         let mut sink: UInt64 = 0;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             match (ti.GetField("score"))
             {
                 Some(f) => { sink = sink + (f.Offset as UInt64); },
                 None => {}
             };
-            i = i + 1;
         }
         PrintBench("TypeInfo.GetField(\"score\")", iters, t0.Elapsed(), sink);
     }
 
     // 6. TypeInfo.GetMethod("AddScore")
     {
-        let iters: UInt64 = 200000;
+        const iters: UInt64 = 200000;
         let mut sink: UInt64 = 0;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             match (ti.GetMethod("AddScore"))
             {
                 Some(m) => { sink = sink + (m.ParamCount as UInt64); },
                 None => {}
             };
-            i = i + 1;
         }
         PrintBench("TypeInfo.GetMethod(\"AddScore\")", iters, t0.Elapsed(), sink);
     }
 
     // 7. ModuleInfo.FindType("Player") (linear scan across current module types)
     {
-        let iters: UInt64 = 5000;
+        const iters: UInt64 = 5000;
         let mut sink: UInt64 = 0;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             match (info.FindType("Player"))
             {
                 Some(t) => { sink = sink + (t.size as UInt64); },
                 None => {}
             };
-            i = i + 1;
         }
         PrintBench("ModuleInfo.FindType(\"Player\")", iters, t0.Elapsed(), sink);
     }
 
     // 8. ModuleHandle.Loaded (List<ModuleHandle> alloc + populate + drop)
     {
-        let iters: UInt64 = 10000;
+        const iters: UInt64 = 10000;
         let mut sink: UInt64 = 0;
         let t0: Instant = Instant.Now();
-        let mut i: UInt64 = 0;
-        while (i < iters)
+        for (let _ in ..iters)
         {
             let mods: List<ModuleHandle> = ModuleHandle.Loaded;
             sink = sink + (mods.Length as UInt64);
-            i = i + 1;
         }
         PrintBench("ModuleHandle.Loaded", iters, t0.Elapsed(), sink);
     }

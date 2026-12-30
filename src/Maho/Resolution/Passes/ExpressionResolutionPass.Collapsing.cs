@@ -810,7 +810,7 @@ internal sealed partial class ExpressionResolutionPass
             return false;
         }
 
-        var operandEntries = new List<(SymbolHandle Handle, TypeRef OperandType)>();
+        var operandEntries = new List<(SymbolHandle Handle, TypeRef OperandType)>(2);
         void TryAddOperand(TypeRef tr, bool unwrapRef)
         {
             while (tr.SpecialType is AliasSemanticType al)
@@ -825,13 +825,21 @@ internal sealed partial class ExpressionResolutionPass
             if (tr.Handle is { } h)
             {
                 var unwrappedH = context.UnwrapAlias(h);
-                if (!operandEntries.Any(e => e.Handle == unwrappedH))
-                    operandEntries.Add((unwrappedH, tr));
+                for (int i = 0; i < operandEntries.Count; i++)
+                {
+                    if (operandEntries[i].Handle == unwrappedH)
+                        return;
+                }
+                operandEntries.Add((unwrappedH, tr));
                 return;
             }
-            if (TryGetIntrinsicHandleForSemanticType(tr, out var mapped) &&
-                !operandEntries.Any(e => e.Handle == mapped))
+            if (TryGetIntrinsicHandleForSemanticType(tr, out var mapped))
             {
+                for (int i = 0; i < operandEntries.Count; i++)
+                {
+                    if (operandEntries[i].Handle == mapped)
+                        return;
+                }
                 operandEntries.Add((mapped, tr));
             }
         }
@@ -841,8 +849,9 @@ internal sealed partial class ExpressionResolutionPass
 
         // Pre-collect operand metadata and conformances once instead of repeating per cast candidate.
         var operandData = new List<(SymbolHandle Handle, SymbolHandle UnwrappedHandle, TypeRef OperandType, Symbol Sym, Scope OwnedScope, List<TraitConformance> Confs)>(operandEntries.Count);
-        foreach (var (opHandle, operandType) in operandEntries)
+        for (int oi = 0; oi < operandEntries.Count; oi++)
         {
+            var (opHandle, operandType) = operandEntries[oi];
             var operandTypeSym = (Symbol?)context.GetTypeSymbol(opHandle) ?? context.GetSymbol(opHandle);
             if (operandTypeSym is null)
                 continue;
@@ -852,34 +861,55 @@ internal sealed partial class ExpressionResolutionPass
             operandData.Add((opHandle, unwrappedOp, operandType, operandTypeSym, GetOwnedScope(opHandle, operandTypeSym), targetConfs));
         }
 
-        foreach (var candidate in candidates)
+        if (!castMethodNameSetInitialized)
         {
+            castMethodNameSetInitialized = true;
+            if (context.DiscoveredOperators.TryGetOperators(OperatorKind.ImplicitCast, out var impOps))
+            {
+                for (int i = 0; i < impOps.Count; i++)
+                    if (context.GetFunctionSymbol(impOps[i].MethodHandle) is { } fn)
+                        castMethodNameSet.Add(fn.Name);
+            }
+            if (context.DiscoveredOperators.TryGetOperators(OperatorKind.ExplicitCast, out var expOps))
+            {
+                for (int i = 0; i < expOps.Count; i++)
+                    if (context.GetFunctionSymbol(expOps[i].MethodHandle) is { } fn)
+                        castMethodNameSet.Add(fn.Name);
+            }
+        }
+
+        for (int ci = 0; ci < candidates.Count; ci++)
+        {
+            var candidate = candidates[ci];
             var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
             if (ifaceSym is null)
                 continue;
 
-            foreach (var (opHandle, unwrappedOp, operandType, operandTypeSym, ownedScope, targetConfs) in operandData)
+            var opMethod = context.GetFunctionSymbol(candidate.MethodHandle);
+
+            for (int odi = 0; odi < operandData.Count; odi++)
             {
+                var (opHandle, unwrappedOp, operandType, operandTypeSym, ownedScope, targetConfs) = operandData[odi];
                 // Generic type parameter bounds (e.g. `where T : ImplicitCast<TResult>`).
                 if (operandTypeSym is GenericParameterSymbol gpSym && gpSym.Constraints.Count > 0)
                 {
                     var expandedConstraints = ExpandTraitConstraints(gpSym.Constraints, operandType);
-                    var ifaceMethod = context.GetFunctionSymbol(candidate.MethodHandle);
-                    foreach (var constraint in expandedConstraints)
+                    for (int gci = 0; gci < expandedConstraints.Count; gci++)
                     {
+                        var constraint = expandedConstraints[gci];
                         if (constraint.Handle is not { } cH || context.UnwrapAlias(cH) != candidate.TraitHandle)
                             continue;
-                        if (ifaceMethod is null || ifaceMethod.Parameters.Count != 1)
+                        if (opMethod is null || opMethod.Parameters.Count != 1)
                             continue;
                         var typeArgsGp = BuildTraitSubstitutionMap(ifaceSym, constraint);
-                        var paramSymGp = context.GetParameterSymbol(ifaceMethod.Parameters[0]);
+                        var paramSymGp = context.GetParameterSymbol(opMethod.Parameters[0]);
                         var effParamGp = SubstituteTypeRef(paramSymGp?.Type ?? TypeRef.Unresolved, typeArgsGp);
-                        var effRetGp = SubstituteTypeRef(ifaceMethod.ReturnType, typeArgsGp);
+                        var effRetGp = SubstituteTypeRef(opMethod.ReturnType, typeArgsGp);
                         if (MatchesCastParameter(effParamGp, from, paramSymGp, includePointeeOperands) &&
                             (to.Equals(effRetGp) || to.IsAssignableFrom(effRetGp, context)))
                         {
                             castMethodHandle = candidate.MethodHandle;
-                            castMethod = ifaceMethod;
+                            castMethod = opMethod;
                             if (canCache)
                                 castOperatorCache[cacheKey] = (true, castMethodHandle, castMethod);
                             return true;
@@ -889,12 +919,13 @@ internal sealed partial class ExpressionResolutionPass
 
                 Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym, opHandle, unwrapReferenceOperand: includePointeeOperands);
 
-                var candidateScopes = new List<(Scope Scope, Dictionary<SymbolHandle, TypeRef>? TypeArgs)>
+                var candidateScopes = new List<(Scope Scope, Dictionary<SymbolHandle, TypeRef>? TypeArgs)>(1 + targetConfs.Count)
                 {
                     (ownedScope, typeArgs),
                 };
-                foreach (var conf in targetConfs)
+                for (int tci = 0; tci < targetConfs.Count; tci++)
                 {
+                    var conf = targetConfs[tci];
                     if (conf.TraitHandle != candidate.TraitHandle && !TypeRef.IsSubtypeOf(conf.TraitHandle, candidate.TraitHandle, context))
                         continue;
                     var rawCth = conf.TargetType.Handle ?? (conf.TargetType.SpecialType as GenericSemanticType)?.TargetHandle;
@@ -913,16 +944,16 @@ internal sealed partial class ExpressionResolutionPass
                     }
                 }
 
-                foreach (var (scope, scopeTypeArgs) in candidateScopes)
+                for (int csi = 0; csi < candidateScopes.Count; csi++)
                 {
-                    foreach (var (methodH, sym) in scope.Symbols)
+                    var (scope, scopeTypeArgs) = candidateScopes[csi];
+                    var castMethods = GetIndexedCastMethods(scope);
+                    for (int mi = 0; mi < castMethods.Count; mi++)
                     {
-                        if (sym is not FunctionSymbol method || method.Parameters.Count != 1)
-                            continue;
-
+                        var (methodH, method) = castMethods[mi];
                         bool isTraitMatch = method.Flags.HasFlag(FunctionFlags.TraitScoped)
                             ? method.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name)
-                            : context.GetFunctionSymbol(candidate.MethodHandle) is { } opMethod && method.Name.MatchesName(opMethod.Name);
+                            : opMethod is not null && method.Name.MatchesName(opMethod.Name);
                         if (!isTraitMatch)
                             continue;
 
@@ -950,6 +981,25 @@ internal sealed partial class ExpressionResolutionPass
         if (canCache)
             castOperatorCache[cacheKey] = default;
         return false;
+    }
+
+    private List<(SymbolHandle Handle, FunctionSymbol Method)> GetIndexedCastMethods(Scope scope)
+    {
+        if (castMethodsByScopeCache.TryGetValue(scope, out var cached))
+            return cached;
+
+        List<(SymbolHandle Handle, FunctionSymbol Method)>? list = null;
+        foreach (var (methodH, sym) in scope.Symbols)
+        {
+            if (sym is not FunctionSymbol method || method.Parameters.Count != 1)
+                continue;
+            if (method.Flags.HasFlag(FunctionFlags.TraitScoped) || castMethodNameSet.Contains(method.Name))
+                (list ??= []).Add((methodH, method));
+        }
+
+        list ??= [];
+        castMethodsByScopeCache[scope] = list;
+        return list;
     }
 
     /// <summary>

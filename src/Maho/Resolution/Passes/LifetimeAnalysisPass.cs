@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using Maho.Resolution.Ownership;
 using Maho.Syntax;
@@ -36,13 +38,52 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
         public Scope Scope { get; init; }
     }
 
+    private struct WorkerProfilerTotals
+    {
+        public long LowerTicks, LowerAlloc;
+        public long MoveTicks, MoveAlloc;
+        public long BorrowTicks, BorrowAlloc;
+        public long EscapeTicks, EscapeAlloc;
+        public long DropTicks, DropAlloc;
+
+        public void Flush(CompilationProfiler profiler)
+        {
+            if (LowerTicks > 0 || LowerAlloc > 0) profiler.Record("Ownership.Lower", "ownership", LowerTicks, LowerAlloc);
+            if (MoveTicks > 0 || MoveAlloc > 0) profiler.Record("Ownership.Move", "ownership", MoveTicks, MoveAlloc);
+            if (BorrowTicks > 0 || BorrowAlloc > 0) profiler.Record("Ownership.Borrow", "ownership", BorrowTicks, BorrowAlloc);
+            if (EscapeTicks > 0 || EscapeAlloc > 0) profiler.Record("Ownership.Escape", "ownership", EscapeTicks, EscapeAlloc);
+            if (DropTicks > 0 || DropAlloc > 0) profiler.Record("Ownership.Drop", "ownership", DropTicks, DropAlloc);
+        }
+    }
+
+    private sealed class WorkerState
+    {
+        public OwnershipTypeClassifier Ownership;
+        public OwnershipLowerer Lowerer;
+        public long AllocStart;
+        public WorkerProfilerTotals Profile;
+
+        public WorkerState(ResolutionContext context, OwnershipTypeClassifier.SharedIndexes? sharedIndexes, long allocStart)
+        {
+            Ownership = new OwnershipTypeClassifier(context, sharedIndexes);
+            Lowerer = new OwnershipLowerer(context, Ownership);
+            AllocStart = allocStart;
+        }
+    }
+
     /// <summary>
     /// Incrementally runs ownership, move, borrow, escape, and drop analysis on a single callable body.
     /// </summary>
     internal static void AnalyzeSingleBody(ResolutionContext context, FunctionBlockBody body, Scope bodyScope, SymbolHandle callableHandle)
     {
         var sharedOwnership = new OwnershipTypeClassifier(context);
-        AnalyzeBody(context, body, bodyScope, callableHandle, sharedOwnership);
+        var lowerer = new OwnershipLowerer(context, sharedOwnership);
+        WorkerProfilerTotals dummy = default;
+        var facts = AnalyzeBodyReturnFacts(context, body, bodyScope, callableHandle, sharedOwnership, lowerer, context.Profiler is not null, ref dummy);
+        if (context.Profiler is not null)
+            dummy.Flush(context.Profiler);
+        if (facts is not null)
+            context.SetOwnershipFacts(callableHandle, facts);
     }
 
     /// <summary>
@@ -125,31 +166,46 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
             }
         }
 
+        var profiler = context.Profiler;
+        bool trackProfile = profiler is not null;
+
         if (items.Count < ParallelThreshold)
         {
             var sharedOwnership = new OwnershipTypeClassifier(context);
+            var lowerer = new OwnershipLowerer(context, sharedOwnership);
+            WorkerProfilerTotals totals = default;
             for (int i = 0; i < items.Count; i++)
             {
-                var facts = ExecuteWorkItem(context, items[i], sharedOwnership);
+                var facts = ExecuteWorkItem(context, items[i], sharedOwnership, lowerer, trackProfile, ref totals);
                 if (facts is not null && items[i].Kind == WorkItemKind.Callable)
                     context.SetOwnershipFacts(items[i].Handle, facts);
             }
+            if (profiler is not null)
+                totals.Flush(profiler);
             return;
         }
 
         int diagStart = context.Diagnostics.Count;
         var producedFacts = new OwnershipFacts?[items.Count];
+        var sharedIndexes = OwnershipTypeClassifier.BuildSharedIndexes(context);
 
         Parallel.For(
             0,
             items.Count,
-            () => new OwnershipTypeClassifier(context),
-            (i, _, workerOwnership) =>
+            () => new WorkerState(context, sharedIndexes, trackProfile ? GC.GetAllocatedBytesForCurrentThread() : 0L),
+            (i, _, state) =>
             {
-                producedFacts[i] = ExecuteWorkItem(context, items[i], workerOwnership);
-                return workerOwnership;
+                producedFacts[i] = ExecuteWorkItem(context, items[i], state.Ownership, state.Lowerer, trackProfile, ref state.Profile);
+                return state;
             },
-            static _ => { });
+            state =>
+            {
+                if (profiler is not null)
+                {
+                    state.Profile.Flush(profiler);
+                    profiler.RecordWorkerAlloc(GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+                }
+            });
 
         for (int i = 0; i < items.Count; i++)
         {
@@ -160,91 +216,150 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
         context.Diagnostics.SortSince(diagStart);
     }
 
-    private static OwnershipFacts? ExecuteWorkItem(ResolutionContext context, in WorkItem item, OwnershipTypeClassifier ownership)
+    private static OwnershipFacts? ExecuteWorkItem(
+        ResolutionContext context,
+        in WorkItem item,
+        OwnershipTypeClassifier ownership,
+        OwnershipLowerer lowerer,
+        bool trackProfile,
+        ref WorkerProfilerTotals profile)
     {
         switch (item.Kind)
         {
             case WorkItemKind.Callable:
-                return AnalyzeBodyReturnFacts(context, item.BodySyntax!, item.Scope, item.Handle, ownership);
+                return AnalyzeBodyReturnFacts(context, item.BodySyntax!, item.Scope, item.Handle, ownership, lowerer, trackProfile, ref profile);
             case WorkItemKind.Lambda:
-                AnalyzeLambdaBody(context, item.Lambda!, item.Scope, item.Handle, ownership);
+                AnalyzeLambdaBody(context, item.Lambda!, item.Scope, item.Handle, ownership, lowerer, trackProfile, ref profile);
                 return null;
             case WorkItemKind.PropertyAccessor:
             {
-                var accBody = new OwnershipLowerer(context, ownership).LowerPropertyAccessor(item.Property!, item.Accessor!, item.Scope);
-                return AnalyzeOwnershipBodyReturnFacts(context, accBody, ownership);
+                Ownership.OwnershipBody accBody;
+                if (trackProfile)
+                {
+                    long a0 = GC.GetAllocatedBytesForCurrentThread();
+                    long t0 = Stopwatch.GetTimestamp();
+                    accBody = lowerer.LowerPropertyAccessor(item.Property!, item.Accessor!, item.Scope);
+                    profile.LowerTicks += Stopwatch.GetTimestamp() - t0;
+                    profile.LowerAlloc += GC.GetAllocatedBytesForCurrentThread() - a0;
+                }
+                else
+                {
+                    accBody = lowerer.LowerPropertyAccessor(item.Property!, item.Accessor!, item.Scope);
+                }
+                return AnalyzeOwnershipBodyReturnFacts(context, accBody, ownership, trackProfile, ref profile);
             }
             case WorkItemKind.GlobalInitializer:
             {
-                var globalBody = new OwnershipLowerer(context, ownership).LowerGlobalInitializer(item.Global!, item.InitExpr!, item.Scope);
-                return AnalyzeOwnershipBodyReturnFacts(context, globalBody, ownership);
+                Ownership.OwnershipBody globalBody;
+                if (trackProfile)
+                {
+                    long a0 = GC.GetAllocatedBytesForCurrentThread();
+                    long t0 = Stopwatch.GetTimestamp();
+                    globalBody = lowerer.LowerGlobalInitializer(item.Global!, item.InitExpr!, item.Scope);
+                    profile.LowerTicks += Stopwatch.GetTimestamp() - t0;
+                    profile.LowerAlloc += GC.GetAllocatedBytesForCurrentThread() - a0;
+                }
+                else
+                {
+                    globalBody = lowerer.LowerGlobalInitializer(item.Global!, item.InitExpr!, item.Scope);
+                }
+                return AnalyzeOwnershipBodyReturnFacts(context, globalBody, ownership, trackProfile, ref profile);
             }
             default:
                 return null;
         }
     }
 
-    /// <summary>
-    /// Executes the required ownership-analysis order for a single callable and retains the move
-    /// facts/body for later lowering consumers.
-    /// </summary>
-    /// <remarks>
-    /// Drop elaboration deliberately runs last because it depends on stable move facts and mutates
-    /// the ownership body. Borrow diagnostics run before mutation so their statement provenance
-    /// remains exactly the source-lowered order.
-    /// </remarks>
-    private static void AnalyzeBody(ResolutionContext context, FunctionBody bodySyntax, Scope scope, SymbolHandle containingSymbol, OwnershipTypeClassifier sharedOwnership)
+    private static OwnershipFacts? AnalyzeBodyReturnFacts(
+        ResolutionContext context,
+        FunctionBody bodySyntax,
+        Scope scope,
+        SymbolHandle containingSymbol,
+        OwnershipTypeClassifier sharedOwnership,
+        OwnershipLowerer lowerer,
+        bool trackProfile,
+        ref WorkerProfilerTotals profile)
     {
-        var facts = AnalyzeBodyReturnFacts(context, bodySyntax, scope, containingSymbol, sharedOwnership);
-        if (facts is not null)
-            context.SetOwnershipFacts(containingSymbol, facts);
-    }
-
-    private static OwnershipFacts? AnalyzeBodyReturnFacts(ResolutionContext context, FunctionBody bodySyntax, Scope scope, SymbolHandle containingSymbol, OwnershipTypeClassifier sharedOwnership)
-    {
-        var profiler = context.Profiler;
-        long lowerStart = profiler is not null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-        var body = new OwnershipLowerer(context, sharedOwnership).Lower(bodySyntax, scope, containingSymbol);
-        if (profiler is not null)
-            profiler.Record("Ownership.Lower", "ownership", System.Diagnostics.Stopwatch.GetTimestamp() - lowerStart);
-        return AnalyzeOwnershipBodyReturnFacts(context, body, sharedOwnership);
+        Ownership.OwnershipBody body;
+        if (trackProfile)
+        {
+            long lowerAllocStart = GC.GetAllocatedBytesForCurrentThread();
+            long lowerStart = Stopwatch.GetTimestamp();
+            body = lowerer.Lower(bodySyntax, scope, containingSymbol);
+            profile.LowerTicks += Stopwatch.GetTimestamp() - lowerStart;
+            profile.LowerAlloc += GC.GetAllocatedBytesForCurrentThread() - lowerAllocStart;
+        }
+        else
+        {
+            body = lowerer.Lower(bodySyntax, scope, containingSymbol);
+        }
+        return AnalyzeOwnershipBodyReturnFacts(context, body, sharedOwnership, trackProfile, ref profile);
     }
 
     /// <summary>
     /// Lowers a lambda expression into an ownership body and runs ownership analyses without persisting move facts.
     /// </summary>
-    private static void AnalyzeLambdaBody(ResolutionContext context, LambdaExpression lambda, Scope scope, SymbolHandle containingFunction, OwnershipTypeClassifier sharedOwnership)
+    private static void AnalyzeLambdaBody(
+        ResolutionContext context,
+        LambdaExpression lambda,
+        Scope scope,
+        SymbolHandle containingFunction,
+        OwnershipTypeClassifier sharedOwnership,
+        OwnershipLowerer lowerer,
+        bool trackProfile,
+        ref WorkerProfilerTotals profile)
     {
-        var profiler = context.Profiler;
-        long lowerStart = profiler is not null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-        var body = new OwnershipLowerer(context, sharedOwnership).LowerLambda(lambda, scope, containingFunction);
-        if (profiler is not null)
-            profiler.Record("Ownership.Lower", "ownership", System.Diagnostics.Stopwatch.GetTimestamp() - lowerStart);
-        AnalyzeOwnershipBodyReturnFacts(context, body, sharedOwnership);
+        Ownership.OwnershipBody body;
+        if (trackProfile)
+        {
+            long lowerAllocStart = GC.GetAllocatedBytesForCurrentThread();
+            long lowerStart = Stopwatch.GetTimestamp();
+            body = lowerer.LowerLambda(lambda, scope, containingFunction);
+            profile.LowerTicks += Stopwatch.GetTimestamp() - lowerStart;
+            profile.LowerAlloc += GC.GetAllocatedBytesForCurrentThread() - lowerAllocStart;
+        }
+        else
+        {
+            body = lowerer.LowerLambda(lambda, scope, containingFunction);
+        }
+        AnalyzeOwnershipBodyReturnFacts(context, body, sharedOwnership, trackProfile, ref profile);
     }
 
     /// <summary>
     /// Runs move, borrow, borrow-escape, and drop-elaboration analyses on an ownership body and returns the move facts.
     /// </summary>
-    private static OwnershipFacts AnalyzeOwnershipBodyReturnFacts(ResolutionContext context, Ownership.OwnershipBody body, OwnershipTypeClassifier sharedOwnership)
+    private static OwnershipFacts AnalyzeOwnershipBodyReturnFacts(
+        ResolutionContext context,
+        Ownership.OwnershipBody body,
+        OwnershipTypeClassifier sharedOwnership,
+        bool trackProfile,
+        ref WorkerProfilerTotals profile)
     {
-        var profiler = context.Profiler;
-        if (profiler is not null)
+        if (trackProfile)
         {
-            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long a0 = GC.GetAllocatedBytesForCurrentThread();
+            long t0 = Stopwatch.GetTimestamp();
             var facts = new MoveAnalysis(context, body, sharedOwnership).Analyze();
-            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long a1 = GC.GetAllocatedBytesForCurrentThread();
+            long t1 = Stopwatch.GetTimestamp();
             new BorrowAnalysis(context, body).Analyze();
-            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long a2 = GC.GetAllocatedBytesForCurrentThread();
+            long t2 = Stopwatch.GetTimestamp();
             new BorrowEscapeAnalysis(context, body, sharedOwnership).Analyze();
-            long t3 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long a3 = GC.GetAllocatedBytesForCurrentThread();
+            long t3 = Stopwatch.GetTimestamp();
             new DropElaborator(context, facts, sharedOwnership).Elaborate();
-            long t4 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long a4 = GC.GetAllocatedBytesForCurrentThread();
+            long t4 = Stopwatch.GetTimestamp();
 
-            profiler.Record("Ownership.Move", "ownership", t1 - t0);
-            profiler.Record("Ownership.Borrow", "ownership", t2 - t1);
-            profiler.Record("Ownership.Escape", "ownership", t3 - t2);
-            profiler.Record("Ownership.Drop", "ownership", t4 - t3);
+            profile.MoveTicks += t1 - t0;
+            profile.MoveAlloc += a1 - a0;
+            profile.BorrowTicks += t2 - t1;
+            profile.BorrowAlloc += a2 - a1;
+            profile.EscapeTicks += t3 - t2;
+            profile.EscapeAlloc += a3 - a2;
+            profile.DropTicks += t4 - t3;
+            profile.DropAlloc += a4 - a3;
             return facts;
         }
 

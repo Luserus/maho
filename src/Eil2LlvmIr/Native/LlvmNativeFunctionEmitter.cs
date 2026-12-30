@@ -1005,7 +1005,15 @@ internal sealed class LlvmNativeFunctionEmitter
                     }
                 }
                 var addr = ComputePlaceAddress(nb, inst.TargetPlace, slotInfo, slotType, slotAllocas, ssaValues);
-                var tagVal = api.BuildLoad(b, nb.I32Ty, addr);
+                var targetTy = analyzer.ResolvePlaceType(inst.TargetPlace, slotType);
+                var loadTagLlvmTy = nb.I32Ty;
+                if (LlvmFunctionEmitter.TryParseTaggedEnum(targetTy, out string parsedTagTy, out _, out _, out _, out _, out _))
+                    loadTagLlvmTy = nb.Types.Resolve(parsedTagTy);
+                else if (targetTy.LlvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "i128")
+                    loadTagLlvmTy = nb.Types.Resolve(targetTy.LlvmType);
+                var tagVal = api.BuildLoad(b, loadTagLlvmTy, addr);
+                if (loadTagLlvmTy != nb.I32Ty)
+                    tagVal = LlvmNativeIntrinsicLowerer.CoerceIntWidth(nb, tagVal, nb.I32Ty);
                 StoreToPlace(nb, inst.Dst, tagVal, new LlvmTypeInfo("i32", 4, 4), slotInfo, slotType, slotAllocas, ssaValues);
                 return false;
             }
@@ -1016,7 +1024,8 @@ internal sealed class LlvmNativeFunctionEmitter
                 uint disc = inst.Token.Table == TableId.VariantDef && inst.Token.Row < module.Meta.VariantDefs.Length
                     ? module.Meta.VariantDefs[(int)inst.Token.Row].DiscriminantOrIndex
                     : 0;
-                api.BuildStore(b, api.ConstInt(nb.I32Ty, disc), addr);
+                var tagTy = analyzer.ResolveEnumTagType(inst.Token);
+                api.BuildStore(b, api.ConstInt(nb.Types.Resolve(tagTy.LlvmType), disc), addr);
                 return false;
             }
 
@@ -1028,41 +1037,47 @@ internal sealed class LlvmNativeFunctionEmitter
                     StoreToPlace(nb, inst.Dst, api.ConstInt(nb.Types.Resolve(scalarTy.LlvmType), disc), scalarTy, slotInfo, slotType, slotAllocas, ssaValues);
                     return false;
                 }
+                var tagTy = analyzer.ResolveEnumTagType(inst.Token);
                 (LlvmValueRef Value, LlvmTypeInfo Type)? payload = null;
                 int payloadBytes = 8;
+                int payloadAlign = 1;
                 if (inst.Operands.Length > 0)
                 {
                     var evaluated = EvalOperand(nb, inst.Operands[0], slotInfo, slotType, slotAllocas, ssaValues);
                     payload = evaluated;
                     if (!evaluated.Type.IsZst && evaluated.Type.Size > payloadBytes)
                         payloadBytes = evaluated.Type.Size;
+                    if (!evaluated.Type.IsZst && evaluated.Type.Align > payloadAlign)
+                        payloadAlign = evaluated.Type.Align;
                 }
-                var vTy = new LlvmTypeInfo($"{{ i32, [{payloadBytes} x i8] }}", 4 + payloadBytes, 4);
+                var vTy = TargetLayoutEngine.MakeTaggedBufferLayout(tagTy, payloadBytes, payloadAlign);
                 if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
                     (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0) &&
-                    slotType.TryGetValue(inst.Dst.VarIndex, out var knownDstTy))
+                    slotType.TryGetValue(inst.Dst.VarIndex, out var knownDstTy) &&
+                    LlvmFunctionEmitter.TryParseTaggedEnum(knownDstTy, out string dstTagTy, out _, out bool dstIsRaw, out int dstTagSize, out int dstPayOff, out int dstPayAlign))
                 {
-                    if (knownDstTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal))
+                    if (dstIsRaw && knownDstTy.Size >= vTy.Size && dstPayOff >= dstTagSize && dstPayAlign >= payloadAlign)
                         vTy = knownDstTy;
-                    else if (LlvmFunctionEmitter.TryParseTypedTaggedEnum(knownDstTy, out _))
+                    else if (!dstIsRaw)
                     {
                         var llvmTyped = nb.Types.Resolve(knownDstTy.LlvmType);
-                        var tv = api.BuildInsertValue(b, api.ConstNull(llvmTyped), api.ConstInt(nb.I32Ty, disc), 0);
+                        var tv = api.BuildInsertValue(b, api.ConstNull(llvmTyped), api.ConstInt(nb.Types.Resolve(dstTagTy), disc), 0);
                         if (payload is { } pv && !pv.Type.IsZst)
                             tv = api.BuildInsertValue(b, tv, pv.Value, 1);
                         StoreToPlace(nb, inst.Dst, tv, knownDstTy, slotInfo, slotType, slotAllocas, ssaValues);
                         return false;
                     }
                 }
+                LlvmFunctionEmitter.TryParseTaggedEnum(vTy, out string vTagTy, out _, out _, out _, out int vPayOff, out int vPayAlign);
                 var llvmVTy = nb.Types.Resolve(vTy.LlvmType);
-                var cur = api.BuildInsertValue(b, api.ConstNull(llvmVTy), api.ConstInt(nb.I32Ty, disc), 0);
+                var cur = api.BuildInsertValue(b, api.ConstNull(llvmVTy), api.ConstInt(nb.Types.Resolve(vTagTy), disc), 0);
                 if (payload is { } pVal && !pVal.Type.IsZst)
                 {
-                    var tmp = BuildEntryAlloca(nb, llvmVTy, 4);
+                    var tmp = BuildEntryAlloca(nb, llvmVTy, (uint)Math.Max(1, vTy.Align));
                     api.BuildStore(b, cur, tmp);
-                    var payPtr = api.BuildInBoundsGEP(b, nb.I8Ty, tmp, [api.ConstInt(nb.I64Ty, 4)]);
+                    var payPtr = api.BuildInBoundsGEP(b, nb.I8Ty, tmp, [api.ConstInt(nb.I64Ty, (ulong)vPayOff)]);
                     var paySt = api.BuildStore(b, pVal.Value, payPtr);
-                    api.SetAlignment(paySt, (uint)Math.Min(4, Math.Max(1, pVal.Type.Align)));
+                    api.SetAlignment(paySt, (uint)Math.Min(vPayAlign, Math.Max(1, pVal.Type.Align)));
                     cur = api.BuildLoad(b, llvmVTy, tmp);
                 }
                 StoreToPlace(nb, inst.Dst, cur, vTy, slotInfo, slotType, slotAllocas, ssaValues);
@@ -1370,7 +1385,7 @@ internal sealed class LlvmNativeFunctionEmitter
             if (sigIdx < calleeSig.ParamTypes.Length)
             {
                 var expTy = calleeSig.ParamTypes[sigIdx];
-                if (t.LlvmType.StartsWith("{ i32, ", StringComparison.Ordinal) && expTy.LlvmType is "i8" or "i16" or "i32" or "i64")
+                if (LlvmFunctionEmitter.TryParseTaggedEnum(t, out _, out _, out _, out _, out _, out _) && expTy.LlvmType is "i8" or "i16" or "i32" or "i64")
                 {
                     v = api.BuildExtractValue(b, v, 0);
                     v = LlvmNativeIntrinsicLowerer.CoerceIntWidth(nb, v, nb.Types.Resolve(expTy.LlvmType));
@@ -1695,10 +1710,12 @@ internal sealed class LlvmNativeFunctionEmitter
                 };
                 bool isKind = fnSimple == "ReflectionLookupKind";
                 bool isOptType = fnSimple == "ReflectionLookupTypeById";
+                var optTagTy = layout.GetOptionalTagType();
+                var optTypeLayout = TargetLayoutEngine.MakeTaggedPayloadLayout(layout.PtrType, optTagTy);
                 var dstTy = isKind
                     ? new LlvmTypeInfo("i8", 1, 1)
                     : isOptType
-                        ? new LlvmTypeInfo("{ i32, ptr }", layout.Target.PointerBytes * 2, layout.Target.PointerBytes)
+                        ? optTypeLayout
                         : layout.SliceType;
                 var llvmDstTy = nb.Types.Resolve(dstTy.LlvmType);
                 var (findFn, findTy) = nb.GetOrAddFunction("__eisho_rt_find_type_reflect", nb.PtrTy, [nb.I64Ty]);
@@ -1728,7 +1745,7 @@ internal sealed class LlvmNativeFunctionEmitter
 
                 api.PositionAtEnd(b, bbMiss);
                 var missVal = isOptType
-                    ? api.BuildInsertValue(b, api.ConstNull(llvmDstTy), api.ConstInt(nb.I32Ty, 1), 0)
+                    ? api.BuildInsertValue(b, api.ConstNull(llvmDstTy), api.ConstInt(nb.Types.Resolve(optTagTy.LlvmType), 1), 0)
                     : api.ConstNull(llvmDstTy);
                 api.BuildBr(b, bbDone);
 
@@ -1839,6 +1856,13 @@ internal sealed class LlvmNativeFunctionEmitter
             {
                 var ty = layout.ResolveToken(c.TypeToken);
                 if (ty.IsZst) return (api.GetUndef(nb.I8Ty), ty);
+                if (c.FloatWidth == 16)
+                {
+                    ulong lo = (ulong)(c.FloatBits128 & ulong.MaxValue);
+                    ulong hi = (ulong)(c.FloatBits128 >> 64);
+                    var i128Val = api.ConstInt128(nb.I128Ty, lo, hi);
+                    return (api.BuildBitCast(nb.Builder, i128Val, nb.F128Ty), new LlvmTypeInfo("fp128", 16, 16));
+                }
                 var llvmTy = nb.Types.Resolve(ty.LlvmType);
                 if (ty.LlvmType == "fp128")
                     return (api.BuildFPExt(nb.Builder, api.ConstReal(nb.F64Ty, c.FloatValue), nb.F128Ty), ty);
@@ -1858,12 +1882,24 @@ internal sealed class LlvmNativeFunctionEmitter
             }
             case EilConstKind.Def:
             {
-                if (c.ConstToken.Table == TableId.ConstDef &&
-                    module.Meta.HasTable(TableId.ConstDef) &&
-                    c.ConstToken.Row < module.Meta.ConstDefs.Length)
+                LoadedModule cMod = module;
+                int cRow = -1;
+                if (graph is not null && graph.TryResolveConst(module, c.ConstToken, out var rc, genericEnv))
                 {
-                    var cd = module.Meta.ConstDefs[(int)c.ConstToken.Row];
-                    var ty = cd.TypeBlob != 0 ? layout.ResolveBlobType(cd.TypeBlob, genericEnv?.TypeArgs) : new LlvmTypeInfo("i64", 8, 8);
+                    cMod = rc.Module;
+                    cRow = rc.ConstRow;
+                }
+                else if (c.ConstToken.Table == TableId.ConstDef &&
+                         module.Meta.HasTable(TableId.ConstDef) &&
+                         c.ConstToken.Row < module.Meta.ConstDefs.Length)
+                {
+                    cRow = (int)c.ConstToken.Row;
+                }
+                if (cRow >= 0 && cMod.Meta.HasTable(TableId.ConstDef) && cRow < cMod.Meta.ConstDefs.Length)
+                {
+                    var cd = cMod.Meta.ConstDefs[cRow];
+                    var cLayout = ReferenceEquals(cMod, module) ? layout : new TargetLayoutEngine(layout.Target, cMod, graph);
+                    var ty = cd.TypeBlob != 0 ? cLayout.ResolveBlobType(cd.TypeBlob, genericEnv?.TypeArgs) : new LlvmTypeInfo("i64", 8, 8);
                     if (ty.IsZst)
                         ty = new LlvmTypeInfo("i64", 8, 8);
                     if (cd.Flags.HasFlag(VarFlags.IsInlineScalar))
@@ -1875,30 +1911,42 @@ internal sealed class LlvmNativeFunctionEmitter
                             return (api.ConstInt(nb.Types.Resolve(ty.LlvmType), unchecked((ulong)signedVal)), ty);
                         return (api.ConstInt(nb.I64Ty, unchecked((ulong)signedVal)), new LlvmTypeInfo("i64", 8, 8));
                     }
-                    if (module.Meta.HasTable(TableId.ConstValue) &&
-                        cd.InlineOrConstRow < module.Meta.ConstValues.Length)
+                    if (cMod.Meta.HasTable(TableId.ConstValue) &&
+                        cd.InlineOrConstRow < cMod.Meta.ConstValues.Length)
                     {
-                        var cv = module.Meta.ConstValues[(int)cd.InlineOrConstRow];
+                        var cv = cMod.Meta.ConstValues[(int)cd.InlineOrConstRow];
                         switch (cv.Kind)
                         {
                             case EishoCodec.ConstantValueKind.Int:
                             {
-                                var bytes = module.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
+                                var bytes = cMod.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
                                 var bi = new System.Numerics.BigInteger(bytes, isUnsigned: false, isBigEndian: false);
                                 var intTy = ty.LlvmType.StartsWith('i') ? ty : new LlvmTypeInfo("i64", 8, 8);
+                                if (intTy.LlvmType == "i128")
+                                {
+                                    var u128 = unchecked((UInt128)bi);
+                                    return (api.ConstInt128(nb.I128Ty, (ulong)(u128 & ulong.MaxValue), (ulong)(u128 >> 64)), intTy);
+                                }
                                 ulong low64 = (ulong)(bi & ulong.MaxValue);
                                 return (api.ConstInt(nb.Types.Resolve(intTy.LlvmType), low64), intTy);
                             }
                             case EishoCodec.ConstantValueKind.Float:
                             {
-                                var bytes = module.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
+                                var bytes = cMod.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
                                 double dv = System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(bytes);
                                 var fltTy = ty.LlvmType is "half" or "float" or "double" ? ty : new LlvmTypeInfo("double", 8, 8);
                                 return (api.ConstReal(nb.Types.Resolve(fltTy.LlvmType), dv), fltTy);
                             }
+                            case EishoCodec.ConstantValueKind.Float128:
+                            {
+                                var bytes = cMod.Meta.Blobs.GetBlob(cv.PayloadBlobOrDataOff);
+                                UInt128 bits = System.Buffers.Binary.BinaryPrimitives.ReadUInt128LittleEndian(bytes);
+                                var i128Val = api.ConstInt128(nb.I128Ty, (ulong)(bits & ulong.MaxValue), (ulong)(bits >> 64));
+                                return (api.BuildBitCast(nb.Builder, i128Val, nb.F128Ty), new LlvmTypeInfo("fp128", 16, 16));
+                            }
                             case EishoCodec.ConstantValueKind.Str:
                             {
-                                string text = module.GetUserString(cv.PayloadBlobOrDataOff);
+                                string text = cMod.GetUserString(cv.PayloadBlobOrDataOff);
                                 string sym = internString(text);
                                 var g = getOrAddStrGlobal(sym);
                                 int byteLen = System.Text.Encoding.UTF8.GetByteCount(text);
@@ -2110,9 +2158,9 @@ internal sealed class LlvmNativeFunctionEmitter
                     int payloadOffset = 4;
                     if (place.RootKind == EilPlaceRootKind.Var &&
                         slotType.TryGetValue(place.VarIndex, out var vt) &&
-                        vt.LlvmType is "{ i32, i64 }" or "{ i32, double }" or "{ i32, ptr }")
+                        LlvmFunctionEmitter.TryParseTaggedEnum(vt, out _, out _, out _, out _, out int parsedPayOff, out _))
                     {
-                        payloadOffset = 8;
+                        payloadOffset = parsedPayOff;
                     }
                     addr = api.BuildInBoundsGEP(b, nb.I8Ty, addr, [api.ConstInt(nb.I64Ty, (ulong)payloadOffset)]);
                     break;
@@ -2164,34 +2212,68 @@ internal sealed class LlvmNativeFunctionEmitter
     {
         var api = nb.Api;
         var b = nb.Builder;
-        bool srcIsRaw = srcTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) && srcTy.LlvmType.EndsWith(" x i8] }", StringComparison.Ordinal);
-        bool dstIsRaw = dstTy.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) && dstTy.LlvmType.EndsWith(" x i8] }", StringComparison.Ordinal);
+        if (!LlvmFunctionEmitter.TryParseTaggedEnum(srcTy, out string srcTag, out _, out bool srcIsRaw, out _, out int srcPayOff, out int srcPayAlign) ||
+            !LlvmFunctionEmitter.TryParseTaggedEnum(dstTy, out string dstTag, out string dstPay, out bool dstIsRaw, out _, out int dstPayOff, out int dstPayAlign))
+        {
+            result = default;
+            return false;
+        }
 
-        if (srcIsRaw && LlvmFunctionEmitter.TryParseTypedTaggedEnum(dstTy, out string dstElem))
+        var llvmSrcTag = nb.Types.Resolve(srcTag);
+        var llvmDstTag = nb.Types.Resolve(dstTag);
+
+        if (srcIsRaw && !dstIsRaw)
         {
             var srcLlvmTy = nb.Types.Resolve(srcTy.LlvmType);
-            var tmp = BuildEntryAlloca(nb, srcLlvmTy, 4);
+            var tmp = BuildEntryAlloca(nb, srcLlvmTy, (uint)Math.Max(1, srcTy.Align));
             api.BuildStore(b, val, tmp);
-            var disc = api.BuildLoad(b, nb.I32Ty, tmp);
-            var payPtr = api.BuildInBoundsGEP(b, nb.I8Ty, tmp, [api.ConstInt(nb.I64Ty, 4)]);
-            var payVal = api.BuildLoad(b, nb.Types.Resolve(dstElem), payPtr);
-            api.SetAlignment(payVal, 1);
+            var disc = api.BuildLoad(b, llvmSrcTag, tmp);
+            if (srcTag != dstTag)
+                disc = LlvmNativeIntrinsicLowerer.CoerceIntWidth(nb, disc, llvmDstTag);
+            var payPtr = api.BuildInBoundsGEP(b, nb.I8Ty, tmp, [api.ConstInt(nb.I64Ty, (ulong)srcPayOff)]);
+            var payVal = api.BuildLoad(b, nb.Types.Resolve(dstPay), payPtr);
+            api.SetAlignment(payVal, (uint)Math.Min(srcPayAlign, dstPayAlign));
             var out0 = api.BuildInsertValue(b, api.ConstNull(llvmDst), disc, 0);
             result = api.BuildInsertValue(b, out0, payVal, 1);
             return true;
         }
 
-        if (dstIsRaw && LlvmFunctionEmitter.TryParseTypedTaggedEnum(srcTy, out string srcElem))
+        if (dstIsRaw && !srcIsRaw)
         {
             var disc = api.BuildExtractValue(b, val, 0);
+            if (srcTag != dstTag)
+                disc = LlvmNativeIntrinsicLowerer.CoerceIntWidth(nb, disc, llvmDstTag);
             var payVal = api.BuildExtractValue(b, val, 1);
-            var tmp = BuildEntryAlloca(nb, llvmDst, 4);
+            var tmp = BuildEntryAlloca(nb, llvmDst, (uint)Math.Max(1, dstTy.Align));
             api.BuildStore(b, api.ConstNull(llvmDst), tmp);
             api.BuildStore(b, disc, tmp);
-            var payPtr = api.BuildInBoundsGEP(b, nb.I8Ty, tmp, [api.ConstInt(nb.I64Ty, 4)]);
+            var payPtr = api.BuildInBoundsGEP(b, nb.I8Ty, tmp, [api.ConstInt(nb.I64Ty, (ulong)dstPayOff)]);
             var paySt = api.BuildStore(b, payVal, payPtr);
-            api.SetAlignment(paySt, 1);
+            api.SetAlignment(paySt, (uint)Math.Min(srcPayAlign, dstPayAlign));
             result = api.BuildLoad(b, llvmDst, tmp);
+            return true;
+        }
+
+        if (srcIsRaw && dstIsRaw)
+        {
+            var srcLlvmTy = nb.Types.Resolve(srcTy.LlvmType);
+            var srcTmp = BuildEntryAlloca(nb, srcLlvmTy, (uint)Math.Max(1, srcTy.Align));
+            api.BuildStore(b, val, srcTmp);
+            var disc = api.BuildLoad(b, llvmSrcTag, srcTmp);
+            if (srcTag != dstTag)
+                disc = LlvmNativeIntrinsicLowerer.CoerceIntWidth(nb, disc, llvmDstTag);
+            var dstTmp = BuildEntryAlloca(nb, llvmDst, (uint)Math.Max(1, dstTy.Align));
+            api.BuildStore(b, api.ConstNull(llvmDst), dstTmp);
+            api.BuildStore(b, disc, dstTmp);
+            int copyBytes = Math.Min(srcTy.Size - srcPayOff, dstTy.Size - dstPayOff);
+            if (copyBytes > 0)
+            {
+                var srcPayPtr = api.BuildInBoundsGEP(b, nb.I8Ty, srcTmp, [api.ConstInt(nb.I64Ty, (ulong)srcPayOff)]);
+                var dstPayPtr = api.BuildInBoundsGEP(b, nb.I8Ty, dstTmp, [api.ConstInt(nb.I64Ty, (ulong)dstPayOff)]);
+                var (mcFn, mcTy) = nb.GetOrAddFunction("llvm.memcpy.p0.p0.i64", nb.VoidTy, [nb.PtrTy, nb.PtrTy, nb.I64Ty, nb.I1Ty]);
+                api.BuildCall(b, mcTy, mcFn, [dstPayPtr, srcPayPtr, api.ConstInt(nb.I64Ty, (ulong)copyBytes), api.ConstInt(nb.I1Ty, 0)]);
+            }
+            result = api.BuildLoad(b, llvmDst, dstTmp);
             return true;
         }
 

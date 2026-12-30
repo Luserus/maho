@@ -15,11 +15,11 @@ internal sealed class MoveAnalysis
     private readonly ResolutionContext context;
     private readonly OwnershipBody body;
     private readonly OwnershipTypeClassifier ownership;
-    private readonly List<Place> allTrackedPlaces;
+    private readonly int placeCount;
     private readonly Dictionary<Place, int> placeIds = [];
     private readonly Dictionary<Place, TypeRef> placeTypes = [];
     private readonly bool[] alwaysInitialized = [];
-    // Contiguous DFS subtree bounds [subtreeStart[i], subtreeEnd[i]) inside allTrackedPlaces.
+    // Contiguous DFS subtree bounds [subtreeStart[i], subtreeEnd[i]) inside tracked places.
     private readonly int[] subtreeEnd = [];
     // Immediate parent place index (-1 for roots).
     private readonly int[] parentIndex = [];
@@ -29,11 +29,12 @@ internal sealed class MoveAnalysis
     private readonly HashSet<Place> projectedContainers = [];
     private readonly SymbolHandle? callerType;
     private readonly ExtensionSymbol? callerExtension;
-    private readonly Dictionary<OwnershipBlock, InitializationState[]> incoming = [];
-    private readonly Dictionary<OwnershipBlock, InitializationState[]> outgoing = [];
-    private readonly Dictionary<OwnershipBlock, bool[]> incomingMoved = [];
-    private readonly Dictionary<OwnershipBlock, bool[]> outgoingMoved = [];
+    private readonly InitializationState[]?[] incoming;
+    private readonly InitializationState[]?[] outgoing;
+    private readonly bool[]?[] incomingMoved;
+    private readonly bool[]?[] outgoingMoved;
     private readonly InitializationState[] defaultInit;
+    private readonly bool hasDropCandidate;
 
     /// <summary>Initializes move and definite-initialization analysis for a lowered ownership body.</summary>
     public MoveAnalysis(ResolutionContext context, OwnershipBody body, OwnershipTypeClassifier? sharedOwnership = null)
@@ -43,13 +44,19 @@ internal sealed class MoveAnalysis
         ownership = sharedOwnership ?? new OwnershipTypeClassifier(context);
         VisibilityAnalysisPass.ResolveEnclosingContext(context, body.ContainingSymbol, out callerType, out callerExtension);
         CollectProjectedPlaces();
-        allTrackedPlaces = DiscoverTrackedPlaces(out var alwaysInitList, out var endList, out var parentList, out var childrenList);
+        placeCount = DiscoverTrackedPlaces(out var alwaysInitList, out var endList, out var parentList, out var childrenList, out hasDropCandidate);
         alwaysInitialized = alwaysInitList.ToArray();
         subtreeEnd = endList.ToArray();
         parentIndex = parentList.ToArray();
         childIndices = childrenList.ToArray();
 
-        defaultInit = new InitializationState[allTrackedPlaces.Count];
+        int blockCount = body.Blocks.Count;
+        incoming = new InitializationState[]?[blockCount];
+        outgoing = new InitializationState[]?[blockCount];
+        incomingMoved = new bool[]?[blockCount];
+        outgoingMoved = new bool[]?[blockCount];
+
+        defaultInit = new InitializationState[placeCount];
         for (int i = 0; i < alwaysInitialized.Length; i++)
         {
             defaultInit[i] = alwaysInitialized[i]
@@ -98,31 +105,63 @@ internal sealed class MoveAnalysis
     /// </summary>
     public OwnershipFacts Analyze()
     {
-        var rpoBlocks = ComputeReversePostOrder();
-        var reachable = new HashSet<OwnershipBlock>(rpoBlocks);
+        int blockCount = body.Blocks.Count;
+        if (blockCount == 0 || placeCount == 0)
+            return new OwnershipFacts(body, placeIds, subtreeEnd, defaultInit, incoming, hasDropCandidate);
+
+        var reachable = new bool[blockCount];
+
+        // Fast-path for straight-line bodies (Entry -> Exit with no back-edges or extra blocks).
+        if (blockCount == 2 &&
+            body.Entry.Id == 0 &&
+            body.Exit.Id == 1 &&
+            body.Entry.Predecessors.Count == 0 &&
+            body.Exit.Successors.Count == 0)
+        {
+            reachable[0] = true;
+            incoming[0] = CopyState(defaultInit);
+            incomingMoved[0] = new bool[placeCount];
+            if (body.Exit.Predecessors.Count > 0 && body.Exit.Statements.Count > 0)
+            {
+                reachable[1] = true;
+                var (entryOut, entryOutMoved) = Transfer(incoming[0]!, incomingMoved[0]!, body.Entry.Statements);
+                incoming[1] = entryOut;
+                incomingMoved[1] = entryOutMoved;
+            }
+            ReportInvalidUses(reachable);
+            return new OwnershipFacts(body, placeIds, subtreeEnd, defaultInit, incoming, hasDropCandidate);
+        }
+
+        var rpoBlocks = ComputeReversePostOrder(reachable);
         bool changed;
         do
         {
             changed = false;
-            foreach (var block in rpoBlocks)
+            for (int ri = 0; ri < rpoBlocks.Count; ri++)
             {
+                var block = rpoBlocks[ri];
+                int bid = block.Id;
                 if (!TryJoinPredecessors(block, reachable, out var input, out var inMoved))
                     continue;
 
-                if (!incoming.TryGetValue(block, out var currentInput) || !input.AsSpan().SequenceEqual(currentInput) ||
-                    !incomingMoved.TryGetValue(block, out var currentInMoved) || !inMoved.AsSpan().SequenceEqual(currentInMoved))
+                var currentInput = incoming[bid];
+                var currentInMoved = incomingMoved[bid];
+                if (currentInput is null || !input.AsSpan().SequenceEqual(currentInput) ||
+                    currentInMoved is null || !inMoved.AsSpan().SequenceEqual(currentInMoved))
                 {
-                    incoming[block] = input;
-                    incomingMoved[block] = inMoved;
+                    incoming[bid] = input;
+                    incomingMoved[bid] = inMoved;
                     changed = true;
                 }
 
                 var (output, outMoved) = Transfer(input, inMoved, block.Statements);
-                if (!outgoing.TryGetValue(block, out var currentOutput) || !output.AsSpan().SequenceEqual(currentOutput) ||
-                    !outgoingMoved.TryGetValue(block, out var currentOutMoved) || !outMoved.AsSpan().SequenceEqual(currentOutMoved))
+                var currentOutput = outgoing[bid];
+                var currentOutMoved = outgoingMoved[bid];
+                if (currentOutput is null || !output.AsSpan().SequenceEqual(currentOutput) ||
+                    currentOutMoved is null || !outMoved.AsSpan().SequenceEqual(currentOutMoved))
                 {
-                    outgoing[block] = output;
-                    outgoingMoved[block] = outMoved;
+                    outgoing[bid] = output;
+                    outgoingMoved[bid] = outMoved;
                     changed = true;
                 }
             }
@@ -130,49 +169,54 @@ internal sealed class MoveAnalysis
         while (changed);
 
         ReportInvalidUses(reachable);
-        return new OwnershipFacts(body, MaterializeMap(incoming), MaterializeMap(outgoing));
+        return new OwnershipFacts(body, placeIds, subtreeEnd, defaultInit, incoming, hasDropCandidate);
     }
 
     /// <summary>Discovers all root places and demand-expanded field/dereference projections in the body.</summary>
-    private List<Place> DiscoverTrackedPlaces(
+    private int DiscoverTrackedPlaces(
         out List<bool> alwaysInitList,
         out List<int> endList,
         out List<int> parentList,
-        out List<int[]?> childrenList)
+        out List<int[]?> childrenList,
+        out bool anyDropCandidate)
     {
-        var result = new List<Place>();
-        alwaysInitList = [];
-        endList = [];
-        parentList = [];
-        childrenList = [];
-        var visited = new HashSet<SymbolHandle>();
+        int count = 0;
+        int cap = body.PlaceTypes.Count;
+        alwaysInitList = new List<bool>(cap);
+        endList = new List<int>(cap);
+        parentList = new List<int>(cap);
+        childrenList = new List<int[]?>(cap);
+        anyDropCandidate = false;
+        HashSet<SymbolHandle>? visited = null;
 
         foreach (var (root, type) in body.PlaceTypes)
         {
             var rootPlace = new Place(root);
-            int rootIdx = AddTrackedPlace(rootPlace, type, parent: -1, result, alwaysInitList, endList, parentList, childrenList);
-            if (projectedRoots.Contains(root) || NeedsSubfieldExpansion(type))
+            int rootIdx = AddTrackedPlace(rootPlace, type, parent: -1, ref count, alwaysInitList, endList, parentList, childrenList);
+            bool needsDrop = NeedsSubfieldExpansion(type);
+            if (needsDrop)
+                anyDropCandidate = true;
+            if (projectedRoots.Contains(root) || needsDrop)
             {
-                visited.Clear();
-                CollectFieldPlaces(rootIdx, rootPlace, type, result, alwaysInitList, endList, parentList, childrenList, visited);
+                (visited ??= []).Clear();
+                CollectFieldPlaces(rootIdx, rootPlace, type, ref count, alwaysInitList, endList, parentList, childrenList, visited);
             }
-            endList[rootIdx] = result.Count;
+            endList[rootIdx] = count;
         }
-        return result;
+        return count;
     }
 
     private int AddTrackedPlace(
         Place place,
         TypeRef type,
         int parent,
-        List<Place> result,
+        ref int count,
         List<bool> alwaysInitList,
         List<int> endList,
         List<int> parentList,
         List<int[]?> childrenList)
     {
-        int idx = result.Count;
-        result.Add(place);
+        int idx = count++;
         placeIds[place] = idx;
         placeTypes[place] = type;
         alwaysInitList.Add(ownership.IsZeroSizedEmptyStruct(type));
@@ -187,7 +231,7 @@ internal sealed class MoveAnalysis
         int parentIdx,
         Place parent,
         TypeRef type,
-        List<Place> result,
+        ref int count,
         List<bool> alwaysInitList,
         List<int> endList,
         List<int> parentList,
@@ -206,25 +250,25 @@ internal sealed class MoveAnalysis
         if (ownership.IsOwningIndirection(type, out var pointeeType))
         {
             var derefPlace = parent.Dereference();
-            int derefIdx = AddTrackedPlace(derefPlace, pointeeType, parentIdx, result, alwaysInitList, endList, parentList, childrenList);
+            int derefIdx = AddTrackedPlace(derefPlace, pointeeType, parentIdx, ref count, alwaysInitList, endList, parentList, childrenList);
             (directChildren ??= []).Add(derefIdx);
             if (projectedContainers.Contains(derefPlace) || NeedsSubfieldExpansion(pointeeType))
-                CollectFieldPlaces(derefIdx, derefPlace, pointeeType, result, alwaysInitList, endList, parentList, childrenList, visited);
-            endList[derefIdx] = result.Count;
+                CollectFieldPlaces(derefIdx, derefPlace, pointeeType, ref count, alwaysInitList, endList, parentList, childrenList, visited);
+            endList[derefIdx] = count;
         }
 
         var fields = GetTypeFields(type);
         if (fields.Count > 0)
         {
-            Dictionary<SymbolHandle, TypeRef> genericSubs = BuildGenericSubstitutionMap(type);
+            Dictionary<SymbolHandle, TypeRef>? genericSubs = BuildGenericSubstitutionMap(type);
             for (int f = 0; f < fields.Count; f++)
             {
                 var fieldHandle = fields[f];
                 if (context.GetFieldSymbol(fieldHandle) is { } fieldSym)
                 {
                     var fieldPlace = parent.ProjectField(fieldHandle);
-                    var fieldType = genericSubs.Count > 0 ? fieldSym.Type.Substitute(genericSubs) : fieldSym.Type;
-                    int fieldIdx = AddTrackedPlace(fieldPlace, fieldType, parentIdx, result, alwaysInitList, endList, parentList, childrenList);
+                    var fieldType = genericSubs is { Count: > 0 } ? fieldSym.Type.Substitute(genericSubs) : fieldSym.Type;
+                    int fieldIdx = AddTrackedPlace(fieldPlace, fieldType, parentIdx, ref count, alwaysInitList, endList, parentList, childrenList);
                     (directChildren ??= []).Add(fieldIdx);
 
                     // Only recurse into by-value structs without custom Move/Destructor when projected deeper or requiring drop.
@@ -232,9 +276,9 @@ internal sealed class MoveAnalysis
                         !ownership.HasExplicitLifecycle(fieldType) &&
                         (projectedContainers.Contains(fieldPlace) || NeedsSubfieldExpansion(fieldType)))
                     {
-                        CollectFieldPlaces(fieldIdx, fieldPlace, fieldType, result, alwaysInitList, endList, parentList, childrenList, visited);
+                        CollectFieldPlaces(fieldIdx, fieldPlace, fieldType, ref count, alwaysInitList, endList, parentList, childrenList, visited);
                     }
-                    endList[fieldIdx] = result.Count;
+                    endList[fieldIdx] = count;
                 }
             }
         }
@@ -245,16 +289,16 @@ internal sealed class MoveAnalysis
             {
                 var elemPlace = parent.ProjectTupleElement(i);
                 var elemType = tupleType.Elements[i].Type;
-                int elemIdx = AddTrackedPlace(elemPlace, elemType, parentIdx, result, alwaysInitList, endList, parentList, childrenList);
+                int elemIdx = AddTrackedPlace(elemPlace, elemType, parentIdx, ref count, alwaysInitList, endList, parentList, childrenList);
                 (directChildren ??= []).Add(elemIdx);
 
                 if ((elemType.SpecialType is null or GenericSemanticType or TupleSemanticType) &&
                     !ownership.HasExplicitLifecycle(elemType) &&
                     (projectedContainers.Contains(elemPlace) || NeedsSubfieldExpansion(elemType)))
                 {
-                    CollectFieldPlaces(elemIdx, elemPlace, elemType, result, alwaysInitList, endList, parentList, childrenList, visited);
+                    CollectFieldPlaces(elemIdx, elemPlace, elemType, ref count, alwaysInitList, endList, parentList, childrenList, visited);
                 }
-                endList[elemIdx] = result.Count;
+                endList[elemIdx] = count;
             }
         }
 
@@ -264,21 +308,18 @@ internal sealed class MoveAnalysis
         visited.Remove(unwrap);
     }
 
-    /// <summary>Builds a generic-parameter-to-type-argument substitution map for a constructed generic <paramref name="targetType"/>.</summary>
-    private Dictionary<SymbolHandle, TypeRef> BuildGenericSubstitutionMap(TypeRef targetType)
+    /// <summary>Builds a generic-parameter-to-type-argument substitution map for a constructed generic <paramref name="targetType"/>, or <c>null</c> when none apply.</summary>
+    private Dictionary<SymbolHandle, TypeRef>? BuildGenericSubstitutionMap(TypeRef targetType)
     {
-        var subs = new Dictionary<SymbolHandle, TypeRef>();
-        if (targetType.SpecialType is GenericSemanticType gst && targetType.Handle is { } h)
-        {
-            var sym = context.GetSymbol(context.UnwrapAlias(h));
-            IReadOnlyList<SymbolHandle> gpHandles = sym switch
-            {
-                TypeSymbol ts => ts.GenericParameters,
-                _ => []
-            };
-            for (int i = 0; i < gpHandles.Count && i < gst.TypeArguments.Count; i++)
-                subs[gpHandles[i]] = gst.TypeArguments[i];
-        }
+        if (targetType.SpecialType is not GenericSemanticType gst || gst.TypeArguments.Count == 0 || targetType.Handle is not { } h)
+            return null;
+
+        if (context.GetSymbol(context.UnwrapAlias(h)) is not TypeSymbol ts || ts.GenericParameters.Count == 0)
+            return null;
+
+        var subs = new Dictionary<SymbolHandle, TypeRef>(Math.Min(ts.GenericParameters.Count, gst.TypeArguments.Count));
+        for (int i = 0; i < ts.GenericParameters.Count && i < gst.TypeArguments.Count; i++)
+            subs[ts.GenericParameters[i]] = gst.TypeArguments[i];
         return subs;
     }
 
@@ -332,13 +373,12 @@ internal sealed class MoveAnalysis
     }
 
     /// <summary>Computes the reachable blocks from <see cref="OwnershipBody.Entry"/> in reverse post-order so forward predecessors are evaluated before merges.</summary>
-    private List<OwnershipBlock> ComputeReversePostOrder()
+    private List<OwnershipBlock> ComputeReversePostOrder(bool[] visited)
     {
-        var visited = new HashSet<OwnershipBlock>();
         var postOrder = new List<OwnershipBlock>(body.Blocks.Count);
         var stack = new Stack<(OwnershipBlock Block, int NextSuccIndex)>();
 
-        visited.Add(body.Entry);
+        visited[body.Entry.Id] = true;
         stack.Push((body.Entry, 0));
 
         while (stack.Count > 0)
@@ -348,8 +388,11 @@ internal sealed class MoveAnalysis
             {
                 stack.Push((block, nextIndex + 1));
                 var successor = block.Successors[nextIndex];
-                if (visited.Add(successor))
+                if (!visited[successor.Id])
+                {
+                    visited[successor.Id] = true;
                     stack.Push((successor, 0));
+                }
             }
             else
             {
@@ -364,11 +407,11 @@ internal sealed class MoveAnalysis
     /// <summary>Joins initialization states and may-be-moved sets across all already-evaluated reachable predecessors of <paramref name="block"/>.</summary>
     private bool TryJoinPredecessors(
         OwnershipBlock block,
-        HashSet<OwnershipBlock> reachable,
+        bool[] reachable,
         out InitializationState[] init,
         out bool[] mayBeMoved)
     {
-        int count = allTrackedPlaces.Count;
+        int count = placeCount;
         if (ReferenceEquals(block, body.Entry) || block.Predecessors.Count == 0)
         {
             init = CopyState(defaultInit);
@@ -378,15 +421,19 @@ internal sealed class MoveAnalysis
 
         InitializationState[]? result = null;
         var movedResult = new bool[count];
-        foreach (var predecessor in block.Predecessors)
+        for (int pi = 0; pi < block.Predecessors.Count; pi++)
         {
-            if (!reachable.Contains(predecessor))
+            var predecessor = block.Predecessors[pi];
+            int predId = predecessor.Id;
+            if (!reachable[predId])
                 continue;
 
-            if (!outgoing.TryGetValue(predecessor, out var state))
+            var state = outgoing[predId];
+            if (state is null)
                 continue;
 
-            if (outgoingMoved.TryGetValue(predecessor, out var predMoved))
+            var predMoved = outgoingMoved[predId];
+            if (predMoved is not null)
             {
                 for (int i = 0; i < count; i++)
                     movedResult[i] |= predMoved[i];
@@ -506,17 +553,19 @@ internal sealed class MoveAnalysis
     }
 
     /// <summary>Replays converged data-flow states across reachable blocks to report invalid assignments, partial moves, and uninitialized or post-move uses.</summary>
-    private void ReportInvalidUses(HashSet<OwnershipBlock> reachable)
+    private void ReportInvalidUses(bool[] reachable)
     {
-        foreach (var block in body.Blocks)
+        for (int bi = 0; bi < body.Blocks.Count; bi++)
         {
-            if (!reachable.Contains(block))
+            var block = body.Blocks[bi];
+            if (!reachable[block.Id])
                 continue;
 
-            var state = CopyState(incoming.TryGetValue(block, out var inState) ? inState : defaultInit);
-            var mayBeMoved = incomingMoved.TryGetValue(block, out var inMoved)
+            var state = CopyState(incoming[block.Id] ?? defaultInit);
+            var inMoved = incomingMoved[block.Id];
+            var mayBeMoved = inMoved is not null
                 ? CopyBoolArray(inMoved)
-                : new bool[allTrackedPlaces.Count];
+                : new bool[placeCount];
 
             foreach (var statement in block.Statements)
             {
@@ -524,7 +573,7 @@ internal sealed class MoveAnalysis
                     statement.Origin is not Maho.Syntax.VariableDeclaration &&
                     statement.Place.Root is LocalVariableSymbol lvs &&
                     !lvs.Flags.HasFlag(VariableFlags.Mut) &&
-                    !statement.Place.Projections.Any(p => p.Kind == PlaceProjectionKind.Dereference) &&
+                    !HasDereferenceProjection(statement.Place) &&
                     lvs.Syntax is not null &&
                     lvs.Syntax.Declarator.Initializer is null &&
                     !IsPlaceAlwaysInitialized(statement.Place) &&
@@ -544,9 +593,18 @@ internal sealed class MoveAnalysis
                         if (statement.Place.Projections[depth].Kind != PlaceProjectionKind.Field)
                             continue;
 
-                        var containerPlace = depth == 0
-                            ? new Place(statement.Place.Root)
-                            : new Place(statement.Place.Root, statement.Place.Projections.Take(depth).ToArray());
+                        Place containerPlace;
+                        if (depth == 0)
+                        {
+                            containerPlace = new Place(statement.Place.Root);
+                        }
+                        else
+                        {
+                            var projs = new PlaceProjection[depth];
+                            for (int pj = 0; pj < depth; pj++)
+                                projs[pj] = statement.Place.Projections[pj];
+                            containerPlace = new Place(statement.Place.Root, projs);
+                        }
 
                         if (GetEffectiveState(state, mayBeMoved, containerPlace, out _) != InitializationState.Initialized &&
                             placeTypes.TryGetValue(containerPlace, out var containerType) &&
@@ -703,6 +761,14 @@ internal sealed class MoveAnalysis
         return sb.ToString();
     }
 
+    private static bool HasDereferenceProjection(Place place)
+    {
+        for (int i = 0; i < place.Projections.Count; i++)
+            if (place.Projections[i].Kind == PlaceProjectionKind.Dereference)
+                return true;
+        return false;
+    }
+
     private static InitializationState[] CopyState(InitializationState[] state)
     {
         var copy = new InitializationState[state.Length];
@@ -726,39 +792,32 @@ internal sealed class MoveAnalysis
             return InitializationState.Moved;
         return InitializationState.MaybeInitialized;
     }
-
-    /// <summary>Materializes array-backed per-block states into the public <see cref="OwnershipFacts"/> dictionary snapshot.</summary>
-    private Dictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> MaterializeMap(
-        IReadOnlyDictionary<OwnershipBlock, InitializationState[]> map)
-    {
-        var result = new Dictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>>(map.Count);
-        int count = allTrackedPlaces.Count;
-        foreach (var (block, arr) in map)
-        {
-            var dict = new Dictionary<Place, InitializationState>(count);
-            for (int i = 0; i < count; i++)
-                dict[allTrackedPlaces[i]] = arr[i];
-            result[block] = dict;
-        }
-        return result;
-    }
 }
 
 /// <summary>Fixed-point ownership states retained for later borrow checking and drop elaboration.</summary>
 internal sealed class OwnershipFacts
 {
     public OwnershipBody Body { get; }
-    public IReadOnlyDictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> Incoming { get; }
-    public IReadOnlyDictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> Outgoing { get; }
+    internal IReadOnlyDictionary<Place, int> PlaceIds { get; }
+    internal int[] SubtreeEnd { get; }
+    internal InitializationState[] DefaultInit { get; }
+    internal InitializationState[]?[] IncomingStates { get; }
+    internal bool HasDropCandidate { get; }
 
-    /// <summary>Initializes converged ownership facts for a body with its incoming and outgoing block states.</summary>
+    /// <summary>Initializes converged ownership facts for a body with compact array-backed incoming block states.</summary>
     internal OwnershipFacts(
         OwnershipBody body,
-        IReadOnlyDictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> incoming,
-        IReadOnlyDictionary<OwnershipBlock, IReadOnlyDictionary<Place, InitializationState>> outgoing)
+        IReadOnlyDictionary<Place, int> placeIds,
+        int[] subtreeEnd,
+        InitializationState[] defaultInit,
+        InitializationState[]?[] incomingStates,
+        bool hasDropCandidate)
     {
         Body = body;
-        Incoming = incoming;
-        Outgoing = outgoing;
+        PlaceIds = placeIds;
+        SubtreeEnd = subtreeEnd;
+        DefaultInit = defaultInit;
+        IncomingStates = incomingStates;
+        HasDropCandidate = hasDropCandidate;
     }
 }

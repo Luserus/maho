@@ -632,7 +632,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         bool hasWildcard = false;
-        var matchedVariants = new HashSet<string>();
+        var matchedVariants = new HashSet<SymbolPart>(SymbolPart.NameOnlyComparer.Instance);
         var matchedUnionVariants = new HashSet<int>();
         var matchedTypes = new HashSet<TypeRef>();
         TypeRef armResultType = voidType;
@@ -669,7 +669,7 @@ internal sealed partial class ExpressionResolutionPass
             {
                 foreach (var vHandle in sumTypeSym.EnumVariants)
                 {
-                    if (context.GetEnumVariantSymbol(vHandle) is { } vSym && !matchedVariants.Contains(vSym.Name.Text))
+                    if (context.GetEnumVariantSymbol(vHandle) is { } vSym && !matchedVariants.Contains(vSym.Name))
                     {
                         context.Diagnostics.ReportNonExhaustiveMatch(
                             match.MatchKeyword.Span,
@@ -748,7 +748,7 @@ internal sealed partial class ExpressionResolutionPass
         ISumTypeSymbol? sumTypeSym,
         UnionSemanticType? unionType,
         ref bool hasWildcard,
-        HashSet<string> matchedVariants,
+        HashSet<SymbolPart> matchedVariants,
         HashSet<int> matchedUnionVariants,
         HashSet<TypeRef> matchedTypes,
         SourceText? source,
@@ -766,7 +766,7 @@ internal sealed partial class ExpressionResolutionPass
                 break;
 
             case EnumVariantPattern variantPat:
-                var variantName = context.GetScopedSymbolName(variantPat.Name).Last.Text;
+                var variantPart = context.GetScopedSymbolName(variantPat.Name).Last;
                 if (sumTypeSym is not null && sumTypeSym.EnumVariants.Count > 0)
                 {
                     var governingSubst = governingTypeSym is not null
@@ -775,10 +775,10 @@ internal sealed partial class ExpressionResolutionPass
                     bool found = false;
                     foreach (var vHandle in sumTypeSym.EnumVariants)
                     {
-                        if (context.GetEnumVariantSymbol(vHandle) is { } v && v.Name.Text == variantName)
+                        if (context.GetEnumVariantSymbol(vHandle) is { } v && v.Name.MatchesName(variantPart))
                         {
                             found = true;
-                            matchedVariants.Add(variantName);
+                            matchedVariants.Add(variantPart);
                             context.ResolvedTree.AddReference(variantPat, vHandle);
                             if (variantPat.SubPatterns is { } subPatterns)
                             {
@@ -797,10 +797,10 @@ internal sealed partial class ExpressionResolutionPass
                             {
                                 foreach (var fp in fieldPatterns)
                                 {
-                                    var fieldName = context.GetScopedSymbolName(fp.FieldName).Last.Text;
+                                    var fieldPart = context.GetScopedSymbolName(fp.FieldName).Last;
                                     foreach (var fh in v.Fields)
                                     {
-                                        if (context.GetFieldSymbol(fh) is { } fieldSym && fieldSym.Name.Text == fieldName)
+                                        if (context.GetFieldSymbol(fh) is { } fieldSym && fieldSym.Name.MatchesName(fieldPart))
                                         {
                                             context.ResolvedTree.AddReference(fp.FieldName, fh);
                                             var fieldType = governingSubst is { Count: > 0 }
@@ -820,7 +820,7 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         context.Diagnostics.ReportInvalidPatternForSumType(
                             variantPat.GetSpan() ?? default,
-                            variantName,
+                            variantPart.Text,
                             (sumTypeSym as Symbol)?.Name.ToString() ?? "Enum",
                             source);
                     }
@@ -834,7 +834,7 @@ internal sealed partial class ExpressionResolutionPass
                     SymbolHandle matchedUvHandle = default;
                     foreach (var uvHandle in sumTypeSym.UnionVariants)
                     {
-                        if (context.GetUnionVariantSymbol(uvHandle) is { } uv && uv.Name.Text == variantName)
+                        if (context.GetUnionVariantSymbol(uvHandle) is { } uv && uv.Name.MatchesName(variantPart))
                         {
                             matchedUv = uv;
                             matchedUvHandle = uvHandle;
@@ -857,7 +857,7 @@ internal sealed partial class ExpressionResolutionPass
                             {
                                 context.Diagnostics.ReportInvalidPatternForSumType(
                                     variantPat.GetSpan() ?? default,
-                                    variantName,
+                                    variantPart.Text,
                                     (sumTypeSym as Symbol)?.Name.ToString() ?? "Union",
                                     source);
                             }
@@ -870,7 +870,17 @@ internal sealed partial class ExpressionResolutionPass
                     else
                     {
                         var constituents = sumTypeSym.UnionConstituents;
-                        var matched = constituents.FirstOrDefault(c => c.ToDisplayString(context) == variantName || (c.Handle is { } ch && context.GetTypeSymbol(ch)?.Name.Text == variantName));
+                        TypeRef matched = default;
+                        for (int ci = 0; ci < constituents.Count; ci++)
+                        {
+                            var c = constituents[ci];
+                            if ((c.Handle is { } ch && context.GetTypeSymbol(ch)?.Name.MatchesName(variantPart) == true) ||
+                                variantPart.MatchesText(c.ToDisplayString(context)))
+                            {
+                                matched = c;
+                                break;
+                            }
+                        }
                         if (matched != default)
                         {
                             matchedTypes.Add(matched);
@@ -891,7 +901,7 @@ internal sealed partial class ExpressionResolutionPass
                             string name = (sumTypeSym as Symbol)?.Name.ToString() ?? "Union";
                             context.Diagnostics.ReportInvalidPatternForSumType(
                                 variantPat.GetSpan() ?? default,
-                                variantName,
+                                variantPart.Text,
                                 name,
                                 source);
                         }
@@ -900,7 +910,17 @@ internal sealed partial class ExpressionResolutionPass
                 else if (unionType is not null || (sumTypeSym is not null && sumTypeSym.UnionConstituents.Count > 0))
                 {
                     var constituents = unionType?.Variants ?? sumTypeSym!.UnionConstituents;
-                    var matched = constituents.FirstOrDefault(c => c.ToDisplayString(context) == variantName || (c.Handle is { } ch && context.GetTypeSymbol(ch)?.Name.Text == variantName));
+                    TypeRef matched = default;
+                    for (int ci = 0; ci < constituents.Count; ci++)
+                    {
+                        var c = constituents[ci];
+                        if ((c.Handle is { } ch && context.GetTypeSymbol(ch)?.Name.MatchesName(variantPart) == true) ||
+                            variantPart.MatchesText(c.ToDisplayString(context)))
+                        {
+                            matched = c;
+                            break;
+                        }
+                    }
                     if (matched != default)
                     {
                         matchedTypes.Add(matched);
@@ -912,7 +932,7 @@ internal sealed partial class ExpressionResolutionPass
                         string name = unionType?.ToDisplayString(context) ?? (sumTypeSym as Symbol)?.Name.ToString() ?? "Union";
                         context.Diagnostics.ReportInvalidPatternForSumType(
                             variantPat.GetSpan() ?? default,
-                            variantName,
+                            variantPart.Text,
                             name,
                             source);
                     }
@@ -1092,7 +1112,7 @@ internal sealed partial class ExpressionResolutionPass
             if (matchesTargetSumVariant && (subSum is not null || subUnion is not null))
             {
                 bool subWildcard = false;
-                var subMatchedVariants = new HashSet<string>();
+                var subMatchedVariants = new HashSet<SymbolPart>(SymbolPart.NameOnlyComparer.Instance);
                 var subMatchedUnionVariants = new HashSet<int>();
                 var subMatchedTypes = new HashSet<TypeRef>();
                 ValidatePattern(variantPat, armScope, unwrappedTarget, subTypeSym, subSum, subUnion, ref subWildcard, subMatchedVariants, subMatchedUnionVariants, subMatchedTypes, variantPat.GetSource(), containingFunction);
@@ -2006,11 +2026,19 @@ internal sealed partial class ExpressionResolutionPass
         }
         if (isTrait)
         {
-            context.Diagnostics.ReportInvalidSelfTypeUsage(
-                selfExpr.Keyword.Span,
-                "as a value or static receiver inside an trait",
-                selfExpr.GetSource());
-            return TypeRef.Error;
+            if (!inTraitConstantDefault)
+            {
+                context.Diagnostics.ReportInvalidSelfTypeUsage(
+                    selfExpr.Keyword.Span,
+                    "as a value or static receiver inside an trait",
+                    selfExpr.GetSource());
+                return TypeRef.Error;
+            }
+            if (ownerH != default)
+            {
+                context.ResolvedTree.AddReference(selfExpr, ownerH);
+                return TypeRef.Resolved(ownerH);
+            }
         }
         if (ownerH != default)
             context.ResolvedTree.AddReference(selfExpr, ownerH);

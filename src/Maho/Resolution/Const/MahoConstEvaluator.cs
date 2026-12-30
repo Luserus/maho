@@ -80,6 +80,7 @@ internal enum ConstValKind : byte
     Bool,
     Int,
     Float,
+    Float128,
     Char,
     Str,
     Struct,
@@ -220,6 +221,7 @@ internal sealed class ConstVal
     public bool BoolVal { get; }
     public BigInteger IntVal { get; }
     public double FloatVal { get; }
+    public UInt128 FloatBits128 { get; }
     public uint CharVal { get; }
     public string StrVal { get; } = string.Empty;
     public Dictionary<string, ConstCell>? StructFields { get; }
@@ -237,7 +239,7 @@ internal sealed class ConstVal
     private ConstVal(ConstValKind kind) => Kind = kind;
 
     /// <summary> Initializes a <see cref="ConstVal"/> with the specified kind and typed payload. </summary>
-    private ConstVal(ConstValKind kind, bool b = false, BigInteger? i = null, double f = 0.0, uint c = 0, string? s = null,
+    private ConstVal(ConstValKind kind, bool b = false, BigInteger? i = null, double f = 0.0, UInt128 f128 = default, uint c = 0, string? s = null,
         Dictionary<string, ConstCell>? fields = null, string? typeName = null, List<ConstCell>? elements = null,
         TokenStream tokens = default, ConstTokenTreeValue? tree = null, ConstSpanValue? span = null,
         Token? identToken = null, TokenKind delim = TokenKind.NullToken, ConstDiagBuilderValue? diag = null, ConstCell? cellRef = null)
@@ -246,6 +248,7 @@ internal sealed class ConstVal
         BoolVal = b;
         IntVal = i ?? BigInteger.Zero;
         FloatVal = f;
+        FloatBits128 = f128;
         CharVal = c;
         StrVal = s ?? string.Empty;
         StructFields = fields;
@@ -266,6 +269,8 @@ internal sealed class ConstVal
     public static ConstVal Int(BigInteger v) => new(ConstValKind.Int, i: v);
     /// <summary> Creates a floating-point compile-time value. </summary>
     public static ConstVal Float(double v) => new(ConstValKind.Float, f: v);
+    /// <summary> Creates a 128-bit IEEE-754 floating-point compile-time value preserving exact bit pattern. </summary>
+    public static ConstVal Float128Bits(UInt128 bits) => new(ConstValKind.Float128, f128: bits);
     /// <summary> Creates a Unicode scalar character compile-time value. </summary>
     public static ConstVal Char(uint v) => new(ConstValKind.Char, c: v);
     /// <summary> Creates a string compile-time value. </summary>
@@ -314,6 +319,7 @@ internal sealed class ConstVal
             case ConstValKind.Bool: return ConstantValue.FromBool(v.BoolVal);
             case ConstValKind.Int: return ConstantValue.FromInt(v.IntVal);
             case ConstValKind.Float: return ConstantValue.FromFloat(v.FloatVal);
+            case ConstValKind.Float128: return ConstantValue.FromFloat128Bits(v.FloatBits128);
             case ConstValKind.Char: return ConstantValue.FromChar(v.CharVal);
             case ConstValKind.Str: return ConstantValue.FromStr(v.StrVal);
             case ConstValKind.Struct when v.StructFields is not null:
@@ -352,6 +358,7 @@ internal sealed class ConstVal
         ConstantValueKind.Bool => Bool(cv.AsBool),
         ConstantValueKind.Int => Int(cv.AsInt),
         ConstantValueKind.Float => Float(cv.AsFloat),
+        ConstantValueKind.Float128 => Float128Bits(cv.AsFloat128Bits),
         ConstantValueKind.Char => Char(cv.AsChar),
         ConstantValueKind.Str => Str(cv.AsStr),
         ConstantValueKind.Aggregate when cv.AsAggregate.Fields is { } fields =>
@@ -676,7 +683,9 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 
             case LocalConstantDeclaration constDecl:
                 {
-                    var initVal = EvalExpr(constDecl.Declaration.Value, env, out flow).Deref();
+                    if (constDecl.Declaration.Value is not { } constValExpr)
+                        return ConstVal.UnitVal;
+                    var initVal = EvalExpr(constValExpr, env, out flow).Deref();
                     if (aborted || flow != FlowControl.None)
                         return initVal;
 
@@ -1594,6 +1603,14 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (activeContext.ResolvedTree.TryGetReference(access, out var memHandle))
         {
             var memSym = activeContext.GetSymbol(memHandle);
+            if (memSym is ConstantSymbol cs)
+            {
+                if (cs.Value.Kind != ConstantValueKind.None)
+                    return ConstVal.FromConstantValue(cs.Value);
+                if (cs.Syntax?.Value is { } cVal)
+                    return EvalExpr(cVal, new EvalEnv(), out flow).Deref();
+                return ConstVal.NoneVal;
+            }
             if (memSym is FieldSymbol fs && fs.Flags.HasFlag(VariableFlags.Const) && fs.Syntax?.Declarator.Initializer?.Initializer is { } fi)
                 return EvalExpr(fi, new EvalEnv(), out flow).Deref();
             if (memSym is PropertySymbol ps && (ps.IntrinsicConstSignature is not null || ps.IntrinsicSignature is not null || ps.Syntax is not null))
@@ -2127,7 +2144,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     /// <summary> Clones a quote template token and attaches an opaque hygiene expansion context when <paramref name="expansionId"/> is non-zero. </summary>
     private Token CloneTokenSimple(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> set)
     {
-        var cloned = new Token(token.Source, token.Span, token.Kind, token.LeadingTrivia, token.TrailingTrivia, token.MatchingKind, token.CustomValue, token.IsEscapedIdentifier);
+        var cloned = token.Clone();
         if (expansionId != 0)
         {
             var baseCtx = context.GetSyntaxContext(token);

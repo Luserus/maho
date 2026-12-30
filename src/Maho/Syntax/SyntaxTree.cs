@@ -67,7 +67,7 @@ public sealed class SyntaxTree
             return false;
 
         if (overrideText is not null)
-            return string.Equals(SourceText.ToString(), overrideText, System.StringComparison.Ordinal);
+            return SourceText.Utf8EqualsUtf16(SourceText.AsBytes(), overrideText);
 
         if (IsInMemoryOverride)
             return false;

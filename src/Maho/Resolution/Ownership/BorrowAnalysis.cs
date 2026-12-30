@@ -19,7 +19,7 @@ internal sealed class BorrowAnalysis
     private readonly Dictionary<OwnershipBlock, HashSet<Loan>> outgoing = [];
     private readonly Dictionary<OwnershipBlock, HashSet<Symbol>> liveIn = [];
     private readonly Dictionary<OwnershipBlock, HashSet<Symbol>> liveOut = [];
-    private readonly Dictionary<OwnershipStatement, HashSet<Symbol>> liveAfter = [];
+    private HashSet<Symbol>?[][] liveAfter = [];
 
     /// <summary>Initializes borrow exclusivity analysis for a lowered ownership body.</summary>
     public BorrowAnalysis(ResolutionContext context, OwnershipBody body)
@@ -38,13 +38,31 @@ internal sealed class BorrowAnalysis
     /// </remarks>
     public void Analyze()
     {
+        // Fast-path: loans only enter the active set from Borrow statements with a LoanOwner.
+        bool hasAnyLoan = false;
+        for (int bi = 0; bi < body.Blocks.Count && !hasAnyLoan; bi++)
+        {
+            var stmts = body.Blocks[bi].Statements;
+            for (int si = 0; si < stmts.Count; si++)
+            {
+                if (stmts[si].Kind == OwnershipStatementKind.Borrow && stmts[si].LoanOwner is not null)
+                {
+                    hasAnyLoan = true;
+                    break;
+                }
+            }
+        }
+        if (!hasAnyLoan)
+            return;
+
         ComputeLoanLiveness();
         bool changed;
         do
         {
             changed = false;
-            foreach (var block in body.Blocks)
+            for (int bi = 0; bi < body.Blocks.Count; bi++)
             {
+                var block = body.Blocks[bi];
                 var input = Join(block);
                 if (!SetEquals(Get(incoming, block), input))
                 {
@@ -52,7 +70,7 @@ internal sealed class BorrowAnalysis
                     changed = true;
                 }
 
-                var output = Transfer(input, block, report: false);
+                var output = Transfer(input, bi, block, report: false);
                 if (!SetEquals(Get(outgoing, block), output))
                 {
                     outgoing[block] = output;
@@ -62,8 +80,11 @@ internal sealed class BorrowAnalysis
         }
         while (changed);
 
-        foreach (var block in body.Blocks)
-            Transfer(Get(incoming, block), block, report: true);
+        for (int bi = 0; bi < body.Blocks.Count; bi++)
+        {
+            var block = body.Blocks[bi];
+            Transfer(Get(incoming, block), bi, block, report: true);
+        }
     }
 
     /// <summary>
@@ -86,27 +107,41 @@ internal sealed class BorrowAnalysis
     /// overlapping loan; a shared loan conflicts only with a mutable one. Moves and assignments
     /// conflict with all overlapping loans. Holder liveness then retires loans at their final use.
     /// </remarks>
-    private HashSet<Loan> Transfer(IEnumerable<Loan> input, OwnershipBlock block, bool report)
+    private HashSet<Loan> Transfer(IEnumerable<Loan> input, int blockIndex, OwnershipBlock block, bool report)
     {
         var active = new HashSet<Loan>(input);
-        foreach (var statement in block.Statements)
+        List<Loan>? toRemove = null;
+        var stmts = block.Statements;
+        for (int stmtIndex = 0; stmtIndex < stmts.Count; stmtIndex++)
         {
+            var statement = stmts[stmtIndex];
             if (statement.Kind == OwnershipStatementKind.StorageDead)
             {
                 active.RemoveWhere(loan => ReferenceEquals(loan.Owner, statement.Place.Root));
-                var referentLoans = active.Where(loan => Overlaps(loan.Referent, statement.Place)).ToList();
-                foreach (var loan in referentLoans)
+                if (active.Count > 0)
                 {
-                    if (report && statement.Place.Root is LocalVariableSymbol local)
+                    toRemove?.Clear();
+                    foreach (var loan in active)
                     {
-                        context.Diagnostics.ReportBorrowEscapesLocal(
-                            loan.Origin,
-                            local.Name.Text,
-                            statement.Span,
-                            loan.Source,
-                            statement.Source);
+                        if (Overlaps(loan.Referent, statement.Place))
+                        {
+                            if (report && statement.Place.Root is LocalVariableSymbol local)
+                            {
+                                context.Diagnostics.ReportBorrowEscapesLocal(
+                                    loan.Origin,
+                                    local.Name.Text,
+                                    statement.Span,
+                                    loan.Source,
+                                    statement.Source);
+                            }
+                            (toRemove ??= []).Add(loan);
+                        }
                     }
-                    active.Remove(loan);
+                    if (toRemove is { Count: > 0 })
+                    {
+                        for (int ri = 0; ri < toRemove.Count; ri++)
+                            active.Remove(toRemove[ri]);
+                    }
                 }
                 continue;
             }
@@ -114,18 +149,23 @@ internal sealed class BorrowAnalysis
             if (statement.Kind == OwnershipStatementKind.Borrow)
             {
                 var kind = statement.BorrowKind ?? BorrowKind.Shared;
-                foreach (var loan in active.Where(loan => Overlaps(loan.Referent, statement.Place)))
+                if (report && active.Count > 0)
                 {
-                    bool conflicts = kind == BorrowKind.Mutable || loan.Kind == BorrowKind.Mutable;
-                    if (conflicts && report)
-                        ReportConflict(statement, loan, kind == BorrowKind.Mutable ? "mutably borrow" : "borrow");
+                    foreach (var loan in active)
+                    {
+                        if (!Overlaps(loan.Referent, statement.Place))
+                            continue;
+                        bool conflicts = kind == BorrowKind.Mutable || loan.Kind == BorrowKind.Mutable;
+                        if (conflicts)
+                            ReportConflict(statement, loan, kind == BorrowKind.Mutable ? "mutably borrow" : "borrow");
+                    }
                 }
 
                 // A borrow passed directly to a call ends with the call; only a local/parameter
                 // owner creates a loan that can survive into a subsequent program point.
                 if (statement.LoanOwner is { } owner)
                     active.Add(new Loan(statement.Place, kind, owner, statement.Span, statement.Source));
-                EndDeadLoans(active, statement);
+                EndDeadLoans(active, blockIndex, stmtIndex);
                 continue;
             }
 
@@ -133,11 +173,11 @@ internal sealed class BorrowAnalysis
             {
                 bool isMove = statement.Kind == OwnershipStatementKind.Use && statement.UseKind == OwnershipUseKind.Move;
                 bool isWrite = statement.Kind == OwnershipStatementKind.Assign;
-                if (isMove || isWrite)
+                if (report && (isMove || isWrite) && active.Count > 0)
                 {
-                    foreach (var loan in active.Where(loan => Overlaps(loan.Referent, statement.Place)))
+                    foreach (var loan in active)
                     {
-                        if (report)
+                        if (Overlaps(loan.Referent, statement.Place))
                             ReportConflict(statement, loan, isMove ? "move" : "assign to");
                     }
                 }
@@ -150,7 +190,7 @@ internal sealed class BorrowAnalysis
                 }
             }
 
-            EndDeadLoans(active, statement);
+            EndDeadLoans(active, blockIndex, stmtIndex);
         }
         active.RemoveWhere(loan => !GetLive(liveOut, block).Contains(loan.Owner));
         return active;
@@ -170,10 +210,16 @@ internal sealed class BorrowAnalysis
         do
         {
             changed = false;
-            foreach (var block in body.Blocks.AsEnumerable().Reverse())
+            for (int bi = body.Blocks.Count - 1; bi >= 0; bi--)
             {
-                var output = new HashSet<Symbol>(block.Successors.SelectMany(successor => GetLive(liveIn, successor)));
-                var input = TransferLiveness(block, output);
+                var block = body.Blocks[bi];
+                var output = new HashSet<Symbol>();
+                for (int si = 0; si < block.Successors.Count; si++)
+                {
+                    if (liveIn.TryGetValue(block.Successors[si], out var succLive))
+                        output.UnionWith(succLive);
+                }
+                var input = TransferLiveness(bi, block, output);
                 if (!SetEquals(GetLive(liveOut, block), output))
                 {
                     liveOut[block] = output;
@@ -188,9 +234,12 @@ internal sealed class BorrowAnalysis
         }
         while (changed);
 
-        liveAfter.Clear();
-        foreach (var block in body.Blocks)
-            TransferLiveness(block, GetLive(liveOut, block), recordAfter: true);
+        liveAfter = new HashSet<Symbol>?[body.Blocks.Count][];
+        for (int bi = 0; bi < body.Blocks.Count; bi++)
+        {
+            var block = body.Blocks[bi];
+            TransferLiveness(bi, block, GetLive(liveOut, block), recordAfter: true);
+        }
     }
 
     /// <summary>
@@ -199,34 +248,47 @@ internal sealed class BorrowAnalysis
     /// <param name="recordAfter">
     /// When true, snapshots the set immediately after each statement for the forward loan pass.
     /// </param>
-    private HashSet<Symbol> TransferLiveness(OwnershipBlock block, IEnumerable<Symbol> output, bool recordAfter = false)
+    private HashSet<Symbol> TransferLiveness(int blockIndex, OwnershipBlock block, IEnumerable<Symbol> output, bool recordAfter = false)
     {
         var live = new HashSet<Symbol>(output);
+        HashSet<Symbol>? sharedSnapshot = null;
+        HashSet<Symbol>?[]? afterRow = recordAfter ? new HashSet<Symbol>?[block.Statements.Count] : null;
+        if (afterRow is not null)
+            liveAfter[blockIndex] = afterRow;
         for (int index = block.Statements.Count - 1; index >= 0; index--)
         {
             var statement = block.Statements[index];
-            if (recordAfter)
-                liveAfter[statement] = [.. live];
+            if (afterRow is not null)
+                afterRow[index] = sharedSnapshot ??= [.. live];
 
+            bool mutated;
             switch (statement.Kind)
             {
                 case OwnershipStatementKind.StorageDead:
                 case OwnershipStatementKind.Assign:
-                    live.Remove(statement.Place.Root);
+                    mutated = live.Remove(statement.Place.Root);
                     break;
                 case OwnershipStatementKind.Borrow:
                 case OwnershipStatementKind.Use:
-                    live.Add(statement.Place.Root);
+                    mutated = live.Add(statement.Place.Root);
+                    break;
+                default:
+                    mutated = false;
                     break;
             }
+            if (mutated)
+                sharedSnapshot = null;
         }
         return live;
     }
 
-    /// <summary>Removes named loans whose holder is not live after <paramref name="statement"/>.</summary>
-    private void EndDeadLoans(HashSet<Loan> active, OwnershipStatement statement)
+    /// <summary>Removes named loans whose holder is not live after statement <paramref name="stmtIndex"/> in block <paramref name="blockIndex"/>.</summary>
+    private void EndDeadLoans(HashSet<Loan> active, int blockIndex, int stmtIndex)
     {
-        if (liveAfter.TryGetValue(statement, out var live))
+        if (active.Count == 0 || (uint)blockIndex >= (uint)liveAfter.Length)
+            return;
+        var row = liveAfter[blockIndex];
+        if (row is not null && (uint)stmtIndex < (uint)row.Length && row[stmtIndex] is { } live)
             active.RemoveWhere(loan => !live.Contains(loan.Owner));
     }
 

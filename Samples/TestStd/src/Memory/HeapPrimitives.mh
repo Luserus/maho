@@ -35,7 +35,7 @@ public unsafeonly func AllocSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mu
     let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
-    return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut<TVal>(raw.address), len);
+    return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(raw.address), len);
 }
 
 public unsafeonly func AllocSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized

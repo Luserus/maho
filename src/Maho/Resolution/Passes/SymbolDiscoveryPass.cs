@@ -925,7 +925,8 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var symbol = context.CreateConstantSymbol(ownerScope, namePart, containingNamespace, declaration, out var constHandle);
         symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const;
         context.RegisterSyntaxScope(declaration, enclosingScope);
-        DiscoverBlockExpressions(declaration.Value, enclosingScope, constHandle, containingMethod: null);
+        if (declaration.Value is not null)
+            DiscoverBlockExpressions(declaration.Value, enclosingScope, constHandle, containingMethod: null);
     }
 
     /// <summary>
@@ -937,7 +938,17 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         var symbol = context.CreateConstantSymbol(scope, namePart, containingNamespace: null, declaration, out _);
         symbol.Parent = containingType;
         symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const | VariableFlags.Static;
-        DiscoverBlockExpressions(declaration.Value, scope, containingType, containingMethod: null);
+        symbol.IsAbstract = declaration.Value is null;
+        if (declaration.Identifier is QualifiedName qual && qual.Parts.Count >= 2)
+        {
+            symbol.IsTraitScoped = true;
+            var ifaceParts = new SymbolPart[qual.Parts.Count - 1];
+            for (int i = 0; i < ifaceParts.Length; i++)
+                ifaceParts[i] = ResolutionContext.GetSymbolName(qual.Parts[i]).Last;
+            symbol.ExplicitTraitName = new SymbolName(ifaceParts);
+        }
+        if (declaration.Value is not null)
+            DiscoverBlockExpressions(declaration.Value, scope, containingType, containingMethod: null);
     }
 
     /// <summary>

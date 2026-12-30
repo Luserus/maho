@@ -14,8 +14,8 @@ public unsealed trait Numeric :
     GreaterThan<Bool, self>,
     GreaterThanOrEqual<Bool, self>
 {
-    static Zero: self { get; }
-    static One: self { get; }
+    const Zero: self;
+    const One: self;
 }
 
 public unsealed trait Integer :
@@ -36,9 +36,9 @@ public unsealed trait UnsignedInteger : Integer { }
 
 public unsealed trait FloatingPoint : Numeric, UnaryNegation<self>
 {
-    static NaNValue: self { get; }
-    static Half: self { get; }
-    static MaxExactTrunc: self { get; }
+    const NaN: self;
+    const Half: self;
+    const MaxExactTrunc: self;
     func FromInt64(value: Int64) -> self;
     func ToInt64(this) -> Int64;
 }

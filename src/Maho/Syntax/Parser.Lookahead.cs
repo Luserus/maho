@@ -475,8 +475,8 @@ internal sealed partial class Parser
 
             if (prevToken is not null && ((prevToken.Source ?? text) != tokenSource ||
                                           prevToken.Span.End != token.Span.Start ||
-                                          prevToken.TrailingTrivia.Length > 0 ||
-                                          token.LeadingTrivia.Length > 0))
+                                          prevToken.HasTrailingTrivia ||
+                                          token.HasLeadingTrivia))
                 break; // trivia or source boundary between operator characters
 
             if (!TryStepOperatorTrie(token, text, node, out node))
@@ -511,7 +511,7 @@ internal sealed partial class Parser
 
         Token last = token;
 
-        return new Token(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first.LeadingTrivia, last.TrailingTrivia);
+        return Token.CreateMerged(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first, last);
     }
 
     /// <summary> Parses a speculative generic type-argument list without mutating real parser state. </summary>
@@ -530,7 +530,7 @@ internal sealed partial class Parser
                 var minusTok = LookaheadConsume();
                 var litTok = LookaheadConsume();
                 var combinedSpan = new TextSpan(minusTok.Span.Start, litTok.Span.End - minusTok.Span.Start);
-                var negTok = new Token(litTok.Source, combinedSpan, litTok.Kind, minusTok.LeadingTrivia, litTok.TrailingTrivia, litTok.MatchingKind, "-" + litTok.Value, litTok.IsEscapedIdentifier);
+                var negTok = Token.Create(litTok.Source, combinedSpan, litTok.Kind, minusTok.LeadingTrivia, litTok.TrailingTrivia, litTok.MatchingKind, "-" + litTok.Value, litTok.IsEscapedIdentifier);
                 nodesAndSeparators.Add(new LiteralGenericArgument(new LiteralExpression(negTok)));
             }
             else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && LookaheadPeek().Kind is TokenKind.LeftBrace)
@@ -643,7 +643,7 @@ internal sealed partial class Parser
         }
         else
         {
-            returnType = new SimpleType(new Token(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.Identifier, [], [], MatchingKeywordKind.None, "Unit"));
+            returnType = new SimpleType(Token.Create(text, new TextSpan(LookaheadCurrentToken.Span.Start, 0), TokenKind.Identifier, [], [], MatchingKeywordKind.None, "Unit"));
         }
 
         return (new FunctionTypeSyntax(funcKeyword, openParen, new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators), closeParen, arrowToken, returnType), true, LookaheadResultContext.Success);
@@ -785,8 +785,8 @@ internal sealed partial class Parser
         return first.Kind is TokenKind.Colon &&
                second.Kind is TokenKind.Colon &&
                first.Span.End == second.Span.Start &&
-               first.TrailingTrivia.Length == 0 &&
-               second.LeadingTrivia.Length == 0;
+               !first.HasTrailingTrivia &&
+               !second.HasLeadingTrivia;
     }
 
     /// <summary> Consumes a <c>::</c> operator from the lookahead stream, merging adjacent colon tokens if needed. </summary>
@@ -797,7 +797,7 @@ internal sealed partial class Parser
 
         var first = LookaheadConsume();
         var second = LookaheadConsume();
-        return new Token(text, new TextSpan(first.Span.Start, second.Span.End - first.Span.Start), TokenKind.ColonColon, first.LeadingTrivia, second.TrailingTrivia);
+        return Token.CreateMerged(text, new TextSpan(first.Span.Start, second.Span.End - first.Span.Start), TokenKind.ColonColon, first, second);
     }
 
     /// <summary> Speculatively parses a type before postfix modifiers or leading prefix modifiers are applied. </summary>

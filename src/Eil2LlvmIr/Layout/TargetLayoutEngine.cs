@@ -55,6 +55,61 @@ public sealed class TargetLayoutEngine
     public LlvmTypeInfo DynType { get; }
     public LlvmTypeInfo OptionalPtrType { get; }
 
+    private LlvmTypeInfo? cachedOptionalTagType;
+
+    internal LlvmTypeInfo GetDiscriminantLlvmType(DiscriminantPrim prim) => prim switch
+    {
+        DiscriminantPrim.I8 => new("i8", 1, 1, IsSigned: true),
+        DiscriminantPrim.U8 => new("i8", 1, 1, IsSigned: false),
+        DiscriminantPrim.I16 => new("i16", 2, 2, IsSigned: true),
+        DiscriminantPrim.U16 => new("i16", 2, 2, IsSigned: false),
+        DiscriminantPrim.I32 => new("i32", 4, 4, IsSigned: true),
+        DiscriminantPrim.U32 => new("i32", 4, 4, IsSigned: false),
+        DiscriminantPrim.I64 => new("i64", 8, 8, IsSigned: true),
+        DiscriminantPrim.U64 => new("i64", 8, 8, IsSigned: false),
+        DiscriminantPrim.I128 => new("i128", 16, 16, IsSigned: true),
+        DiscriminantPrim.U128 => new("i128", 16, 16, IsSigned: false),
+        DiscriminantPrim.ISize => new(Target.SizeIntType, Target.PointerBytes, Target.PointerBytes, IsSigned: true),
+        DiscriminantPrim.USize => new(Target.SizeIntType, Target.PointerBytes, Target.PointerBytes, IsSigned: false),
+        DiscriminantPrim.Bool => new("i1", 1, 1, IsSigned: false),
+        DiscriminantPrim.Char => new("i32", 4, 4, IsSigned: false),
+        _ => new("i32", 4, 4, IsSigned: false)
+    };
+
+    internal LlvmTypeInfo GetOptionalTagType()
+    {
+        if (cachedOptionalTagType is { } cached)
+            return cached;
+
+        static DiscriminantPrim FindOptionalPrim(LoadedModule m)
+        {
+            var tds = m.Meta.TypeDefs;
+            for (int i = 0; i < tds.Length; i++)
+            {
+                if (tds[i].TypeKind != TypeKind.Enum)
+                    continue;
+                string n = m.GetString(tds[i].NameStr);
+                if (n is "Optional" or "Std::Optional")
+                    return (DiscriminantPrim)tds[i].KindFlags;
+            }
+            return DiscriminantPrim.Default;
+        }
+
+        var prim = FindOptionalPrim(module);
+        if (prim == DiscriminantPrim.Default && graph is not null)
+        {
+            foreach (var m in graph.AllModules)
+            {
+                if (ReferenceEquals(m, module)) continue;
+                prim = FindOptionalPrim(m);
+                if (prim != DiscriminantPrim.Default) break;
+            }
+        }
+
+        cachedOptionalTagType = GetDiscriminantLlvmType(prim);
+        return cachedOptionalTagType;
+    }
+
     public TargetLayoutEngine(TargetSpec target, LoadedModule module, ModuleGraph? graph = null, HashSet<(LoadedModule, MetaToken)>? activeTypes = null)
     {
         this.target = target;
@@ -156,13 +211,15 @@ public sealed class TargetLayoutEngine
             }
             if (td.TypeKind == TypeKind.Enum)
             {
+                var tagTy = GetDiscriminantLlvmType((DiscriminantPrim)td.KindFlags);
                 if (name is "Optional" or "Std::Optional" && genericArgInfos is { Count: 1 })
-                    return MakeTaggedPayloadLayout(genericArgInfos[0]);
+                    return MakeTaggedPayloadLayout(genericArgInfos[0], tagTy);
 
                 bool hasPayload = false;
                 int payloadCount = 0;
                 LlvmTypeInfo? singlePayloadType = null;
                 int maxPayload = 0;
+                int maxPayloadAlign = 1;
                 var variants = module.Meta.GetVariantsOfType((int)token.Row);
                 for (int i = 0; i < variants.Length; i++)
                 {
@@ -224,6 +281,7 @@ public sealed class TargetLayoutEngine
                         payloadCount++;
                         singlePayloadType = validPt;
                         if (validPt.Size > maxPayload) maxPayload = validPt.Size;
+                        if (validPt.Align > maxPayloadAlign) maxPayloadAlign = validPt.Align;
                     }
                     else if (v.VariantKind is VariantKind.EnumTuple or VariantKind.EnumStruct && v.MemberCount > 0)
                     {
@@ -232,11 +290,10 @@ public sealed class TargetLayoutEngine
                     }
                 }
                 if (!hasPayload)
-                    return new LlvmTypeInfo("i32", 4, 4, IsSigned: false);
+                    return tagTy;
                 if (payloadCount == 1 && singlePayloadType is { } spt)
-                    return MakeTaggedPayloadLayout(spt);
-                int payloadAligned = Math.Max(8, maxPayload);
-                return new LlvmTypeInfo($"{{ i32, [{payloadAligned} x i8] }}", 4 + payloadAligned, 4);
+                    return MakeTaggedPayloadLayout(spt, tagTy);
+                return MakeTaggedBufferLayout(tagTy, Math.Max(8, maxPayload), maxPayloadAlign);
             }
             if (td.TypeKind == TypeKind.Class)
                 return PtrType;
@@ -322,7 +379,7 @@ public sealed class TargetLayoutEngine
                 return new LlvmTypeInfo($"{{ {string.Join(", ", elems.ConvertAll(e => e.LlvmType))} }}", AlignUp(offset, maxAlign), maxAlign);
             }
             case ResolvedTypeArgKind.Optional:
-                return MakeTaggedPayloadLayout(ResolveTypeArg(arg.Element!));
+                return MakeTaggedPayloadLayout(ResolveTypeArg(arg.Element!), GetOptionalTagType());
             case ResolvedTypeArgKind.Generic:
             {
                 var bt = arg.NominalType;
@@ -1084,23 +1141,44 @@ public sealed class TargetLayoutEngine
                 return DynType;
             }
             case TypeSigTag.Optional:
-                return MakeTaggedPayloadLayout(DecodeOne(sig, ref pos, typeArgs, genericArgInfos));
+                return MakeTaggedPayloadLayout(DecodeOne(sig, ref pos, typeArgs, genericArgInfos), GetOptionalTagType());
             default:
                 return PtrType;
         }
     }
 
-    private static LlvmTypeInfo MakeTaggedPayloadLayout(LlvmTypeInfo elem)
+    internal static LlvmTypeInfo MakeTaggedBufferLayout(LlvmTypeInfo tagTy, int payloadSize, int payloadAlign)
     {
+        int pAlign = payloadAlign >= 8 ? 8 : (payloadAlign >= 4 ? 4 : (payloadAlign >= 2 ? 2 : 1));
+        int tAlign = Math.Max(1, tagTy.Align);
+        int align = Math.Max(tAlign, pAlign);
+        int payOff = AlignUp(tagTy.Size, pAlign);
+        int paddedPayload = AlignUp(Math.Max(pAlign, payloadSize), pAlign);
+        int unitCount = paddedPayload / pAlign;
+        string unitTy = pAlign switch
+        {
+            8 => "i64",
+            4 => "i32",
+            2 => "i16",
+            _ => "i8"
+        };
+        return new LlvmTypeInfo($"{{ {tagTy.LlvmType}, [{unitCount} x {unitTy}] }}", AlignUp(payOff + paddedPayload, align), align);
+    }
+
+    internal static LlvmTypeInfo MakeTaggedPayloadLayout(LlvmTypeInfo elem, LlvmTypeInfo tagTy)
+    {
+        int tAlign = Math.Max(1, tagTy.Align);
         if (!elem.IsZst && elem.Size > 0 &&
             (elem.LlvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "float" or "double" or "ptr"))
         {
-            int align = Math.Max(4, elem.Align);
-            int payOff = AlignUp(4, Math.Max(1, elem.Align));
-            return new LlvmTypeInfo($"{{ i32, {elem.LlvmType} }}", AlignUp(payOff + elem.Size, align), align);
+            int eAlign = Math.Max(1, elem.Align);
+            int align = Math.Max(tAlign, eAlign);
+            int payOff = AlignUp(tagTy.Size, eAlign);
+            return new LlvmTypeInfo($"{{ {tagTy.LlvmType}, {elem.LlvmType} }}", AlignUp(payOff + elem.Size, align), align);
         }
-        int payload = Math.Max(8, elem.IsZst ? 0 : elem.Size);
-        return new LlvmTypeInfo($"{{ i32, [{payload} x i8] }}", 4 + payload, 4);
+        int rawSize = elem.IsZst ? 0 : elem.Size;
+        int rawAlign = elem.IsZst ? 1 : Math.Max(1, elem.Align);
+        return MakeTaggedBufferLayout(tagTy, Math.Max(8, rawSize), rawAlign);
     }
 
     private static void SkipOne(ReadOnlySpan<byte> sig, ref int pos)

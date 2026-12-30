@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Float32")]
-public struct Float32 : Addition<Float32, Float32>,
+public struct Float32 : FloatingPoint, Addition<Float32, Float32>,
                         Addition<Float32, Float16>,
                         Addition<Float64, Float64>,
                         Addition<Float128, Float128>,
@@ -271,7 +271,12 @@ public struct Float32 : Addition<Float32, Float32>,
     public const MaxValue: Float32 = Std.Memory.Transmute::<UInt32, Float32>(Float32.MaxValueBits);
     public const MinPositiveNormal: Float32 = Std.Memory.Transmute::<UInt32, Float32>(Float32.MinPositiveNormalBits);
     public const Epsilon: Float32 = Std.Memory.Transmute::<UInt32, Float32>(Float32.EpsilonBits);
-
+    
+    public const Zero: Float32 = 0.0f32;
+    public const One: Float32 = 1.0f32;
+    public const Half: Float32 = 0.5f32;
+    public const MaxExactTrunc: Float32 = 16777216.0f32;
+    
     func Comparable.Compare(this&, other: Float32&) -> Ordering
     {
         let aBits: UInt32 = Std.Memory.Transmute::<Float32, UInt32>(*this);
@@ -286,4 +291,7 @@ public struct Float32 : Addition<Float32, Float32>,
         if (aKey > bKey) { return Ordering.Greater; }
         return Ordering.Equal;
     }
+
+    func FloatingPoint.FromInt64(value: Int64) -> Float32 => value as Float32;
+    func FloatingPoint.ToInt64(this) -> Int64 => this as Int64;
 }

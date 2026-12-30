@@ -47,10 +47,11 @@ internal sealed partial class SafetyAnalysisPass
         }
 
         int diagStart = context.Diagnostics.Count;
+        var profiler = context.Profiler;
         System.Threading.Tasks.Parallel.For(
             0,
             items.Count,
-            () => (Worker: new SafetyAnalysisPass { context = context }, Ownership: new OwnershipTypeClassifier(context)),
+            () => (Worker: new SafetyAnalysisPass { context = context }, Ownership: new OwnershipTypeClassifier(context), AllocStart: profiler is not null ? System.GC.GetAllocatedBytesForCurrentThread() : 0L),
             (i, _, state) =>
             {
                 var item = items[i];
@@ -58,7 +59,11 @@ internal sealed partial class SafetyAnalysisPass
                 state.Worker.AnalyzeBodyUsage(item.Parameters, item.Locals, item.Body, item.CheckParams, state.Ownership);
                 return state;
             },
-            static _ => { });
+            state =>
+            {
+                if (profiler is not null)
+                    profiler.RecordWorkerAlloc(System.GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+            });
 
         context.Diagnostics.SortSince(diagStart);
         ReportUnnecessaryUsingDirectives();

@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Float128")]
-public struct Float128 : Addition<Float128, Float128>,
+public struct Float128 : FloatingPoint, Addition<Float128, Float128>,
                          Addition<Float128, Float16>,
                          Addition<Float128, Float32>,
                          Addition<Float128, Float64>,
@@ -294,42 +294,25 @@ public struct Float128 : Addition<Float128, Float128>,
     public const MinPositiveNormalBits: UInt128 = 0x00010000000000000000000000000000;
     public const EpsilonBits: UInt128 = 0x3F8F0000000000000000000000000000;
 
-    // Static getters preserve full 128-bit IEEE-754 precision via LLVM bitcast (i128 -> fp128)
-    // because compile-time ConstVal/EilConst floats are currently 64-bit double.
-    public static PositiveInfinity: Float128 {
-        get { return Std.Memory.Transmute::<UInt128, Float128>((0x7FFF000000000000u64 as UInt128) << 64); }
-    }
-
-    public static NegativeInfinity: Float128 {
-        get { return Std.Memory.Transmute::<UInt128, Float128>((0xFFFF000000000000u64 as UInt128) << 64); }
-    }
-
-    public static NaN: Float128 {
-        get { return Std.Memory.Transmute::<UInt128, Float128>((0x7FFF800000000000u64 as UInt128) << 64); }
-    }
-
-    public static NegativeZero: Float128 {
-        get { return Std.Memory.Transmute::<UInt128, Float128>((0x8000000000000000u64 as UInt128) << 64); }
-    }
-
-    public static MaxValue: Float128 {
-        get { return Std.Memory.Transmute::<UInt128, Float128>(((0x7FFEFFFFFFFFFFFFu64 as UInt128) << 64) | (0xFFFFFFFFFFFFFFFFu64 as UInt128)); }
-    }
-
-    public static MinPositiveNormal: Float128 {
-        get { return Std.Memory.Transmute::<UInt128, Float128>((0x0001000000000000u64 as UInt128) << 64); }
-    }
-
-    public static Epsilon: Float128 {
-        get { return Std.Memory.Transmute::<UInt128, Float128>((0x3F8F000000000000u64 as UInt128) << 64); }
-    }
-
+    public const PositiveInfinity: Float128 = Std.Memory.Transmute::<UInt128, Float128>(Float128.PositiveInfinityBits);
+    public const NegativeInfinity: Float128 = Std.Memory.Transmute::<UInt128, Float128>(Float128.NegativeInfinityBits);
+    public const NaN: Float128 = Std.Memory.Transmute::<UInt128, Float128>(Float128.NaNBits);
+    public const NegativeZero: Float128 = Std.Memory.Transmute::<UInt128, Float128>(Float128.NegativeZeroBits);
+    public const MaxValue: Float128 = Std.Memory.Transmute::<UInt128, Float128>(Float128.MaxValueBits);
+    public const MinPositiveNormal: Float128 = Std.Memory.Transmute::<UInt128, Float128>(Float128.MinPositiveNormalBits);
+    public const Epsilon: Float128 = Std.Memory.Transmute::<UInt128, Float128>(Float128.EpsilonBits);
+    
+    public const Zero: Float128 = 0.0f128;
+    public const One: Float128 = 1.0f128;
+    public const Half: Float128 = 0.5f128;
+    public const MaxExactTrunc: Float128 = 4503599627370496.0f128;
+    
     func Comparable.Compare(this&, other: Float128&) -> Ordering
     {
         let aBits: UInt128 = Std.Memory.Transmute::<Float128, UInt128>(*this);
         let bBits: UInt128 = Std.Memory.Transmute::<Float128, UInt128>(*other);
-        let signMask: UInt128 = ((0x8000000000000000u64 as UInt128) << 64);
-        let allOnes: UInt128 = ((0xFFFFFFFFFFFFFFFFu64 as UInt128) << 64) | (0xFFFFFFFFFFFFFFFFu64 as UInt128);
+        let signMask: UInt128 = ((0x8000_0000_0000_0000u64 as UInt128) << 64);
+        let allOnes: UInt128 = ((0xFFFF_FFFF_FFFF_FFFFu64 as UInt128) << 64) | (0xFFFF_FFFF_FFFF_FFFFu64 as UInt128);
         let aMask: UInt128 = if ((aBits & signMask) != 0) { allOnes } else { signMask };
         let bMask: UInt128 = if ((bBits & signMask) != 0) { allOnes } else { signMask };
         let aKey: UInt128 = aBits ^ aMask;
@@ -338,4 +321,7 @@ public struct Float128 : Addition<Float128, Float128>,
         if (aKey > bKey) { return Ordering.Greater; }
         return Ordering.Equal;
     }
+
+    func FloatingPoint.FromInt64(value: Int64) -> Float128 => value as Float128;
+    func FloatingPoint.ToInt64(this) -> Int64 => this as Int64;
 }

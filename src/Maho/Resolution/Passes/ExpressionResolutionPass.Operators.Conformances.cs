@@ -36,10 +36,43 @@ internal sealed partial class ExpressionResolutionPass
 
         var confs = new List<TraitConformance>();
         context.CollectConformancesForTarget(unwrappedH, confs);
-        if (confs.Count > 1)
-            confs = confs.OrderBy(c => c.InheritedFromTypeHandle is not null).ToList();
+        SortInheritedConformancesLast(confs);
 
         return TryMatchBinaryConformances(candidates, confs, concreteLhs, specialTypeArgs, lhs, rhs, syntax, out matchedMethodHandle, out lhsCastHandle, out rhsCastHandle, out resultType);
+    }
+
+    /// <summary>Stably moves inherited conformances after direct conformances without allocating.</summary>
+    private static void SortInheritedConformancesLast(List<TraitConformance> confs)
+    {
+        if (confs.Count <= 1)
+            return;
+
+        bool seenInherited = false;
+        bool needsSort = false;
+        for (int i = 0; i < confs.Count; i++)
+        {
+            if (confs[i].InheritedFromTypeHandle is not null)
+                seenInherited = true;
+            else if (seenInherited)
+            {
+                needsSort = true;
+                break;
+            }
+        }
+        if (!needsSort)
+            return;
+
+        int write = 0;
+        for (int i = 0; i < confs.Count; i++)
+        {
+            if (confs[i].InheritedFromTypeHandle is null)
+            {
+                var tmp = confs[i];
+                for (int k = i; k > write; k--)
+                    confs[k] = confs[k - 1];
+                confs[write++] = tmp;
+            }
+        }
     }
 
     /// <summary>
@@ -336,8 +369,7 @@ internal sealed partial class ExpressionResolutionPass
 
         var confs = new List<TraitConformance>();
         context.CollectConformancesForTarget(unwrappedH, confs);
-        if (confs.Count > 1)
-            confs = confs.OrderBy(c => c.InheritedFromTypeHandle is not null).ToList();
+        SortInheritedConformancesLast(confs);
 
         if (TryMatchUnaryConformances(candidates, confs, concreteOperand, specialTypeArgs, operand, unary, out resultType, allowImplicitValueReceiver))
             return true;

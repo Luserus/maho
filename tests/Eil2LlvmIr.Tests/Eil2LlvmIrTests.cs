@@ -1557,9 +1557,9 @@ public sealed class Eil2LlvmIrTests
 
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
             Assert.Contains("store i64", ir);
-            Assert.Contains("load { i32, [16 x i8] }", ir);
-            Assert.Contains("ret { i32, [16 x i8] }", ir);
-            Assert.DoesNotContain("ret { i32, [16 x i8] } zeroinitializer", ir);
+            Assert.Contains("load { i32, [2 x i64] }", ir);
+            Assert.Contains("ret { i32, [2 x i64] }", ir);
+            Assert.DoesNotContain("ret { i32, [2 x i64] } zeroinitializer", ir);
         }
         finally
         {

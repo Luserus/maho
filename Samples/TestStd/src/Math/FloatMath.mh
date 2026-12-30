@@ -55,7 +55,7 @@ public func Sqrt<T>(value: T) -> T where T : FloatingPoint, Copy
     let one: T = T.One;
     let half: T = T.Half;
     if (value < zero || IsNaN(value))
-        return T.NaNValue;
+        return T.NaN;
     if (value == zero || IsInfinite(value))
         return value;
 

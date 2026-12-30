@@ -8,6 +8,9 @@ namespace Maho.Resolution;
 /// </summary>
 internal sealed class ResolvedTree
 {
+    private readonly System.Threading.Lock gate = new();
+    internal bool IsParallel;
+
     private readonly Dictionary<SyntaxNode, SymbolHandle> references = [];
     private readonly Dictionary<SyntaxNode, List<SymbolHandle>> secondaryReferences = [];
     private readonly Dictionary<MemberAccessExpression, SymbolHandle> arrowOperatorReferences = [];
@@ -35,10 +38,17 @@ internal sealed class ResolvedTree
         bool IsDerefValueBinding = false,
         bool KeepFatMetadata = false);
 
-    public void SetIsCheckInfo(IsExpression isExpr, IsCheckInfo info) => isCheckInfos[isExpr] = info;
+    public void SetIsCheckInfo(IsExpression isExpr, IsCheckInfo info)
+    {
+        if (IsParallel) { lock (gate) isCheckInfos[isExpr] = info; return; }
+        isCheckInfos[isExpr] = info;
+    }
 
-    public bool TryGetIsCheckInfo(IsExpression isExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IsCheckInfo? info) =>
-        isCheckInfos.TryGetValue(isExpr, out info);
+    public bool TryGetIsCheckInfo(IsExpression isExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IsCheckInfo? info)
+    {
+        if (IsParallel) { lock (gate) return isCheckInfos.TryGetValue(isExpr, out info); }
+        return isCheckInfos.TryGetValue(isExpr, out info);
+    }
 
     /// <summary>Resolved lowering metadata for a runtime <c>for</c> loop over <c>Iterable</c>/<c>Iterator</c>.</summary>
     internal sealed record ForLoopLoweringInfo(
@@ -49,12 +59,28 @@ internal sealed class ResolvedTree
         IReadOnlyList<TypeRef>? IterateTypeArgs = null,
         IReadOnlyList<TypeRef>? NextTypeArgs = null);
 
+    /// <summary>Pre-sizes core binding dictionaries to avoid repeated resize copies on large projects.</summary>
+    internal void EnsureCapacity(int estimatedNodes)
+    {
+        if (estimatedNodes <= 0)
+            return;
+        references.EnsureCapacity(estimatedNodes);
+        resolvedTypes.EnsureCapacity(estimatedNodes / 2);
+    }
+
     /// <summary>Records resolved <c>Iterable</c>/<c>Iterator</c> dispatch metadata for a runtime <c>for</c> loop.</summary>
-    public void SetForLoopInfo(ForExpression forExpr, ForLoopLoweringInfo info) => forLoopInfos[forExpr] = info;
+    public void SetForLoopInfo(ForExpression forExpr, ForLoopLoweringInfo info)
+    {
+        if (IsParallel) { lock (gate) forLoopInfos[forExpr] = info; return; }
+        forLoopInfos[forExpr] = info;
+    }
 
     /// <summary>Attempts to retrieve resolved <c>Iterable</c>/<c>Iterator</c> dispatch metadata for a runtime <c>for</c> loop.</summary>
-    public bool TryGetForLoopInfo(ForExpression forExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ForLoopLoweringInfo? info) =>
-        forLoopInfos.TryGetValue(forExpr, out info);
+    public bool TryGetForLoopInfo(ForExpression forExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ForLoopLoweringInfo? info)
+    {
+        if (IsParallel) { lock (gate) return forLoopInfos.TryGetValue(forExpr, out info); }
+        return forLoopInfos.TryGetValue(forExpr, out info);
+    }
 
     /// <summary> Gets all syntax-to-symbol bindings registered in this tree. </summary>
     public IReadOnlyDictionary<SyntaxNode, SymbolHandle> References => references;
@@ -77,42 +103,80 @@ internal sealed class ResolvedTree
     internal System.Action<SyntaxNode, SymbolHandle>? OnReferenceAdded;
 
     /// <summary> Records the 0-based element index accessed by a tuple member lookup (<c>.item1</c> or named field). </summary>
-    public void AddTupleElementAccess(MemberAccessExpression access, int elementIndex) => tupleElementAccesses[access] = elementIndex;
+    public void AddTupleElementAccess(MemberAccessExpression access, int elementIndex)
+    {
+        if (IsParallel) { lock (gate) tupleElementAccesses[access] = elementIndex; return; }
+        tupleElementAccesses[access] = elementIndex;
+    }
 
     /// <summary> Attempts to retrieve the 0-based tuple element index accessed by <paramref name="access"/>. </summary>
-    public bool TryGetTupleElementAccess(MemberAccessExpression access, out int elementIndex) =>
-        tupleElementAccesses.TryGetValue(access, out elementIndex);
+    public bool TryGetTupleElementAccess(MemberAccessExpression access, out int elementIndex)
+    {
+        if (IsParallel) { lock (gate) return tupleElementAccesses.TryGetValue(access, out elementIndex); }
+        return tupleElementAccesses.TryGetValue(access, out elementIndex);
+    }
 
     /// <summary> Records resolved variadic field pack indexing metadata (<c>expr.item...[N]</c>). </summary>
-    public void AddPackIndexAccess(PackIndexExpression expr, FieldSymbol field, int? concreteIndex, SymbolHandle? indexParamHandle) =>
+    public void AddPackIndexAccess(PackIndexExpression expr, FieldSymbol field, int? concreteIndex, SymbolHandle? indexParamHandle)
+    {
+        if (IsParallel) { lock (gate) packIndexAccesses[expr] = (field, concreteIndex, indexParamHandle); return; }
         packIndexAccesses[expr] = (field, concreteIndex, indexParamHandle);
+    }
 
     /// <summary> Attempts to retrieve resolved variadic field pack indexing metadata for <paramref name="expr"/>. </summary>
-    public bool TryGetPackIndexAccess(PackIndexExpression expr, out (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle) info) =>
-        packIndexAccesses.TryGetValue(expr, out info);
+    public bool TryGetPackIndexAccess(PackIndexExpression expr, out (FieldSymbol Field, int? ConcreteIndex, SymbolHandle? IndexParamHandle) info)
+    {
+        if (IsParallel) { lock (gate) return packIndexAccesses.TryGetValue(expr, out info); }
+        return packIndexAccesses.TryGetValue(expr, out info);
+    }
 
     /// <summary> Records resolved generic type arguments for an overloaded <c>IndexerGetter</c> call. </summary>
-    public void AddIndexCallTypeArguments(IndexExpression index, List<TypeRef> typeArgs) =>
+    public void AddIndexCallTypeArguments(IndexExpression index, List<TypeRef> typeArgs)
+    {
+        if (IsParallel) { lock (gate) indexCallTypeArguments[index] = typeArgs; return; }
         indexCallTypeArguments[index] = typeArgs;
+    }
 
     /// <summary> Attempts to retrieve resolved generic type arguments for an overloaded <c>IndexerGetter</c> call. </summary>
-    public bool TryGetIndexCallTypeArguments(IndexExpression index, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<TypeRef>? typeArgs) =>
-        indexCallTypeArguments.TryGetValue(index, out typeArgs);
+    public bool TryGetIndexCallTypeArguments(IndexExpression index, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<TypeRef>? typeArgs)
+    {
+        if (IsParallel) { lock (gate) return indexCallTypeArguments.TryGetValue(index, out typeArgs); }
+        return indexCallTypeArguments.TryGetValue(index, out typeArgs);
+    }
 
     /// <summary> Records the resolved <c>GenericGet</c>/<c>GenericGetMut</c>/<c>GenericSet</c> operator info for a postfix <c>&lt;...&gt;</c> expression. </summary>
-    public void AddGenericIndexOperator(SyntaxNode site, FunctionSymbol method, bool isSetter, TypeRef valueType) =>
+    public void AddGenericIndexOperator(SyntaxNode site, FunctionSymbol method, bool isSetter, TypeRef valueType)
+    {
+        if (IsParallel) { lock (gate) genericIndexOperators[site] = (method, isSetter, valueType); return; }
         genericIndexOperators[site] = (method, isSetter, valueType);
+    }
 
     /// <summary> Attempts to retrieve the resolved generic indexer operator info for <paramref name="site"/>. </summary>
-    public bool TryGetGenericIndexOperator(SyntaxNode site, out (FunctionSymbol Method, bool IsSetter, TypeRef ValueType) info) =>
-        genericIndexOperators.TryGetValue(site, out info);
+    public bool TryGetGenericIndexOperator(SyntaxNode site, out (FunctionSymbol Method, bool IsSetter, TypeRef ValueType) info)
+    {
+        if (IsParallel) { lock (gate) return genericIndexOperators.TryGetValue(site, out info); }
+        return genericIndexOperators.TryGetValue(site, out info);
+    }
 
     /// <summary> Attempts to retrieve the resolved <c>GenericSet</c> operator info for <paramref name="site"/>. </summary>
     public bool TryGetGenericSetterMethod(SyntaxNode site, out (FunctionSymbol Method, TypeRef ValueType) info)
     {
-        if (genericIndexOperators.TryGetValue(site, out var entry) && entry.IsSetter)
+        if (IsParallel)
         {
-            info = (entry.Method, entry.ValueType);
+            lock (gate)
+            {
+                if (genericIndexOperators.TryGetValue(site, out var entry) && entry.IsSetter)
+                {
+                    info = (entry.Method, entry.ValueType);
+                    return true;
+                }
+                info = default;
+                return false;
+            }
+        }
+        if (genericIndexOperators.TryGetValue(site, out var e) && e.IsSetter)
+        {
+            info = (e.Method, e.ValueType);
             return true;
         }
         info = default;
@@ -120,21 +184,45 @@ internal sealed class ResolvedTree
     }
 
     /// <summary> Records the statically chosen branch (<see langword="true"/> = then, <see langword="false"/> = else) for a concrete <c>const if</c>. </summary>
-    public void SetConstIfBranchDecision(IfExpression ifExpr, bool thenTaken) => constIfBranchDecisions[ifExpr] = thenTaken;
+    public void SetConstIfBranchDecision(IfExpression ifExpr, bool thenTaken)
+    {
+        if (IsParallel) { lock (gate) constIfBranchDecisions[ifExpr] = thenTaken; return; }
+        constIfBranchDecisions[ifExpr] = thenTaken;
+    }
 
     /// <summary> Attempts to retrieve the compile-time chosen branch for a concrete <c>const if</c>. </summary>
-    public bool TryGetConstIfBranchDecision(IfExpression ifExpr, out bool thenTaken) => constIfBranchDecisions.TryGetValue(ifExpr, out thenTaken);
+    public bool TryGetConstIfBranchDecision(IfExpression ifExpr, out bool thenTaken)
+    {
+        if (IsParallel) { lock (gate) return constIfBranchDecisions.TryGetValue(ifExpr, out thenTaken); }
+        return constIfBranchDecisions.TryGetValue(ifExpr, out thenTaken);
+    }
 
     /// <summary> Records the statically unrolled element sequence evaluated for a concrete <c>const for</c> loop. </summary>
-    public void SetConstForElements(ForExpression forExpr, IReadOnlyList<ConstantValue> elements) => constForElements[forExpr] = elements;
+    public void SetConstForElements(ForExpression forExpr, IReadOnlyList<ConstantValue> elements)
+    {
+        if (IsParallel) { lock (gate) constForElements[forExpr] = elements; return; }
+        constForElements[forExpr] = elements;
+    }
 
     /// <summary> Attempts to retrieve the statically unrolled elements recorded for a concrete <c>const for</c> loop. </summary>
-    public bool TryGetConstForElements(ForExpression forExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<ConstantValue>? elements) =>
-        constForElements.TryGetValue(forExpr, out elements);
+    public bool TryGetConstForElements(ForExpression forExpr, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IReadOnlyList<ConstantValue>? elements)
+    {
+        if (IsParallel) { lock (gate) return constForElements.TryGetValue(forExpr, out elements); }
+        return constForElements.TryGetValue(forExpr, out elements);
+    }
 
     /// <summary> Associates an AST node with its resolved symbol handle. </summary>
     public void AddReference(SyntaxNode syntax, SymbolHandle symbol)
     {
+        if (IsParallel)
+        {
+            lock (gate)
+            {
+                references[syntax] = symbol;
+            }
+            OnReferenceAdded?.Invoke(syntax, symbol);
+            return;
+        }
         references[syntax] = symbol;
         OnReferenceAdded?.Invoke(syntax, symbol);
     }
@@ -144,6 +232,21 @@ internal sealed class ResolvedTree
     {
         if (symbol == default)
             return;
+
+        if (IsParallel)
+        {
+            lock (gate)
+            {
+                if (!secondaryReferences.TryGetValue(syntax, out var plist))
+                {
+                    plist = [];
+                    secondaryReferences[syntax] = plist;
+                }
+                if (!plist.Contains(symbol))
+                    plist.Add(symbol);
+            }
+            return;
+        }
 
         if (!secondaryReferences.TryGetValue(syntax, out var list))
         {
@@ -156,16 +259,35 @@ internal sealed class ResolvedTree
     }
 
     /// <summary> Associates an object creation node with its resolved <c>New</c> operator symbol. </summary>
-    public void AddAllocationOperatorReference(SyntaxNode syntax, SymbolHandle symbol) => allocationOperatorReferences[syntax] = symbol;
+    public void AddAllocationOperatorReference(SyntaxNode syntax, SymbolHandle symbol)
+    {
+        if (IsParallel) { lock (gate) allocationOperatorReferences[syntax] = symbol; return; }
+        allocationOperatorReferences[syntax] = symbol;
+    }
 
     /// <summary> Associates an indirect member access node (<c>-&gt;</c> or auto-deref <c>.</c>) with its resolved <c>Arrow</c> method. </summary>
-    public void AddArrowOperatorReference(MemberAccessExpression access, SymbolHandle symbol) => arrowOperatorReferences[access] = symbol;
+    public void AddArrowOperatorReference(MemberAccessExpression access, SymbolHandle symbol)
+    {
+        if (IsParallel) { lock (gate) arrowOperatorReferences[access] = symbol; return; }
+        arrowOperatorReferences[access] = symbol;
+    }
 
     /// <summary> Records all <c>Arrow</c>/<c>ArrowMut</c> hops and final raw target indirection type for <paramref name="access"/>. </summary>
     public void SetArrowOperatorHops(MemberAccessExpression access, IReadOnlyList<ArrowHopInfo> hops, TypeRef finalRawTargetType)
     {
         if (hops.Count == 0)
             return;
+
+        if (IsParallel)
+        {
+            lock (gate)
+            {
+                arrowOperatorHops[access] = [.. hops];
+                arrowTargetTypes[access] = finalRawTargetType;
+                arrowOperatorReferences[access] = hops[^1].OperatorHandle;
+            }
+            return;
+        }
 
         arrowOperatorHops[access] = [.. hops];
         arrowTargetTypes[access] = finalRawTargetType;
@@ -175,36 +297,72 @@ internal sealed class ResolvedTree
     /// <summary> Removes any recorded indirect-member-access hops and target type metadata for <paramref name="access"/>. </summary>
     public void ClearArrowOperatorHops(MemberAccessExpression access)
     {
+        if (IsParallel)
+        {
+            lock (gate)
+            {
+                arrowOperatorReferences.Remove(access);
+                arrowOperatorHops.Remove(access);
+                arrowTargetTypes.Remove(access);
+            }
+            return;
+        }
         arrowOperatorReferences.Remove(access);
         arrowOperatorHops.Remove(access);
         arrowTargetTypes.Remove(access);
     }
 
     /// <summary> Attempts to retrieve the resolved <c>Arrow</c> method handle for a <c>-&gt;</c> or auto-deref <c>.</c> member access. </summary>
-    public bool TryGetArrowOperatorReference(MemberAccessExpression access, out SymbolHandle symbol) => arrowOperatorReferences.TryGetValue(access, out symbol);
+    public bool TryGetArrowOperatorReference(MemberAccessExpression access, out SymbolHandle symbol)
+    {
+        if (IsParallel) { lock (gate) return arrowOperatorReferences.TryGetValue(access, out symbol); }
+        return arrowOperatorReferences.TryGetValue(access, out symbol);
+    }
 
     /// <summary> Attempts to retrieve the ordered <c>Arrow</c>/<c>ArrowMut</c> hops traversed for <paramref name="access"/>. </summary>
-    public bool TryGetArrowOperatorHops(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<ArrowHopInfo>? hops) =>
-        arrowOperatorHops.TryGetValue(access, out hops);
+    public bool TryGetArrowOperatorHops(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<ArrowHopInfo>? hops)
+    {
+        if (IsParallel) { lock (gate) return arrowOperatorHops.TryGetValue(access, out hops); }
+        return arrowOperatorHops.TryGetValue(access, out hops);
+    }
 
     /// <summary> Attempts to retrieve the final raw indirection type returned by the last <c>Arrow</c>/<c>ArrowMut</c> hop on <paramref name="access"/>. </summary>
-    public bool TryGetArrowTargetType(MemberAccessExpression access, out TypeRef targetType) =>
-        arrowTargetTypes.TryGetValue(access, out targetType);
+    public bool TryGetArrowTargetType(MemberAccessExpression access, out TypeRef targetType)
+    {
+        if (IsParallel) { lock (gate) return arrowTargetTypes.TryGetValue(access, out targetType); }
+        return arrowTargetTypes.TryGetValue(access, out targetType);
+    }
 
     /// <summary> Describes a single <c>Arrow</c> or <c>ArrowMut</c> dereference step on a member access expression. </summary>
     internal readonly record struct ArrowHopInfo(TypeRef WrapperType, SymbolHandle OperatorHandle, TypeRef RawReturnType);
 
     /// <summary> Attempts to retrieve the resolved allocation operator handle for an object creation node. </summary>
-    public bool TryGetAllocationOperatorReference(SyntaxNode syntax, out SymbolHandle symbol) => allocationOperatorReferences.TryGetValue(syntax, out symbol);
+    public bool TryGetAllocationOperatorReference(SyntaxNode syntax, out SymbolHandle symbol)
+    {
+        if (IsParallel) { lock (gate) return allocationOperatorReferences.TryGetValue(syntax, out symbol); }
+        return allocationOperatorReferences.TryGetValue(syntax, out symbol);
+    }
 
     /// <summary> Attempts to retrieve the resolved symbol handle for a given AST node. </summary>
-    public bool TryGetReference(SyntaxNode syntax, out SymbolHandle symbol) => references.TryGetValue(syntax, out symbol);
+    public bool TryGetReference(SyntaxNode syntax, out SymbolHandle symbol)
+    {
+        if (IsParallel) { lock (gate) return references.TryGetValue(syntax, out symbol); }
+        return references.TryGetValue(syntax, out symbol);
+    }
 
     /// <summary> Associates an AST node (cast, call, return, or generic argument) with its selected trait conformance. </summary>
-    public void AddConformance(SyntaxNode syntax, TraitConformance conformance) => conformances[syntax] = conformance;
+    public void AddConformance(SyntaxNode syntax, TraitConformance conformance)
+    {
+        if (IsParallel) { lock (gate) conformances[syntax] = conformance; return; }
+        conformances[syntax] = conformance;
+    }
 
     /// <summary> Attempts to retrieve the selected trait conformance for a given AST node. </summary>
-    public bool TryGetConformance(SyntaxNode syntax, out TraitConformance? conformance) => conformances.TryGetValue(syntax, out conformance);
+    public bool TryGetConformance(SyntaxNode syntax, out TraitConformance? conformance)
+    {
+        if (IsParallel) { lock (gate) return conformances.TryGetValue(syntax, out conformance); }
+        return conformances.TryGetValue(syntax, out conformance);
+    }
 
     /// <summary> Associates a resolved <see cref="TypeSyntax"/> node with its semantic <see cref="TypeRef"/>. </summary>
     public void AddResolvedType(TypeSyntax syntax, TypeRef type, bool overwrite = true)
@@ -212,15 +370,40 @@ internal sealed class ResolvedTree
         if (type.IsError || type.IsUnresolved || type.IsInferred)
             return;
 
+        if (IsParallel)
+        {
+            lock (gate)
+            {
+                if (overwrite || !resolvedTypes.ContainsKey(syntax))
+                    resolvedTypes[syntax] = type;
+            }
+            return;
+        }
+
         if (overwrite || !resolvedTypes.ContainsKey(syntax))
             resolvedTypes[syntax] = type;
     }
 
     /// <summary> Attempts to retrieve the resolved semantic <see cref="TypeRef"/> for a <see cref="TypeSyntax"/> node. </summary>
-    public bool TryGetResolvedType(TypeSyntax syntax, out TypeRef type) => resolvedTypes.TryGetValue(syntax, out type);
+    public bool TryGetResolvedType(TypeSyntax syntax, out TypeRef type)
+    {
+        if (IsParallel) { lock (gate) return resolvedTypes.TryGetValue(syntax, out type); }
+        return resolvedTypes.TryGetValue(syntax, out type);
+    }
 
     /// <summary> Removes the symbol reference associated with an AST node. </summary>
     public void RemoveReference(SyntaxNode syntax)
+    {
+        if (IsParallel)
+        {
+            lock (gate)
+                RemoveReferenceCore(syntax);
+            return;
+        }
+        RemoveReferenceCore(syntax);
+    }
+
+    private void RemoveReferenceCore(SyntaxNode syntax)
     {
         references.Remove(syntax);
         secondaryReferences.Remove(syntax);
@@ -265,6 +448,15 @@ internal sealed class ResolvedTree
     /// <summary> Records a resolved lambda expression with its enclosing scope and containing function for closure analysis. </summary>
     public void AddResolvedLambda(LambdaExpression lambda, Scope scope, SymbolHandle containingFunction)
     {
+        if (IsParallel)
+        {
+            lock (gate)
+            {
+                if (resolvedLambdaSet.Add(lambda))
+                    resolvedLambdas.Add(new LambdaAnalysisEntry(lambda, scope, containingFunction));
+            }
+            return;
+        }
         if (resolvedLambdaSet.Add(lambda))
             resolvedLambdas.Add(new LambdaAnalysisEntry(lambda, scope, containingFunction));
     }
@@ -272,45 +464,86 @@ internal sealed class ResolvedTree
     /// <summary> Stores the resolved capture list for a lambda expression. </summary>
     public void SetLambdaCaptures(LambdaExpression lambda, List<LambdaCaptureInfo> captures)
     {
+        if (IsParallel) { lock (gate) lambdaCaptures[lambda] = captures; return; }
         lambdaCaptures[lambda] = captures;
     }
 
     /// <summary> Attempts to retrieve the resolved capture list for a lambda expression. </summary>
-    public bool TryGetLambdaCaptures(LambdaExpression lambda, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<LambdaCaptureInfo>? captures) =>
-        lambdaCaptures.TryGetValue(lambda, out captures);
+    public bool TryGetLambdaCaptures(LambdaExpression lambda, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<LambdaCaptureInfo>? captures)
+    {
+        if (IsParallel) { lock (gate) return lambdaCaptures.TryGetValue(lambda, out captures); }
+        return lambdaCaptures.TryGetValue(lambda, out captures);
+    }
 
     /// <summary> Associates a lambda expression with its synthesized anonymous closure type. </summary>
-    public void SetLambdaClosureType(LambdaExpression lambda, TypeRef closureType) => lambdaClosureTypes[lambda] = closureType;
+    public void SetLambdaClosureType(LambdaExpression lambda, TypeRef closureType)
+    {
+        if (IsParallel) { lock (gate) lambdaClosureTypes[lambda] = closureType; return; }
+        lambdaClosureTypes[lambda] = closureType;
+    }
 
     /// <summary> Attempts to retrieve the synthesized closure type for a lambda expression. </summary>
-    public bool TryGetLambdaClosureType(LambdaExpression lambda, out TypeRef closureType) =>
-        lambdaClosureTypes.TryGetValue(lambda, out closureType);
+    public bool TryGetLambdaClosureType(LambdaExpression lambda, out TypeRef closureType)
+    {
+        if (IsParallel) { lock (gate) return lambdaClosureTypes.TryGetValue(lambda, out closureType); }
+        return lambdaClosureTypes.TryGetValue(lambda, out closureType);
+    }
 
     /// <summary> Associates a bound method reference expression with its closure-lowering descriptor. </summary>
-    public void SetBoundMethodClosure(MemberAccessExpression access, BoundMethodClosureInfo info) => boundMethodClosures[access] = info;
+    public void SetBoundMethodClosure(MemberAccessExpression access, BoundMethodClosureInfo info)
+    {
+        if (IsParallel) { lock (gate) boundMethodClosures[access] = info; return; }
+        boundMethodClosures[access] = info;
+    }
 
     /// <summary> Attempts to retrieve the bound-method closure descriptor for a member access expression. </summary>
-    public bool TryGetBoundMethodClosure(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BoundMethodClosureInfo? info) =>
-        boundMethodClosures.TryGetValue(access, out info);
+    public bool TryGetBoundMethodClosure(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BoundMethodClosureInfo? info)
+    {
+        if (IsParallel) { lock (gate) return boundMethodClosures.TryGetValue(access, out info); }
+        return boundMethodClosures.TryGetValue(access, out info);
+    }
 
     /// <summary> Records specialization info for an inherited <c>derived Self</c> method accessed through a subclass. </summary>
-    public void SetInheritedMethodSpecialization(MemberAccessExpression access, InheritedMethodSpecialization spec) => inheritedMethodSpecializations[access] = spec;
+    public void SetInheritedMethodSpecialization(MemberAccessExpression access, InheritedMethodSpecialization spec)
+    {
+        if (IsParallel) { lock (gate) inheritedMethodSpecializations[access] = spec; return; }
+        inheritedMethodSpecializations[access] = spec;
+    }
 
     /// <summary> Attempts to retrieve inherited <c>derived Self</c> specialization info for a member access expression. </summary>
-    public bool TryGetInheritedMethodSpecialization(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out InheritedMethodSpecialization? spec) =>
-        inheritedMethodSpecializations.TryGetValue(access, out spec);
+    public bool TryGetInheritedMethodSpecialization(MemberAccessExpression access, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out InheritedMethodSpecialization? spec)
+    {
+        if (IsParallel) { lock (gate) return inheritedMethodSpecializations.TryGetValue(access, out spec); }
+        return inheritedMethodSpecializations.TryGetValue(access, out spec);
+    }
 
     /// <summary> Marks a member access expression as a direct bound method call site (not an escaping method value). </summary>
-    public void MarkBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Add(access);
+    public void MarkBoundMethodCall(MemberAccessExpression access)
+    {
+        if (IsParallel) { lock (gate) boundMethodCalls.Add(access); return; }
+        boundMethodCalls.Add(access);
+    }
 
     /// <summary> Returns <see langword="true"/> if the member access expression is directly invoked as a bound method call. </summary>
-    public bool IsBoundMethodCall(MemberAccessExpression access) => boundMethodCalls.Contains(access);
+    public bool IsBoundMethodCall(MemberAccessExpression access)
+    {
+        if (IsParallel) { lock (gate) return boundMethodCalls.Contains(access); }
+        return boundMethodCalls.Contains(access);
+    }
 
     /// <summary> Marks a call expression as invoking an unbound type-qualified method (e.g. <c>Type.Method(obj, ...)</c>). </summary>
-    public void MarkUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Add(call);
+    public void MarkUnboundTypeMethodCall(CallExpression call)
+    {
+        if (IsParallel) { lock (gate) unboundTypeMethodCalls.Add(call); return; }
+        unboundTypeMethodCalls.Add(call);
+    }
 
     /// <summary> Returns <see langword="true"/> if the call expression invokes an unbound type-qualified method. </summary>
-    public bool IsUnboundTypeMethodCall(CallExpression call) => unboundTypeMethodCalls.Contains(call);
+    public bool IsUnboundTypeMethodCall(CallExpression call)
+    {
+        if (IsParallel) { lock (gate) return unboundTypeMethodCalls.Contains(call); }
+        return unboundTypeMethodCalls.Contains(call);
+    }
 
     /// <summary> Removes all resolved bindings whose syntax node originates from <paramref name="source"/> within <paramref name="bodySpan"/>. </summary>
     public void RemoveInSpan(Maho.Text.SourceText source, Maho.Text.TextSpan bodySpan)

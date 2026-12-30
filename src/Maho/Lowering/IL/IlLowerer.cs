@@ -391,6 +391,13 @@ internal sealed partial class IlLowerer
             varSlots[ls.Name.Text] = slot;
             varByHandle[res.MakeHandle(SymbolKind.Variable, i)] = slot;
             varTypes[slot] = ls.Type;
+            if (ls.Syntax is { } lDecl)
+            {
+                varSlotsBySyntax[lDecl] = slot;
+                if (!tupleVarSlotsBySyntax.TryGetValue(lDecl, out var slotList))
+                    tupleVarSlotsBySyntax[lDecl] = slotList = [];
+                slotList.Add(slot);
+            }
             modLocalNames!.Add(ls.Name.Text);
             b.LocalVarDefs.Add(new LocalVarDefRow
             {
@@ -400,7 +407,11 @@ internal sealed partial class IlLowerer
         }
 
         uint curBb = body.DefineBlock();
-        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric: false);
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric: false)
+        {
+            LocalVarSlotsBySyntax = varSlotsBySyntax,
+            TupleVarSlotsBySyntax = tupleVarSlotsBySyntax
+        };
         state.PushScope();
 
         // Initialize non-generic static fields with initializers (e.g., Console.stdinBacking / outBacking) in declaration order.

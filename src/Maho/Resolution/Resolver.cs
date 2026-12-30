@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System;
 using System.Diagnostics;
 using Maho.Diagnostics;
 using Maho.Resolution.Passes;
@@ -75,10 +76,11 @@ internal sealed class Resolver
         var effectiveOptions = options ?? baseContext?.Options;
         var refs = referencedProjects ?? baseContext?.ReferencedProjects;
 
+        long macroAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
         long macroStageStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var procEvaluator = Const.Phase1MacroStaging.PrepareEvaluator(syntaxTrees, refs, effectiveDiagnostics, effectiveOptions);
         if (profiler is not null)
-            profiler.Record("Phase1MacroStaging", "macro", Stopwatch.GetTimestamp() - macroStageStart);
+            profiler.Record("Phase1MacroStaging", "macro", Stopwatch.GetTimestamp() - macroStageStart, GC.GetAllocatedBytesForCurrentThread() - macroAllocStart);
         return ResolveCore(syntaxTrees, refs, baseContext, effectiveDiagnostics, effectiveOptions, procEvaluator, isPhase1Staging: false, profiler: profiler);
     }
 
@@ -125,9 +127,12 @@ internal sealed class Resolver
         {
             if (profiler is not null)
             {
+                profiler.BeginPass();
+                long allocStart = GC.GetAllocatedBytesForCurrentThread();
                 long start = Stopwatch.GetTimestamp();
                 pass.Resolve(context);
-                profiler.Record(pass.GetType().Name, "semantic", Stopwatch.GetTimestamp() - start);
+                long passAlloc = (GC.GetAllocatedBytesForCurrentThread() - allocStart) + profiler.TakePassParallelAlloc();
+                profiler.Record(pass.GetType().Name, "semantic", Stopwatch.GetTimestamp() - start, passAlloc);
             }
             else
             {
@@ -228,6 +233,7 @@ internal sealed class Resolver
             }
         }
 
+        long hashAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
         long hashStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var dirtyEntries = new List<(SyntaxTree NewTree, Incremental.FileFingerprint NewFp, Incremental.CallableBodyKey Key, FunctionDeclaration NewDecl, string NewBodyHash, Maho.Text.TextSpan OldBodySpan, Symbol Callable, SymbolHandle Handle)>();
         var changedFingerprints = new Dictionary<string, Incremental.FileFingerprint>(System.StringComparer.Ordinal);
@@ -281,12 +287,13 @@ internal sealed class Resolver
         }
 
         if (profiler is not null)
-            profiler.Record("Incremental.SignatureHash", "semantic", Stopwatch.GetTimestamp() - hashStart);
+            profiler.Record("Incremental.SignatureHash", "semantic", Stopwatch.GetTimestamp() - hashStart, GC.GetAllocatedBytesForCurrentThread() - hashAllocStart);
 
         if (dirtyEntries.Count == 0)
             return false;
 
         // Commit in-place: swap trees, evict stale state for dirty bodies, and re-run Passes 5-10 on each dirty body only.
+        long resetAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
         long resetStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         cached.SyntaxTrees = syntaxTrees;
         foreach (var (path, fp) in changedFingerprints)
@@ -320,8 +327,9 @@ internal sealed class Resolver
         }
 
         if (profiler is not null)
-            profiler.Record("Incremental.BodyReset", "semantic", Stopwatch.GetTimestamp() - resetStart);
+            profiler.Record("Incremental.BodyReset", "semantic", Stopwatch.GetTimestamp() - resetStart, GC.GetAllocatedBytesForCurrentThread() - resetAllocStart);
 
+        long passAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
         long passStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
         var declPass = new DeclarationResolutionPass();
         var exprPass = new ExpressionResolutionPass();
@@ -349,7 +357,7 @@ internal sealed class Resolver
 
         cached.CurrentTreeFilePath = null;
         if (profiler is not null)
-            profiler.Record("Incremental.BodyPasses", "semantic", Stopwatch.GetTimestamp() - passStart);
+            profiler.Record("Incremental.BodyPasses", "semantic", Stopwatch.GetTimestamp() - passStart, GC.GetAllocatedBytesForCurrentThread() - passAllocStart);
 
         updatedContext = cached;
         return true;

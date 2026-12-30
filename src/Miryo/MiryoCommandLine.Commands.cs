@@ -183,6 +183,277 @@ public static partial class MiryoCommandLine
         }
     }
 
+    private readonly record struct BatchSessionKey(
+        string MahocPath,
+        string? ServerPath,
+        string? CompilerPackagePath,
+        string ToolchainVersion,
+        string CompilerArgsKey,
+        bool CheckOnly,
+        bool StopAtIl,
+        bool ShowTimings,
+        bool UseColors,
+        bool UseRelativePaths,
+        bool AllowManaged,
+        bool GlobalUnsafeEnabled,
+        bool WarningsAsErrors,
+        string? TargetOS,
+        string? TargetArch,
+        string? Optimization,
+        string DefinesKey)
+    {
+        public static BatchSessionKey Create(
+            string mahocPath,
+            string? serverPath,
+            string? compilerPackagePath,
+            string toolchainVersion,
+            MahoProject project,
+            bool checkOnly,
+            bool stopAtIl,
+            bool showTimings,
+            bool useColors,
+            bool useRelativePaths) => new(
+                mahocPath,
+                serverPath,
+                compilerPackagePath,
+                toolchainVersion,
+                string.Join('\0', project.CompilerArgs),
+                checkOnly,
+                stopAtIl,
+                showTimings,
+                useColors,
+                useRelativePaths,
+                project.AllowManaged,
+                project.GlobalUnsafeEnabled,
+                project.WarningsAsErrors,
+                project.TargetOS,
+                project.TargetArch,
+                project.Optimization,
+                string.Join('\0', project.Defines));
+    }
+
+    private sealed class MahocBatchSession : IDisposable
+    {
+        private readonly NamedPipeServerStream pipe;
+        private readonly Process process;
+        private readonly StreamWriter stdinWriter;
+        private readonly StreamReader pipeReader;
+        private readonly Task<string> stderrTask;
+        private readonly Task readLoop;
+        private readonly object writeLock = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<MahocBatchJobResponse>> pending = new();
+        private int nextJobId;
+        private int disposed;
+
+        private MahocBatchSession(NamedPipeServerStream pipe, Process process, StreamReader pipeReader)
+        {
+            this.pipe = pipe;
+            this.process = process;
+            stdinWriter = process.StandardInput;
+            this.pipeReader = pipeReader;
+            stderrTask = process.StandardError.ReadToEndAsync();
+            readLoop = Task.Run(ReadResponsesLoop);
+        }
+
+        public static MahocBatchSession? TryStart(string mahocPath)
+        {
+            string pipeName = $"miryo-batch-{Guid.NewGuid():N}";
+            var pipe = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            try
+            {
+                var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, ["--batch", $"--result-pipe={pipeName}"]);
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+
+                var proc = Process.Start(psi);
+                if (proc is null)
+                {
+                    pipe.Dispose();
+                    return null;
+                }
+
+                // Drain stdout asynchronously so it can never block the batch process.
+                _ = proc.StandardOutput.ReadToEndAsync();
+
+                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+                Task connect = pipe.WaitForConnectionAsync(cts.Token);
+                Task exit = proc.WaitForExitAsync();
+                if (Task.WhenAny(connect, exit).GetAwaiter().GetResult() == exit)
+                {
+                    proc.Dispose();
+                    pipe.Dispose();
+                    return null;
+                }
+                connect.GetAwaiter().GetResult();
+                var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+                return new MahocBatchSession(pipe, proc, reader);
+            }
+            catch
+            {
+                pipe.Dispose();
+                return null;
+            }
+        }
+
+        private void ReadResponsesLoop()
+        {
+            try
+            {
+                string? line;
+                while ((line = pipeReader.ReadLine()) is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                        continue;
+
+                    var resp = JsonSerializer.Deserialize(line, MiryoCompactJsonContext.Default.MahocBatchJobResponse);
+                    if (resp is not null && pending.TryRemove(resp.Id, out var tcs))
+                        tcs.TrySetResult(resp);
+                }
+            }
+            catch (Exception ex)
+            {
+                FailAllPending(ex);
+                return;
+            }
+
+            FailAllPending(new IOException("mahoc --batch exited unexpectedly before completing all jobs."));
+        }
+
+        private void FailAllPending(Exception ex)
+        {
+            foreach (var kv in pending)
+            {
+                if (pending.TryRemove(kv.Key, out var tcs))
+                    tcs.TrySetException(ex);
+            }
+        }
+
+        public MahocBatchJobResponse Execute(string[] args, string[] sourcePaths)
+        {
+            int id = System.Threading.Interlocked.Increment(ref nextJobId);
+            var tcs = new TaskCompletionSource<MahocBatchJobResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending[id] = tcs;
+
+            string json = JsonSerializer.Serialize(new MahocBatchJobRequest(id, args, sourcePaths), MiryoCompactJsonContext.Default.MahocBatchJobRequest);
+            try
+            {
+                lock (writeLock)
+                {
+                    stdinWriter.WriteLine(json);
+                    stdinWriter.Flush();
+                }
+            }
+            catch (Exception ex)
+            {
+                pending.TryRemove(id, out _);
+                throw new IOException($"Failed to submit job to mahoc --batch: {ex.Message}", ex);
+            }
+
+            return tcs.Task.GetAwaiter().GetResult();
+        }
+
+        public void Dispose()
+        {
+            if (System.Threading.Interlocked.Exchange(ref disposed, 1) != 0)
+                return;
+
+            try { stdinWriter.Close(); } catch { }
+            try { readLoop.Wait(5000); } catch { }
+            try { process.WaitForExit(5000); } catch { }
+            try { pipeReader.Dispose(); } catch { }
+            try { pipe.Dispose(); } catch { }
+            try { process.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Submits a single isolated project job to a running <see cref="MahocBatchSession"/>.
+    /// </summary>
+    private static ProjectCompilationResult CompileProjectInBatch(
+        MahocBatchSession session,
+        MahoProject project,
+        string outputDir,
+        bool checkOnly,
+        bool stopAtIl,
+        bool showTimings,
+        bool useColors,
+        bool useRelativePaths,
+        string? serverPath,
+        string? compilerPackagePath,
+        IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
+        string? emitMetaPath = null,
+        string? emitIlPath = null)
+    {
+        var compileTimer = Stopwatch.StartNew();
+        var mahocArgs = new List<string>
+        {
+            $"--color={(useColors ? "always" : "never")}",
+            $"--diagnostic-paths={(useRelativePaths ? "relative" : "full")}"
+        };
+
+        if (checkOnly)
+            mahocArgs.Add("--check");
+        else if (emitIlPath is not null || stopAtIl)
+            mahocArgs.Add("--emit-il");
+
+        if (emitMetaPath is not null)
+            mahocArgs.Add("--emit-meta");
+
+        if (showTimings)
+            mahocArgs.Add("--profile");
+
+        string effectiveOutputDir = emitMetaPath ?? emitIlPath ?? outputDir;
+        mahocArgs.Add("-o");
+        mahocArgs.Add(effectiveOutputDir);
+
+        AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile, knownProjects);
+
+        if (serverPath is not null)
+            mahocArgs.Add($"--server-path={serverPath}");
+
+        if (compilerPackagePath is not null)
+            mahocArgs.Add($"--compiler-package={compilerPackagePath}");
+
+        long argBuildTicks = compileTimer.Elapsed.Ticks;
+        var stepTimer = Stopwatch.StartNew();
+        MahocBatchJobResponse response = session.Execute([.. mahocArgs], [.. project.SourceFiles]);
+        long waitTicks = stepTimer.Elapsed.Ticks;
+        compileTimer.Stop();
+
+        var s = response.Summary;
+        bool laterStagesNotImplemented = s.PipelineError?.Contains("lowering and code-generation", StringComparison.OrdinalIgnoreCase) == true;
+        MiryoProjectTimings? miryoTimings = showTimings
+            ? new MiryoProjectTimings(
+                ConfigTicks: 0,
+                ToolchainTicks: 0,
+                ArgBuildTicks: argBuildTicks,
+                SpawnTicks: 0,
+                WaitForPipeTicks: waitTicks,
+                PipeReadTicks: 0,
+                ExitWaitTicks: 0,
+                ParseResultTicks: 0,
+                WallTicks: compileTimer.Elapsed.Ticks)
+            : null;
+
+        return new ProjectCompilationResult
+        {
+            Success = !s.HasErrors && response.ExitCode == 0,
+            CompileElapsed = TimeSpan.FromTicks(s.ElapsedTicks),
+            ExitCode = response.ExitCode,
+            ErrorCount = s.ErrorCount,
+            WarningCount = s.WarningCount,
+            InfoCount = s.InfoCount,
+            Output = string.Empty,
+            Diagnostics = response.Diagnostics,
+            LaterStagesNotImplemented = laterStagesNotImplemented,
+            CompilationKey = s.CompilationKey,
+            Profile = s.Profile,
+            MiryoTimings = miryoTimings
+        };
+    }
+
     /// <summary>
     /// Invokes <c>mahoc</c> for a single workspace project, streaming source paths via stdin and reading
     /// structured compilation metrics from a named result pipe.
@@ -393,7 +664,11 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, invocation.Arguments);
+        string[] mahocArgs = invocation.Arguments;
+        if (invocation.ProfileMode != MiryoProfileMode.None && !mahocArgs.Contains("--profile", StringComparer.OrdinalIgnoreCase))
+            mahocArgs = [.. mahocArgs, "--profile"];
+
+        var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, mahocArgs);
         psi.RedirectStandardOutput = false;
         psi.RedirectStandardError = false;
 

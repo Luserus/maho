@@ -308,7 +308,7 @@ public sealed class SymbolDiscoveryTests
         Assert.Equal(4, fromTok.Length);
         Assert.Equal(3, fromTok.Arity);
         Assert.Equal(new SyntaxContextId(42), fromTok.SyntaxContext);
-        Assert.Equal("beta", fromTok.AsSpan().ToString());
+        Assert.True(fromTok.AsSpan().SequenceEqual("beta"u8));
         Assert.Equal(fromStr, fromTok);
         Assert.Equal(fromStr.GetHashCode(), fromTok.GetHashCode());
 
@@ -319,7 +319,7 @@ public sealed class SymbolDiscoveryTests
         Assert.True(fromTok.MatchesName(rootCopy));
 
         // Token with CustomValue overrides source span without losing text
-        var customTok = new Token(src, new TextSpan(0, 5), TokenKind.Identifier, [], [], MatchingKeywordKind.None, customValue: "customId");
+        var customTok = Token.Create(src, new TextSpan(0, 5), TokenKind.Identifier, [], [], MatchingKeywordKind.None, customValue: "customId");
         var fromCustom = new SymbolPart(customTok, arity: 1);
         Assert.Equal("customId", fromCustom.Text);
         Assert.Equal(8, fromCustom.Length);

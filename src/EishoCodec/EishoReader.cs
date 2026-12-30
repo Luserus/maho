@@ -158,6 +158,7 @@ public sealed class EishoReader
     public ReadOnlySpan<TypeSpecRow> TypeSpecs => GetTable<TypeSpecRow>(TableId.TypeSpec);
     public ReadOnlySpan<MethodSpecRow> MethodSpecs => GetTable<MethodSpecRow>(TableId.MethodSpec);
     public ReadOnlySpan<FieldSpecRow> FieldSpecs => GetTable<FieldSpecRow>(TableId.FieldSpec);
+    public ReadOnlySpan<ConstSpecRow> ConstSpecs => GetTable<ConstSpecRow>(TableId.ConstSpec);
     public ReadOnlySpan<ExternImportRow> ExternImports => GetTable<ExternImportRow>(TableId.ExternImport);
     public ReadOnlySpan<CustomAttributeRow> CustomAttributes => GetTable<CustomAttributeRow>(TableId.CustomAttribute);
     public ReadOnlySpan<ConstValueRow> ConstValues => GetTable<ConstValueRow>(TableId.ConstValue);
@@ -503,6 +504,23 @@ public sealed class EishoReader
                 {
                     return methodName;
                 }
+            }
+            case TableId.ConstSpec when row < ConstSpecs.Length:
+            {
+                var cs = ConstSpecs[(int)row];
+                string constName = ResolveDisplayToken(cs.ConstToken, depth + 1);
+                if (cs.InstantiationBlob != 0)
+                {
+                    var blob = Blobs.GetBlob(cs.InstantiationBlob);
+                    try
+                    {
+                        string args = TypeSignatureFormatter.FormatTypeArgList(blob, t => ResolveDisplayToken(t, depth + 1));
+                        if (!string.IsNullOrEmpty(args))
+                            constName = $"{constName}<{args}>";
+                    }
+                    catch (InvalidDataException) { }
+                }
+                return constName;
             }
             case TableId.FieldSpec when row < FieldSpecs.Length:
             {

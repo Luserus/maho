@@ -128,22 +128,28 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         {
             int diagStart = context.Diagnostics.Count;
             var producedCfgs = new ControlFlowGraph[items.Count];
+            var profiler = context.Profiler;
 
             Parallel.For(
                 0,
                 items.Count,
                 () =>
                 {
+                    long allocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0L;
                     var worker = new ControlFlowAnalysisPass { context = context };
                     worker.CacheIntrinsicHandles();
-                    return worker;
+                    return (Worker: worker, AllocStart: allocStart);
                 },
-                (i, _, worker) =>
+                (i, _, state) =>
                 {
-                    producedCfgs[i] = worker.ProcessWorkItem(items[i]);
-                    return worker;
+                    producedCfgs[i] = state.Worker.ProcessWorkItem(items[i]);
+                    return state;
                 },
-                static _ => { });
+                state =>
+                {
+                    if (profiler is not null)
+                        profiler.RecordWorkerAlloc(GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+                });
 
             for (int i = 0; i < items.Count; i++)
                 context.SetControlFlowGraph(items[i].Handle, producedCfgs[i]);
@@ -219,32 +225,23 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
     /// <returns>A fully structured directed control-flow graph.</returns>
     private ControlFlowGraph BuildCFG(FunctionBody body, SymbolHandle containingSymbol)
     {
-        int nextId = 0;
-        BasicBlock CreateBlock() => new(nextId++);
-
-        // Create the dedicated entry and exit blocks
-        var entry = CreateBlock();
-        var exit = CreateBlock();
-        var allBlocks = new List<BasicBlock> { entry, exit };
-
-        BasicBlock NewBlock()
-        {
-            var b = CreateBlock();
-            allBlocks.Add(b);
-            return b;
-        }
+        var entry = new BasicBlock(0);
+        var exit = new BasicBlock(1);
+        var cfg = new ControlFlowGraph(containingSymbol, entry, exit);
+        cfg.Blocks.Add(entry);
+        cfg.Blocks.Add(exit);
 
         var currentBlock = entry;
 
         // Traverse the AST statements and construct basic blocks at branch points
         if (body is FunctionBlockBody blockBody)
         {
-            currentBlock = ProcessLocals(blockBody.Locals, currentBlock, exit, NewBlock);
+            currentBlock = ProcessLocals(blockBody.Locals, currentBlock, exit, cfg);
         }
         else if (body is FunctionLambdaBody lambdaBody)
         {
             currentBlock.Instructions.Add(lambdaBody.Statement);
-            currentBlock = ProcessLocals([lambdaBody.Statement], currentBlock, exit, NewBlock);
+            currentBlock = ProcessLocals([lambdaBody.Statement], currentBlock, exit, cfg);
         }
 
         // If the final block did not terminate in an explicit branch/return, wire fallthrough to exit
@@ -254,8 +251,6 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             currentBlock.AddSuccessor(exit);
         }
 
-        var cfg = new ControlFlowGraph(containingSymbol, entry, exit);
-        cfg.Blocks.AddRange(allBlocks);
         return cfg;
     }
 
@@ -268,11 +263,18 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
     /// <param name="exit">The CFG exit basic block.</param>
     /// <param name="newBlock">Factory delegate to allocate new basic blocks.</param>
     /// <returns>The basic block that is active after processing all statements.</returns>
+    private static BasicBlock AddBlock(ControlFlowGraph cfg)
+    {
+        var b = new BasicBlock(cfg.Blocks.Count);
+        cfg.Blocks.Add(b);
+        return b;
+    }
+
     private BasicBlock ProcessLocals(
         IReadOnlyList<Local> locals,
         BasicBlock current,
         BasicBlock exit,
-        Func<BasicBlock> newBlock)
+        ControlFlowGraph cfg)
     {
         var block = current;
         foreach (var local in locals)
@@ -287,26 +289,26 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                     // Branching expressions (if, while) construct their own sub-graphs
                     if (exprStmt.Expression is IfExpression ifExpr)
                     {
-                        block = ProcessIf(ifExpr, block, exit, newBlock);
+                        block = ProcessIf(ifExpr, block, exit, cfg);
                     }
                     else if (exprStmt.Expression is WhileExpression whileExpr)
                     {
-                        block = ProcessWhile(whileExpr, block, exit, newBlock);
+                        block = ProcessWhile(whileExpr, block, exit, cfg);
                     }
                     else if (exprStmt.Expression is ForExpression forExpr)
                     {
-                        block = ProcessFor(forExpr, block, exit, newBlock);
+                        block = ProcessFor(forExpr, block, exit, cfg);
                     }
                     else if (exprStmt.Expression is TryExpression tryExpr)
                     {
-                        block = ProcessTry(tryExpr, block, exit, newBlock);
+                        block = ProcessTry(tryExpr, block, exit, cfg);
                     }
                     else if (exprStmt.Expression is BlockExpression or ConstExpression)
                     {
                         var blockExpr = exprStmt.Expression is ConstExpression constExpr
                             ? constExpr.Body
                             : (BlockExpression)exprStmt.Expression;
-                        block = ProcessLocals(blockExpr.Locals, block, exit, newBlock);
+                        block = ProcessLocals(blockExpr.Locals, block, exit, cfg);
                         if (blockExpr.FinalExpression is not null)
                         {
                             block.Instructions.Add(blockExpr.FinalExpression);
@@ -314,7 +316,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                             if (finalType is not null && finalType.Value.IsNever(context))
                             {
                                 block.Terminator = BlockTerminator.Unreachable();
-                                block = newBlock();
+                                block = AddBlock(cfg);
                                 break;
                             }
 
@@ -322,7 +324,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                             {
                                 block.Terminator = BlockTerminator.Return(blockExpr.FinalExpression);
                                 block.AddSuccessor(exit);
-                                block = newBlock();
+                                block = AddBlock(cfg);
                             }
                         }
                     }
@@ -332,7 +334,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                         if (exprType is not null && exprType.Value.IsNever(context))
                         {
                             block.Terminator = BlockTerminator.Unreachable();
-                            block = newBlock();
+                            block = AddBlock(cfg);
                             break;
                         }
 
@@ -341,7 +343,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                             // In expression-bodied functions or final block expressions, this is an implicit return
                             block.Terminator = BlockTerminator.Return(exprStmt.Expression);
                             block.AddSuccessor(exit);
-                            block = newBlock();
+                            block = AddBlock(cfg);
                         }
                     }
                     break;
@@ -351,14 +353,14 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                     block.Terminator = BlockTerminator.Return(retStmt.Statement.Expression);
                     block.AddSuccessor(exit);
                     // Code following a return begins in a new block (potentially unreachable)
-                    block = newBlock();
+                    block = AddBlock(cfg);
                     break;
 
                 case LocalThrowStatement throwStmt:
                     block.Instructions.Add(throwStmt.Statement);
                     block.Terminator = BlockTerminator.Unreachable();
                     block.AddSuccessor(exit);
-                    block = newBlock();
+                    block = AddBlock(cfg);
                     break;
 
                 case LocalYieldStatement yieldStmt:
@@ -368,7 +370,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                     {
                         block.Terminator = BlockTerminator.Return();
                         block.AddSuccessor(exit);
-                        block = newBlock();
+                        block = AddBlock(cfg);
                     }
                     break;
 
@@ -381,21 +383,21 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                 case LocalGotoStatement gotoStmt:
                     block.Instructions.Add(gotoStmt);
                     block.Terminator = BlockTerminator.Unreachable();
-                    block = newBlock();
+                    block = AddBlock(cfg);
                     break;
 
                 case LocalConditionalDirectiveStatement condStmt:
                 {
-                    var mergeBlock = newBlock();
+                    var mergeBlock = AddBlock(cfg);
                     bool hasElse = false;
                     bool anyFallthrough = false;
                     foreach (var br in condStmt.Branches)
                     {
                         if (br.Condition is null)
                             hasElse = true;
-                        var brBlock = newBlock();
+                        var brBlock = AddBlock(cfg);
                         block.AddSuccessor(brBlock);
-                        var endBr = ProcessLocals(br.Statements, brBlock, exit, newBlock);
+                        var endBr = ProcessLocals(br.Statements, brBlock, exit, cfg);
                         if (endBr.Terminator.Kind == BlockTerminatorKind.Unreachable && endBr.Successors.Count == 0)
                         {
                             endBr.Terminator = BlockTerminator.Fallthrough(mergeBlock);
@@ -428,7 +430,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         IfExpression ifExpr,
         BasicBlock current,
         BasicBlock exit,
-        Func<BasicBlock> newBlock)
+        ControlFlowGraph cfg)
     {
         if (context.ResolvedTree.TryGetConstIfBranchDecision(ifExpr, out bool constIfTaken))
         {
@@ -436,22 +438,22 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             {
                 current.Instructions.Add(ifExpr.ThenExpression);
                 if (ifExpr.ThenExpression is BlockExpression takenBlockExpr)
-                    return ProcessLocals(takenBlockExpr.Locals, current, exit, newBlock);
+                    return ProcessLocals(takenBlockExpr.Locals, current, exit, cfg);
                 return current;
             }
             if (ifExpr.ElseExpression is { Expression: var takenElse })
             {
                 current.Instructions.Add(takenElse);
                 if (takenElse is BlockExpression elseBlockExpr)
-                    return ProcessLocals(elseBlockExpr.Locals, current, exit, newBlock);
+                    return ProcessLocals(elseBlockExpr.Locals, current, exit, cfg);
                 return current;
             }
             return current;
         }
 
-        var thenBlock = newBlock();
-        var elseBlock = newBlock();
-        var mergeBlock = newBlock();
+        var thenBlock = AddBlock(cfg);
+        var elseBlock = AddBlock(cfg);
+        var mergeBlock = AddBlock(cfg);
 
         // 1. Current block terminates with a two-way conditional branch
         current.Terminator = BlockTerminator.Conditional(ifExpr.Condition, thenBlock, elseBlock);
@@ -462,7 +464,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         thenBlock.Instructions.Add(ifExpr.ThenExpression);
         if (ifExpr.ThenExpression is BlockExpression thenBlockExpr)
         {
-            var endThen = ProcessLocals(thenBlockExpr.Locals, thenBlock, exit, newBlock);
+            var endThen = ProcessLocals(thenBlockExpr.Locals, thenBlock, exit, cfg);
             if (endThen.Terminator.Kind == BlockTerminatorKind.Unreachable && endThen.Successors.Count == 0)
             {
                 endThen.Terminator = BlockTerminator.Fallthrough(mergeBlock);
@@ -481,7 +483,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
             elseBlock.Instructions.Add(elseSubExpr);
             if (elseSubExpr is BlockExpression elseBlockExpr)
             {
-                var endElse = ProcessLocals(elseBlockExpr.Locals, elseBlock, exit, newBlock);
+                var endElse = ProcessLocals(elseBlockExpr.Locals, elseBlock, exit, cfg);
                 if (endElse.Terminator.Kind == BlockTerminatorKind.Unreachable && endElse.Successors.Count == 0)
                 {
                     endElse.Terminator = BlockTerminator.Fallthrough(mergeBlock);
@@ -510,11 +512,11 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         WhileExpression whileExpr,
         BasicBlock current,
         BasicBlock exit,
-        Func<BasicBlock> newBlock)
+        ControlFlowGraph cfg)
     {
-        var headerBlock = newBlock();
-        var bodyBlock = newBlock();
-        var exitBlock = newBlock();
+        var headerBlock = AddBlock(cfg);
+        var bodyBlock = AddBlock(cfg);
+        var exitBlock = AddBlock(cfg);
 
         // Jump into loop header
         current.Terminator = BlockTerminator.Branch(headerBlock);
@@ -530,7 +532,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         bodyBlock.Instructions.Add(whileExpr.Body);
         if (whileExpr.Body is BlockExpression blockBody)
         {
-            var endBody = ProcessLocals(blockBody.Locals, bodyBlock, exit, newBlock);
+            var endBody = ProcessLocals(blockBody.Locals, bodyBlock, exit, cfg);
             if (endBody.Terminator.Kind == BlockTerminatorKind.Unreachable && endBody.Successors.Count == 0)
             {
                 endBody.Terminator = BlockTerminator.Branch(headerBlock);
@@ -553,11 +555,11 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         ForExpression forExpr,
         BasicBlock current,
         BasicBlock exit,
-        Func<BasicBlock> newBlock)
+        ControlFlowGraph cfg)
     {
-        var headerBlock = newBlock();
-        var bodyBlock = newBlock();
-        var exitBlock = newBlock();
+        var headerBlock = AddBlock(cfg);
+        var bodyBlock = AddBlock(cfg);
+        var exitBlock = AddBlock(cfg);
 
         // Jump into loop header
         current.Terminator = BlockTerminator.Branch(headerBlock);
@@ -573,7 +575,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         bodyBlock.Instructions.Add(forExpr.Body);
         if (forExpr.Body is BlockExpression blockBody)
         {
-            var endBody = ProcessLocals(blockBody.Locals, bodyBlock, exit, newBlock);
+            var endBody = ProcessLocals(blockBody.Locals, bodyBlock, exit, cfg);
             if (endBody.Terminator.Kind == BlockTerminatorKind.Unreachable && endBody.Successors.Count == 0)
             {
                 endBody.Terminator = BlockTerminator.Branch(headerBlock);
@@ -597,18 +599,18 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         TryExpression tryExpr,
         BasicBlock current,
         BasicBlock exit,
-        Func<BasicBlock> newBlock)
+        ControlFlowGraph cfg)
     {
-        var tryEntry = newBlock();
-        var mergeBlock = newBlock();
-        var finallyEntry = tryExpr.FinallyClause is not null ? newBlock() : mergeBlock;
+        var tryEntry = AddBlock(cfg);
+        var mergeBlock = AddBlock(cfg);
+        var finallyEntry = tryExpr.FinallyClause is not null ? AddBlock(cfg) : mergeBlock;
 
         current.Terminator = BlockTerminator.Fallthrough(tryEntry);
         current.AddSuccessor(tryEntry);
 
         // 1. Process try block
         tryEntry.Instructions.Add(tryExpr.TryBlock);
-        var endTry = ProcessLocals(tryExpr.TryBlock.Locals, tryEntry, exit, newBlock);
+        var endTry = ProcessLocals(tryExpr.TryBlock.Locals, tryEntry, exit, cfg);
         if (endTry.Terminator.Kind == BlockTerminatorKind.Unreachable && endTry.Successors.Count == 0)
         {
             endTry.Terminator = BlockTerminator.Fallthrough(finallyEntry);
@@ -618,10 +620,10 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         // 2. Process catch clauses
         foreach (var catchClause in tryExpr.CatchClauses)
         {
-            var catchEntry = newBlock();
+            var catchEntry = AddBlock(cfg);
             tryEntry.AddSuccessor(catchEntry);
             catchEntry.Instructions.Add(catchClause.Block);
-            var endCatch = ProcessLocals(catchClause.Block.Locals, catchEntry, exit, newBlock);
+            var endCatch = ProcessLocals(catchClause.Block.Locals, catchEntry, exit, cfg);
             if (endCatch.Terminator.Kind == BlockTerminatorKind.Unreachable && endCatch.Successors.Count == 0)
             {
                 endCatch.Terminator = BlockTerminator.Fallthrough(finallyEntry);
@@ -633,7 +635,7 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
         if (tryExpr.FinallyClause is { } finallyClause)
         {
             finallyEntry.Instructions.Add(finallyClause.Block);
-            var endFinally = ProcessLocals(finallyClause.Block.Locals, finallyEntry, exit, newBlock);
+            var endFinally = ProcessLocals(finallyClause.Block.Locals, finallyEntry, exit, cfg);
             if (endFinally.Terminator.Kind == BlockTerminatorKind.Unreachable && endFinally.Successors.Count == 0)
             {
                 endFinally.Terminator = BlockTerminator.Fallthrough(mergeBlock);
@@ -766,15 +768,18 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
     /// <param name="cfg">The control-flow graph to analyze.</param>
     private static void AnalyzeReachability(ControlFlowGraph cfg, ResolutionContext context)
     {
-        var reachable = new HashSet<int>();
-        var queue = new Queue<BasicBlock>();
+        int blockCount = cfg.Blocks.Count;
+        var reachable = new bool[blockCount];
+        var worklist = new BasicBlock[blockCount];
+        int head = 0, tail = 0;
 
-        queue.Enqueue(cfg.Entry);
-        reachable.Add(cfg.Entry.Id);
+        reachable[cfg.Entry.Id] = true;
+        worklist[tail++] = cfg.Entry;
+        int reachableCount = 1;
 
-        while (queue.Count > 0)
+        while (head < tail)
         {
-            var block = queue.Dequeue();
+            var block = worklist[head++];
 
             // Check if branch condition is statically known to evaluate to true or false
             if (block.Terminator.Kind == BlockTerminatorKind.ConditionalBranch &&
@@ -783,50 +788,77 @@ internal sealed class ControlFlowAnalysisPass : ResolutionPass
                 bool? constBool = TryEvaluateConstantBool(cond, context);
                 if (constBool == true)
                 {
-                    if (block.Terminator.Target is { } t && reachable.Add(t.Id))
-                        queue.Enqueue(t);
+                    if (block.Terminator.Target is { } t && !reachable[t.Id])
+                    {
+                        reachable[t.Id] = true;
+                        reachableCount++;
+                        worklist[tail++] = t;
+                    }
                     continue;
                 }
                 if (constBool == false)
                 {
-                    if (block.Terminator.FalseTarget is { } f && reachable.Add(f.Id))
-                        queue.Enqueue(f);
+                    if (block.Terminator.FalseTarget is { } f && !reachable[f.Id])
+                    {
+                        reachable[f.Id] = true;
+                        reachableCount++;
+                        worklist[tail++] = f;
+                    }
                     continue;
                 }
             }
 
             // Normal control flow: enqueue all successor blocks
-            foreach (var succ in block.Successors)
+            var succs = block.Successors;
+            for (int si = 0; si < succs.Count; si++)
             {
-                if (reachable.Add(succ.Id))
-                    queue.Enqueue(succ);
+                var succ = succs[si];
+                if (!reachable[succ.Id])
+                {
+                    reachable[succ.Id] = true;
+                    reachableCount++;
+                    worklist[tail++] = succ;
+                }
             }
         }
 
         // Tag each block's reachability flag
-        foreach (var b in cfg.Blocks)
+        for (int bi = 0; bi < blockCount; bi++)
         {
-            b.IsReachable = reachable.Contains(b.Id);
+            var b = cfg.Blocks[bi];
+            b.IsReachable = reachable[b.Id];
         }
+
+        // Fast-path: if every block is already reachable, none can be structurally unreachable.
+        if (reachableCount == blockCount)
+            return;
 
         // Emit MH3004 once per structurally unreachable block containing statements
         // (constant-folded branches like `if (false)` are excluded to avoid false positives).
-        var structuralReachable = new HashSet<int> { cfg.Entry.Id };
-        var structQueue = new Queue<BasicBlock>();
-        structQueue.Enqueue(cfg.Entry);
-        while (structQueue.Count > 0)
+        var structuralReachable = new bool[blockCount];
+        structuralReachable[cfg.Entry.Id] = true;
+        head = 0;
+        tail = 0;
+        worklist[tail++] = cfg.Entry;
+        while (head < tail)
         {
-            var block = structQueue.Dequeue();
-            foreach (var succ in block.Successors)
+            var block = worklist[head++];
+            var succs = block.Successors;
+            for (int si = 0; si < succs.Count; si++)
             {
-                if (structuralReachable.Add(succ.Id))
-                    structQueue.Enqueue(succ);
+                var succ = succs[si];
+                if (!structuralReachable[succ.Id])
+                {
+                    structuralReachable[succ.Id] = true;
+                    worklist[tail++] = succ;
+                }
             }
         }
 
-        foreach (var block in cfg.Blocks)
+        for (int bi = 0; bi < blockCount; bi++)
         {
-            if (block == cfg.Entry || block == cfg.Exit || structuralReachable.Contains(block.Id) || block.Instructions.Count == 0)
+            var block = cfg.Blocks[bi];
+            if (block == cfg.Entry || block == cfg.Exit || structuralReachable[block.Id] || block.Instructions.Count == 0)
                 continue;
 
             var first = block.Instructions[0];

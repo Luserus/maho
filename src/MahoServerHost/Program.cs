@@ -247,6 +247,9 @@ public static class MahoServerDaemon
                     return;
 
                 long serverStart = request.Options.Profile ? Stopwatch.GetTimestamp() : 0;
+                int gen0Start = request.Options.Profile ? GC.CollectionCount(0) : 0;
+                int gen1Start = request.Options.Profile ? GC.CollectionCount(1) : 0;
+                int gen2Start = request.Options.Profile ? GC.CollectionCount(2) : 0;
                 var compilationOptions = BuildCompilationOptions(request.Options, request.ModuleName);
 
                 string cacheKey = GetCacheKey(request.Options, request.ProjectName, request.SourcePaths);
@@ -291,6 +294,9 @@ public static class MahoServerDaemon
                 bool wantsEmit = wantsPlugin ||
                                  !string.IsNullOrWhiteSpace(request.EmitMetaPath) ||
                                  !string.IsNullOrWhiteSpace(request.EmitIlPath);
+                long emitLoweringTicks = 0;
+                long emitCodegenTicks = 0;
+                var emitStages = request.Options.Profile ? new List<CompilerStageTiming>() : null;
                 if (wantsEmit && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
                 {
                     try
@@ -299,32 +305,71 @@ public static class MahoServerDaemon
                         var emitOpts = ResolveEishoEmitOptions(request.EmitOptions);
                         bool emitIlText = !string.IsNullOrWhiteSpace(request.EmitIlPath);
 
-                        var lowered = Maho.Lowering.Lowerer.Lower(compilation, emitOpts, emitIlText);
+                        var lowered = Lowering.Lowerer.Lower(compilation, emitOpts, emitIlText);
+                        emitLoweringTicks += lowered.TotalTicks;
+                        if (emitStages is not null)
+                        {
+                            if (lowered.MetadataLowerTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.Metadata", lowered.MetadataLowerTicks, "lowering", lowered.MetadataLowerAllocBytes));
+                            if (lowered.IlLowerTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.Il", lowered.IlLowerTicks, "lowering", lowered.IlLowerAllocBytes));
+                            if (lowered.BuildMetadataTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.BuildMetadata", lowered.BuildMetadataTicks, "lowering", lowered.BuildMetadataAllocBytes));
+                            if (lowered.FormatIlTextTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.FormatIlText", lowered.FormatIlTextTicks, "lowering", lowered.FormatIlTextAllocBytes));
+                            if (lowered.BuildDebugTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.BuildDebug", lowered.BuildDebugTicks, "lowering", lowered.BuildDebugAllocBytes));
+                        }
                         MetadataCache[cacheKey] = new CachedMetadataEntry(lowered.MetadataBytes, compilation.ModuleName, watchGen);
 
+                        long writeAllocStart = emitStages is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
+                        long writeStart = emitStages is not null ? Stopwatch.GetTimestamp() : 0;
                         if (!string.IsNullOrWhiteSpace(request.EmitMetaPath))
                             WriteEmitArtifact(request.EmitMetaPath, projName, EishoCodec.EishoFormat.MetadataExtension, lowered.MetadataBytes);
                         if (emitIlText && lowered.IlText is not null)
                             WriteEmitArtifact(request.EmitIlPath!, projName, EishoCodec.EishoFormat.IlExtension, Encoding.UTF8.GetBytes(lowered.IlText));
+                        if (emitStages is not null)
+                        {
+                            long writeTicks = Stopwatch.GetElapsedTime(writeStart).Ticks;
+                            long writeAlloc = GC.GetAllocatedBytesForCurrentThread() - writeAllocStart;
+                            if (writeTicks > 0)
+                            {
+                                emitLoweringTicks += writeTicks;
+                                emitStages.Add(new CompilerStageTiming("Lowering.WriteArtifacts", writeTicks, "lowering", writeAlloc));
+                            }
+                        }
 
                         if (wantsPlugin && backendReq is not null)
                         {
                             // Pass already-cached dependency .eim byte buffers directly from memory (zero disk reads).
+                            long depsAllocStart = emitStages is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
+                            long depsStart = emitStages is not null ? Stopwatch.GetTimestamp() : 0;
                             var depBuffers = new List<(string Name, byte[]? Bytes, string? Path)>();
                             var seenDepMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                             CollectInMemoryDependencies(request.Options.ModuleReferences, emitOpts, depBuffers, seenDepMods);
+                            long depsTicks = emitStages is not null ? Stopwatch.GetElapsedTime(depsStart).Ticks : 0;
+                            long depsAlloc = emitStages is not null ? GC.GetAllocatedBytesForCurrentThread() - depsAllocStart : 0;
 
                             var effectiveBackendOpts = backendReq with
                             {
                                 SearchPath = backendReq.SearchPath ?? request.EmitMetaPath
                             };
 
+                            long pluginAllocStart = emitStages is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
+                            long pluginStart = Stopwatch.GetTimestamp();
                             var pluginRes = BackendPluginHost.Compile(
                                 backendReq.PluginPath!,
                                 lowered.MetadataBytes,
                                 depBuffers,
                                 request.Options.Defines,
                                 effectiveBackendOpts);
+                            long pluginWallTicks = Stopwatch.GetElapsedTime(pluginStart).Ticks;
+                            long pluginAlloc = emitStages is not null ? GC.GetAllocatedBytesForCurrentThread() - pluginAllocStart : 0;
+                            emitCodegenTicks += depsTicks + pluginWallTicks;
+                            if (emitStages is not null)
+                            {
+                                if (depsTicks > 0) emitStages.Add(new CompilerStageTiming("Backend.CollectDeps", depsTicks, "codegen", depsAlloc));
+                                if (pluginRes.LoweringTicks > 0) emitStages.Add(new CompilerStageTiming("Backend.Lowering", pluginRes.LoweringTicks, "codegen"));
+                                if (pluginRes.BackendOptTicks > 0) emitStages.Add(new CompilerStageTiming("Backend.Optimize", pluginRes.BackendOptTicks, "codegen"));
+                                if (pluginRes.CodegenTicks > 0) emitStages.Add(new CompilerStageTiming("Backend.Codegen", pluginRes.CodegenTicks, "codegen"));
+                                long overheadTicks = pluginWallTicks - (pluginRes.LoweringTicks + pluginRes.BackendOptTicks + pluginRes.CodegenTicks);
+                                if (overheadTicks > 0) emitStages.Add(new CompilerStageTiming("Backend.Overhead", overheadTicks, "codegen", pluginAlloc));
+                            }
 
                             foreach (var d in pluginRes.Diagnostics)
                             {
@@ -364,45 +409,79 @@ public static class MahoServerDaemon
                 if (request.Options.Profile)
                 {
                     long serverTotalTicks = Stopwatch.GetElapsedTime(serverStart).Ticks;
+                    int gen0 = Math.Max(0, GC.CollectionCount(0) - gen0Start);
+                    int gen1 = Math.Max(0, GC.CollectionCount(1) - gen1Start);
+                    int gen2 = Math.Max(0, GC.CollectionCount(2) - gen2Start);
                     if (cacheHit)
                     {
+                        long hitAlloc = 0;
+                        if (emitStages is { Count: > 0 })
+                        {
+                            foreach (var es in emitStages)
+                                hitAlloc += es.AllocatedBytes;
+                        }
                         profileReport = new CompilerProfileReport(
                             FileIOTicks: 0,
                             LexingTicks: 0,
                             ParsingTicks: 0,
                             SyntaxTicks: 0,
                             SemanticTicks: 0,
-                            LoweringTicks: 0,
-                            CodeGenTicks: 0,
+                            LoweringTicks: emitLoweringTicks,
+                            CodeGenTicks: emitCodegenTicks,
                             ServerTotalTicks: serverTotalTicks,
                             RefResolutionTicks: refResolutionTicks,
                             IpcConnectTicks: 0,
                             IpcRoundTripTicks: 0,
                             ResultPipeTicks: 0,
                             CacheHit: true,
-                            Stages: []);
+                            Stages: emitStages is { Count: > 0 } ? emitStages.ToArray() : [],
+                            AllocatedBytes: hitAlloc,
+                            Gen0Collections: gen0,
+                            Gen1Collections: gen1,
+                            Gen2Collections: gen2);
                     }
                     else
                     {
                         var timers = compilation.PhaseTimers;
-                        var stages = timers.Stages is { Count: > 0 }
-                            ? timers.Stages.Select(s => new CompilerStageTiming(s.Name, s.Elapsed.Ticks, s.Category)).ToArray()
-                            : [];
+                        var stageList = new List<CompilerStageTiming>((timers.Stages?.Count ?? 0) + (emitStages?.Count ?? 0));
+                        long projectAlloc = 0;
+                        if (timers.Stages is { Count: > 0 })
+                        {
+                            foreach (var s in timers.Stages)
+                            {
+                                stageList.Add(new CompilerStageTiming(s.Name, s.Elapsed.Ticks, s.Category, s.AllocatedBytes));
+                                // Sum only non-overlapping top-level categories (decl/ownership are sub-stages of passes).
+                                if (s.Category is "io" or "syntax" or "macro" or "semantic")
+                                    projectAlloc += s.AllocatedBytes;
+                            }
+                        }
+                        if (emitStages is { Count: > 0 })
+                        {
+                            foreach (var es in emitStages)
+                            {
+                                stageList.Add(es);
+                                projectAlloc += es.AllocatedBytes;
+                            }
+                        }
                         profileReport = new CompilerProfileReport(
                             FileIOTicks: (timers.FileIO ?? TimeSpan.Zero).Ticks,
                             LexingTicks: (timers.Lexing ?? TimeSpan.Zero).Ticks,
                             ParsingTicks: (timers.Parsing ?? TimeSpan.Zero).Ticks,
                             SyntaxTicks: timers.Syntax.Ticks,
                             SemanticTicks: timers.SemanticAnalysis.Ticks,
-                            LoweringTicks: timers.Lowering.Ticks,
-                            CodeGenTicks: (timers.CodeGen ?? TimeSpan.Zero).Ticks,
+                            LoweringTicks: timers.Lowering.Ticks + emitLoweringTicks,
+                            CodeGenTicks: (timers.CodeGen ?? TimeSpan.Zero).Ticks + emitCodegenTicks,
                             ServerTotalTicks: serverTotalTicks,
                             RefResolutionTicks: refResolutionTicks,
                             IpcConnectTicks: 0,
                             IpcRoundTripTicks: 0,
                             ResultPipeTicks: 0,
                             CacheHit: false,
-                            Stages: stages);
+                            Stages: stageList.ToArray(),
+                            AllocatedBytes: projectAlloc,
+                            Gen0Collections: gen0,
+                            Gen1Collections: gen1,
+                            Gen2Collections: gen2);
                     }
                 }
 

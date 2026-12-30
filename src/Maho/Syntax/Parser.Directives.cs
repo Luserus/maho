@@ -49,7 +49,7 @@ internal sealed partial class Parser
         {
             if (CurrentToken.Kind is TokenKind.Octothorpe)
             {
-                if (Peek().Kind is TokenKind.Identifier && Peek().Value is "define" or "undef")
+                if (Peek().Kind is TokenKind.Identifier && (Peek().Matches("define"u8) || Peek().Matches("undef"u8)))
                 {
                     directives.Add(ParseDefineDirective());
                     continue;
@@ -58,24 +58,24 @@ internal sealed partial class Parser
                 PragmaDirective pragma = ParsePragmaDirective();
                 directives.Add(pragma);
 
-                if (pragma.PragmaKeyword.Value != "pragma")
+                if (!pragma.PragmaKeyword.Matches("pragma"u8))
                 {
                     diagnostics.ReportExpectedToken(pragma.PragmaKeyword.Span, "'pragma'", GetTokenDisplay(pragma.PragmaKeyword), "after '#'");
                     continue;
                 }
 
-                if (pragma.Name.Value == "toplevel")
+                if (pragma.Name.Matches("toplevel"u8))
                 {
-                    if (pragma.Value.Value == "enable")
+                    if (pragma.Value.Matches("enable"u8))
                         topLevelStatementsEnabled = true;
-                    else if (pragma.Value.Value == "disable")
+                    else if (pragma.Value.Matches("disable"u8))
                         topLevelStatementsEnabled = false;
                     else
                         diagnostics.ReportExpectedToken(pragma.Value.Span, "'enable' or 'disable'", GetTokenDisplay(pragma.Value), "for '#pragma toplevel'");
                 }
-                else if (pragma.Name.Value == "managed")
+                else if (pragma.Name.Matches("managed"u8))
                 {
-                    if (pragma.Value.Value is not ("enable" or "disable" or "disabled"))
+                    if (!pragma.Value.Matches("enable"u8) && !pragma.Value.Matches("disable"u8) && !pragma.Value.Matches("disabled"u8))
                         diagnostics.ReportExpectedToken(pragma.Value.Span, "'enable' or 'disable'", GetTokenDisplay(pragma.Value), "for '#pragma managed'");
                 }
                 else
@@ -212,7 +212,7 @@ internal sealed partial class Parser
     }
 
     private Token CombineConditionalOp(Token first, Token second, TokenKind kind, string textValue) =>
-        new(first.Source ?? text, new Text.TextSpan(first.Span.Start, second.Span.End - first.Span.Start), kind, first.LeadingTrivia, second.TrailingTrivia, MatchingKeywordKind.None, textValue);
+        Token.Create(first.Source ?? text, new Text.TextSpan(first.Span.Start, second.Span.End - first.Span.Start), kind, first.LeadingTrivia, second.TrailingTrivia, MatchingKeywordKind.None, textValue);
 
     private ConditionalCondition ParseConditionalUnaryCondition()
     {

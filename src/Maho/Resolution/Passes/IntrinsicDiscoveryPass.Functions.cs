@@ -11,28 +11,197 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// <summary>
     /// Scans all discovered method symbols for <c>[OperatorFunction]</c> attributes and validates and registers each operator.
     /// </summary>
-    private void DiscoverAndValidateOperatorFunctions()
+    /// <summary>
+    /// Single fused scan over all discovered functions and properties to validate and register
+    /// <c>[OperatorFunction]</c>, <c>[IntrinsicFunction]</c>, <c>[IntrinsicConstFunc]</c>,
+    /// <c>[IntrinsicProperty]</c>, and <c>[IntrinsicConstProperty]</c> attributes.
+    /// </summary>
+    private void DiscoverAndValidateFunctionsAndProperties()
     {
-        var allMethods = context.FunctionSymbols;
+        var opFuncAttr = context.DiscoveredOperators.OperatorFunctionAttribute;
+        var intrFuncAttr = context.DiscoveredOperators.IntrinsicFunctionAttribute;
+        var constFuncAttr = context.DiscoveredOperators.IntrinsicConstFuncAttribute;
+        var allFunctions = context.FunctionSymbols;
 
-        for (int mi = 0; mi < allMethods.Count; mi++)
+        for (int i = 0; i < allFunctions.Count; i++)
         {
-            var method = allMethods[mi];
-            if (!method.IsMethod || method.Syntax?.Attributes is not { Count: > 0 } attrLists)
+            var fn = allFunctions[i];
+            if (fn.Syntax?.Attributes is not { Count: > 0 } attrLists)
                 continue;
 
-            var methodHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, mi);
-            foreach (var list in attrLists)
-            {
-                foreach (var app in list.Attributes)
-                {
-                    if (!MatchesAttributeName(app, KnownIntrinsics.OperatorFunctionAttribute, context.DiscoveredOperators.OperatorFunctionAttribute))
-                        continue;
+            bool isMethod = fn.IsMethod;
+            bool isFree = fn.IsFreeFunction;
+            if (!isMethod && !isFree)
+                continue;
 
-                    ValidateAndRegisterOperatorFunction(methodHandle, method, app);
+            var handle = context.MakeHandle(EishoCodec.TableId.FuncDef, i);
+            if (isMethod)
+            {
+                for (int li = 0; li < attrLists.Count; li++)
+                {
+                    var attrs = attrLists[li].Attributes;
+                    for (int ai = 0; ai < attrs.Count; ai++)
+                    {
+                        var app = attrs[ai];
+                        if (MatchesAttributeName(app, KnownIntrinsics.OperatorFunctionAttribute, opFuncAttr))
+                            ValidateAndRegisterOperatorFunction(handle, fn, app);
+                        else if (MatchesAttributeName(app, KnownIntrinsics.IntrinsicFunctionAttribute, intrFuncAttr))
+                            ValidateAndRegisterIntrinsicFunction(handle, fn, app, isMethod: true);
+                    }
+                }
+            }
+            else
+            {
+                for (int li = 0; li < attrLists.Count; li++)
+                {
+                    var attrs = attrLists[li].Attributes;
+                    for (int ai = 0; ai < attrs.Count; ai++)
+                    {
+                        var app = attrs[ai];
+                        if (MatchesAttributeName(app, KnownIntrinsics.IntrinsicFunctionAttribute, intrFuncAttr))
+                            ValidateAndRegisterIntrinsicFunction(handle, fn, app, isMethod: false);
+                    }
+                }
+            }
+
+            if (constFuncAttr is not null)
+            {
+                bool hasReceiver = isMethod && !fn.Flags.HasFlag(FunctionFlags.Static);
+                if (ValidateAndBindConstIntrinsic(
+                    attrLists, constFuncAttr, handle, fn.Name.Text,
+                    fn.Flags, fn.Parameters, hasReceiver,
+                    fn.Syntax?.Signature.Identifier.GetSpan(), fn.Syntax?.GetSource(),
+                    out var sig))
+                {
+                    fn.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                    fn.IntrinsicConstSignature = sig;
                 }
             }
         }
+
+        var intrPropAttr = context.DiscoveredOperators.IntrinsicPropertyAttribute;
+        var constPropAttr = context.DiscoveredOperators.IntrinsicConstPropertyAttribute;
+        var allProperties = context.PropertySymbols;
+
+        for (int pi = 0; pi < allProperties.Count; pi++)
+        {
+            var prop = allProperties[pi];
+            if (prop.Syntax?.Attributes is not { Count: > 0 } attrLists)
+                continue;
+
+            var propHandle = context.MakeHandle(EishoCodec.TableId.PropertyDef, pi);
+            bool constDone = constPropAttr is null;
+            for (int li = 0; li < attrLists.Count; li++)
+            {
+                var attrs = attrLists[li].Attributes;
+                for (int ai = 0; ai < attrs.Count; ai++)
+                {
+                    var app = attrs[ai];
+                    if (MatchesAttributeName(app, KnownIntrinsics.IntrinsicPropertyAttribute, intrPropAttr))
+                    {
+                        if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicPropertyAttribute, prop.Syntax?.GetSource(), out var sig, prop.EnclosingScope))
+                            continue;
+
+                        if (prop.Parent is null || !IsDeclaredInsideIntrinsicType(prop.Parent.Value))
+                        {
+                            var span = app.GetSpan() ?? default;
+                            context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                                span,
+                                $"property '{prop.Name.Text}' marked with [IntrinsicProperty] must be declared in an intrinsic type",
+                                prop.Syntax?.GetSource(),
+                                KnownIntrinsics.IntrinsicPropertyAttribute);
+                            continue;
+                        }
+
+                        prop.Flags |= FunctionFlags.Intrinsic;
+                        prop.IntrinsicSignature = sig;
+                        prop.HasBacking = false;
+                        if (KnownIntrinsics.TryGetIntrinsicPropertyKind(sig.AsSpan(), out var propKind))
+                            context.DiscoveredOperators.RegisterIntrinsicProperty(propHandle, propKind);
+                    }
+                    else if (!constDone && MatchesAttributeName(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, constPropAttr))
+                    {
+                        if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, prop.Syntax?.GetSource(), out var sig, prop.EnclosingScope))
+                            continue;
+
+                        var attrSpan = app.GetSpan() ?? default;
+                        var identSpan = prop.Syntax?.Identifier.GetSpan();
+                        var source = prop.Syntax?.GetSource();
+
+                        if (!Const.BuiltinConstIntrinsics.TryGetConstPropertyHook(sig, out var contract) || contract is null)
+                        {
+                            context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                                attrSpan,
+                                $"unknown intrinsic const property signature '{sig}'",
+                                source,
+                                KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                            constDone = true;
+                            continue;
+                        }
+
+                        if (!prop.Flags.HasFlag(FunctionFlags.ConstOnly) && !prop.GetterFlags.HasFlag(FunctionFlags.ConstOnly))
+                        {
+                            context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                                identSpan ?? attrSpan,
+                                $"intrinsic const property '{prop.Name.Text}' marked with [{KnownIntrinsics.IntrinsicConstPropertyAttribute}] must be marked 'constonly'",
+                                source,
+                                KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                            constDone = true;
+                            continue;
+                        }
+
+                        bool hasReceiver = !prop.Flags.HasFlag(FunctionFlags.Static);
+                        if (hasReceiver != contract.ExpectsReceiver)
+                        {
+                            context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                                identSpan ?? attrSpan,
+                                $"property '{prop.Name.Text}' with intrinsic const signature '{sig}' {(contract.ExpectsReceiver ? "requires an instance receiver" : "must be marked 'static'")}",
+                                source,
+                                KnownIntrinsics.IntrinsicConstPropertyAttribute);
+                            constDone = true;
+                            continue;
+                        }
+
+                        prop.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                        prop.GetterFlags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
+                        prop.IntrinsicConstSignature = sig;
+                        prop.HasBacking = false;
+                        context.DiscoveredOperators.BindConstFunc(propHandle, sig, contract);
+                        constDone = true;
+                    }
+                }
+            }
+        }
+    }
+
+    private void ValidateAndRegisterIntrinsicFunction(SymbolHandle handle, FunctionSymbol fn, AttributeApplication app, bool isMethod)
+    {
+        if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicFunctionAttribute, fn.Syntax?.GetSource(), out var sig, fn.EnclosingScope))
+            return;
+
+        if (isMethod)
+        {
+            if (fn.Parent is null)
+                return;
+
+            if (!IsDeclaredInsideIntrinsicType(fn.Parent.Value))
+            {
+                var span = app.GetSpan() ?? default;
+                context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                    span,
+                    $"method '{fn.Name.Text}' marked with [IntrinsicFunction] must be declared in an intrinsic type",
+                    fn.Syntax?.GetSource(),
+                    KnownIntrinsics.IntrinsicFunctionAttribute);
+                return;
+            }
+        }
+
+        fn.Flags |= FunctionFlags.Intrinsic;
+        fn.IntrinsicSignature = sig;
+        if (KnownIntrinsics.TryGetIntrinsicFunctionKind(sig.AsSpan(), out var fnKind))
+            context.DiscoveredOperators.RegisterIntrinsicFunction(handle, fnKind);
+        if (fn.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var litSuffix))
+            fn.LiteralSuffix = litSuffix;
     }
 
     /// <summary>
@@ -616,125 +785,6 @@ internal sealed partial class IntrinsicDiscoveryPass
     }
 
     /// <summary>
-    /// Discovers methods and top-level functions marked with <c>[IntrinsicFunction]</c>, validates their signatures and syscall contracts, and marks them <see cref="FunctionFlags.Intrinsic"/>.
-    /// </summary>
-    private void DiscoverAndValidateIntrinsicFunctions()
-    {
-        for (int mi = 0; mi < context.FunctionSymbols.Count; mi++)
-        {
-            var method = context.FunctionSymbols[mi];
-            if (!method.IsMethod || method.Syntax?.Attributes is not { Count: > 0 } attrLists)
-                continue;
-
-            foreach (var list in attrLists)
-            {
-                foreach (var app in list.Attributes)
-                {
-                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicFunctionAttribute, context.DiscoveredOperators.IntrinsicFunctionAttribute))
-                        continue;
-
-                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicFunctionAttribute, method.Syntax?.GetSource(), out var sig, method.EnclosingScope))
-                        continue;
-
-                    if (method.Parent is null)
-                        continue;
-
-                    if (!IsDeclaredInsideIntrinsicType(method.Parent.Value))
-                    {
-                        var span = app.GetSpan() ?? default;
-                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
-                            span,
-                            $"method '{method.Name.Text}' marked with [IntrinsicFunction] must be declared in an intrinsic type",
-                            method.Syntax?.GetSource(),
-                            KnownIntrinsics.IntrinsicFunctionAttribute);
-                        continue;
-                    }
-
-                    method.Flags |= FunctionFlags.Intrinsic;
-                    method.IntrinsicSignature = sig;
-                    var methodHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, mi);
-                    if (KnownIntrinsics.TryGetIntrinsicFunctionKind(sig.AsSpan(), out var fnKind))
-                        context.DiscoveredOperators.RegisterIntrinsicFunction(methodHandle, fnKind);
-                    if (method.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var litSuffix))
-                        method.LiteralSuffix = litSuffix;
-                }
-            }
-        }
-
-        for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
-        {
-            var function = context.FunctionSymbols[fi];
-            if (!function.IsFreeFunction || function.Syntax?.Attributes is not { Count: > 0 } attrLists)
-                continue;
-
-            foreach (var list in attrLists)
-            {
-                foreach (var app in list.Attributes)
-                {
-                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicFunctionAttribute, context.DiscoveredOperators.IntrinsicFunctionAttribute))
-                        continue;
-
-                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicFunctionAttribute, function.Syntax?.GetSource(), out var sig, function.EnclosingScope))
-                        continue;
-
-                    function.Flags |= FunctionFlags.Intrinsic;
-                    function.IntrinsicSignature = sig;
-                    var functionHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, fi);
-                    if (KnownIntrinsics.TryGetIntrinsicFunctionKind(sig.AsSpan(), out var fnKind))
-                        context.DiscoveredOperators.RegisterIntrinsicFunction(functionHandle, fnKind);
-                    if (function.Flags.HasFlag(FunctionFlags.Literal) && TryExtractLiteralSuffix(sig, out var fnLitSuffix))
-                        function.LiteralSuffix = fnLitSuffix;
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Discovers methods and functions marked with <c>[IntrinsicConstFunc]</c>, binds their compile-time evaluation contracts, and marks them <c>const</c>, <c>constonly</c>, and <c>intrinsic</c>.
-    /// </summary>
-    private void DiscoverAndValidateIntrinsicConstFunctions()
-    {
-        var constFuncAttr = context.DiscoveredOperators.IntrinsicConstFuncAttribute;
-        if (constFuncAttr is null)
-            return;
-
-        for (int mi = 0; mi < context.FunctionSymbols.Count; mi++)
-        {
-            var method = context.FunctionSymbols[mi];
-            if (!method.IsMethod || method.Syntax?.Attributes is not { Count: > 0 } attrLists)
-                continue;
-
-            bool hasReceiver = !method.Flags.HasFlag(FunctionFlags.Static);
-            if (ValidateAndBindConstIntrinsic(
-                attrLists, constFuncAttr, context.MakeHandle(EishoCodec.TableId.FuncDef, mi), method.Name.Text,
-                method.Flags, method.Parameters, hasReceiver,
-                method.Syntax?.Signature.Identifier.GetSpan(), method.Syntax?.GetSource(),
-                out var sig))
-            {
-                method.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
-                method.IntrinsicConstSignature = sig;
-            }
-        }
-
-        for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
-        {
-            var function = context.FunctionSymbols[fi];
-            if (!function.IsFreeFunction || function.Syntax?.Attributes is not { Count: > 0 } attrLists)
-                continue;
-
-            if (ValidateAndBindConstIntrinsic(
-                attrLists, constFuncAttr, context.MakeHandle(EishoCodec.TableId.FuncDef, fi), function.Name.Text,
-                function.Flags, function.Parameters, hasReceiver: false,
-                function.Syntax?.Signature.Identifier.GetSpan(), function.Syntax?.GetSource(),
-                out var sig))
-            {
-                function.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
-                function.IntrinsicConstSignature = sig;
-            }
-        }
-    }
-
-    /// <summary>
     /// Checks <paramref name="attrLists"/> for <c>[IntrinsicConstFunc]</c>, validates the const hook contract and parameter arity, and binds the hook for <paramref name="handle"/>.
     /// </summary>
     private bool ValidateAndBindConstIntrinsic(
@@ -823,120 +873,6 @@ internal sealed partial class IntrinsicDiscoveryPass
             TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
             _ => false
         };
-
-    /// <summary>
-    /// Discovers properties marked with <c>[IntrinsicProperty]</c>, verifies they are inside intrinsic types, and marks them intrinsic without backing storage.
-    /// </summary>
-    private void DiscoverAndValidateIntrinsicProperties()
-    {
-        for (int pi = 0; pi < context.PropertySymbols.Count; pi++)
-        {
-            var prop = context.PropertySymbols[pi];
-            if (prop.Syntax?.Attributes is not { Count: > 0 } attrLists)
-                continue;
-
-            foreach (var list in attrLists)
-            {
-                foreach (var app in list.Attributes)
-                {
-                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicPropertyAttribute, context.DiscoveredOperators.IntrinsicPropertyAttribute))
-                        continue;
-
-                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicPropertyAttribute, prop.Syntax?.GetSource(), out var sig, prop.EnclosingScope))
-                        continue;
-
-                    if (prop.Parent is null || !IsDeclaredInsideIntrinsicType(prop.Parent.Value))
-                    {
-                        var span = app.GetSpan() ?? default;
-                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
-                            span,
-                            $"property '{prop.Name.Text}' marked with [IntrinsicProperty] must be declared in an intrinsic type",
-                            prop.Syntax?.GetSource(),
-                            KnownIntrinsics.IntrinsicPropertyAttribute);
-                        continue;
-                    }
-
-                    prop.Flags |= FunctionFlags.Intrinsic;
-                    prop.IntrinsicSignature = sig;
-                    prop.HasBacking = false;
-                    if (KnownIntrinsics.TryGetIntrinsicPropertyKind(sig.AsSpan(), out var propKind))
-                        context.DiscoveredOperators.RegisterIntrinsicProperty(context.MakeHandle(EishoCodec.TableId.PropertyDef, pi), propKind);
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Discovers properties marked with <c>[IntrinsicConstProperty]</c>, validates their compile-time hook signature and receiver mode,
-    /// binds their handlers, and marks them <c>const</c>, <c>constonly</c>, and <c>intrinsic</c> without backing storage.
-    /// </summary>
-    private void DiscoverAndValidateIntrinsicConstProperties()
-    {
-        var constPropAttr = context.DiscoveredOperators.IntrinsicConstPropertyAttribute;
-        if (constPropAttr is null)
-            return;
-
-        for (int pi = 0; pi < context.PropertySymbols.Count; pi++)
-        {
-            var prop = context.PropertySymbols[pi];
-            if (prop.Syntax?.Attributes is not { Count: > 0 } attrLists)
-                continue;
-
-            foreach (var list in attrLists)
-            {
-                foreach (var app in list.Attributes)
-                {
-                    if (!MatchesAttributeName(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, constPropAttr))
-                        continue;
-
-                    if (!TryExtractIntrinsicSignature(app, KnownIntrinsics.IntrinsicConstPropertyAttribute, prop.Syntax?.GetSource(), out var sig, prop.EnclosingScope))
-                        continue;
-
-                    var attrSpan = app.GetSpan() ?? default;
-                    var identSpan = prop.Syntax?.Identifier.GetSpan();
-                    var source = prop.Syntax?.GetSource();
-
-                    if (!Const.BuiltinConstIntrinsics.TryGetConstPropertyHook(sig, out var contract) || contract is null)
-                    {
-                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
-                            attrSpan,
-                            $"unknown intrinsic const property signature '{sig}'",
-                            source,
-                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
-                        break;
-                    }
-
-                    if (!prop.Flags.HasFlag(FunctionFlags.ConstOnly) && !prop.GetterFlags.HasFlag(FunctionFlags.ConstOnly))
-                    {
-                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
-                            identSpan ?? attrSpan,
-                            $"intrinsic const property '{prop.Name.Text}' marked with [{KnownIntrinsics.IntrinsicConstPropertyAttribute}] must be marked 'constonly'",
-                            source,
-                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
-                        break;
-                    }
-
-                    bool hasReceiver = !prop.Flags.HasFlag(FunctionFlags.Static);
-                    if (hasReceiver != contract.ExpectsReceiver)
-                    {
-                        context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
-                            identSpan ?? attrSpan,
-                            $"property '{prop.Name.Text}' with intrinsic const signature '{sig}' {(contract.ExpectsReceiver ? "requires an instance receiver" : "must be marked 'static'")}",
-                            source,
-                            KnownIntrinsics.IntrinsicConstPropertyAttribute);
-                        break;
-                    }
-
-                    prop.Flags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
-                    prop.GetterFlags |= FunctionFlags.Const | FunctionFlags.ConstOnly | FunctionFlags.Intrinsic;
-                    prop.IntrinsicConstSignature = sig;
-                    prop.HasBacking = false;
-                    context.DiscoveredOperators.BindConstFunc(context.MakeHandle(EishoCodec.TableId.PropertyDef, pi), sig, contract);
-                    break;
-                }
-            }
-        }
-    }
 
     /// <summary>
     /// Validates <c>[IntrinsicMacro("...")]</c> attribute contracts on declarative <c>macro</c> and procedural <c>procmacro</c> declarations.
@@ -1139,14 +1075,14 @@ internal sealed partial class IntrinsicDiscoveryPass
     /// </summary>
     private static bool MatchesAttributeName(AttributeApplication app, string expectedName, AttributeSymbol? candidateAttr)
     {
-        ReadOnlySpan<char> nameSpan = app.Name switch
+        ReadOnlySpan<byte> nameSpan = app.Name switch
         {
             SimpleName simple => simple.Name.Source.AsSpan(simple.Name.Span),
             QualifiedName qual when qual.Parts.Count > 0 && qual.Parts[^1] is SimpleName lastSimple => lastSimple.Name.Source.AsSpan(lastSimple.Name.Span),
             _ => default
         };
 
-        if (nameSpan.SequenceEqual(expectedName.AsSpan()))
+        if (SourceText.Utf8EqualsUtf16(nameSpan, expectedName.AsSpan()))
             return true;
 
         if (candidateAttr is not null && nameSpan.SequenceEqual(candidateAttr.Name.AsSpan()))
@@ -1201,8 +1137,9 @@ internal sealed partial class IntrinsicDiscoveryPass
             return FunctionFlags.None;
 
         var flags = FunctionFlags.None;
-        foreach (var list in attrLists)
+        for (int li = 0; li < attrLists.Count; li++)
         {
+            var list = attrLists[li];
             foreach (var app in list.Attributes)
             {
                 if (MatchesAttributeName(app, KnownIntrinsics.ReflectsReadOnlyAttribute, context.DiscoveredOperators.ReflectsReadOnlyAttribute))

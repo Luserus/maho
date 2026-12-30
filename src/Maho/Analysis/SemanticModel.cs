@@ -723,7 +723,7 @@ public sealed partial class SemanticModel
 
         // 1. Check member-access / scope-resolution / macro triggers preceding any partial identifier
         int identStart = offset;
-        while (identStart > 0 && IsIdentifierChar(source[identStart - 1]))
+        while (identStart > 0 && IsIdentifierByte(source[identStart - 1]))
             identStart--;
 
         if (TryAddMacroCompletionsAtOffset(source, identStart, offset, cursorScope, currentType, currentExtension, results, seen))

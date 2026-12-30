@@ -311,6 +311,7 @@ public enum VarFlags : uint
     IsInlineScalar = 1u << 19,
     HasInitFunc = 1u << 20,
     IsRValueAlias = 1u << 21,
+    IsAbstract = 1u << 22,
     // Bits 24..27 store ReceiverKind (on ParamDef) or ConstantValueKind (on ConstDef)
     SubKindShift = 24,
     SubKindMask = 0xFu << 24
@@ -460,7 +461,8 @@ public enum ConstantValueKind : byte
     Float = 4,
     Char = 5,
     Str = 6,
-    Aggregate = 7
+    Aggregate = 7,
+    Float128 = 8
 }
 
 [Flags]

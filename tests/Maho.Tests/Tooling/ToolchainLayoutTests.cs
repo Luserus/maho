@@ -157,13 +157,14 @@ public sealed class ToolchainLayoutTests
     [Fact]
     public void MiryoInvocation_ParsesBracketedPropertiesAndFlags()
     {
-        string[] args = ["compile", "[v: 0.2]", "--check", "--color=never"];
+        string[] args = ["compile", "[--v=0.2]", "--check", "--color=never"];
         var inv = MiryoInvocation.Parse(args, defaultVersion: "0.2");
 
         Assert.Equal("compile", inv.Command);
         Assert.Equal("0.2", inv.TargetVersion);
         Assert.Equal("0.2", inv.Properties["v"]);
         Assert.Equal(["--check", "--color=never"], inv.Arguments);
+        Assert.Null(inv.OptionError);
     }
 
     [Fact]
@@ -180,13 +181,36 @@ public sealed class ToolchainLayoutTests
     [Fact]
     public void MiryoInvocation_MultipleBracketProperties()
     {
-        string[] args = ["compile", "[v: 0.2, target: release]", "main.mh"];
+        string[] args = ["[--v=0.2", "--profile=verbose", "--target=release]", "compile", "main.mh"];
         var inv = MiryoInvocation.Parse(args);
 
         Assert.Equal("compile", inv.Command);
         Assert.Equal("0.2", inv.TargetVersion);
+        Assert.Equal(MiryoProfileMode.Verbose, inv.ProfileMode);
         Assert.Equal("release", inv.Properties["target"]);
         Assert.Equal(["main.mh"], inv.Arguments);
+        Assert.Null(inv.OptionError);
+    }
+
+    [Fact]
+    public void MiryoInvocation_BareProfilePropertyDefaultsToConcise()
+    {
+        string[] args = ["[--profile]", "build"];
+        var inv = MiryoInvocation.Parse(args);
+
+        Assert.Equal("build", inv.Command);
+        Assert.Equal(MiryoProfileMode.Concise, inv.ProfileMode);
+        Assert.Null(inv.OptionError);
+    }
+
+    [Fact]
+    public void MiryoInvocation_RejectsColonAndCommaInBracketProperties()
+    {
+        var colonInv = MiryoInvocation.Parse(["[v: 0.2]", "build"]);
+        Assert.NotNull(colonInv.OptionError);
+
+        var commaInv = MiryoInvocation.Parse(["[--v=0.2,", "--profile=concise]", "build"]);
+        Assert.NotNull(commaInv.OptionError);
     }
 
     [Fact]

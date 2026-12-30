@@ -207,8 +207,8 @@ internal static partial class SyntaxSpan
                 visitor.Visit("Identifier", n.Identifier);
                 if (n.ColonToken is not null) visitor.Visit("ColonToken", n.ColonToken);
                 if (n.Type is not null) visitor.Visit("Type", n.Type);
-                visitor.Visit("EqualsToken", n.EqualsToken);
-                visitor.Visit("Value", n.Value);
+                if (n.EqualsToken is not null) visitor.Visit("EqualsToken", n.EqualsToken);
+                if (n.Value is not null) visitor.Visit("Value", n.Value);
                 break;
             case ConstructorCallExpression n:
                 visitor.Visit("Keyword", n.Keyword);

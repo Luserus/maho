@@ -199,6 +199,14 @@ public struct AliasDefRow
     [FieldOffset(16)] public uint FirstGenericParam;
 }
 
+[StructLayout(LayoutKind.Explicit, Size = 12)]
+public struct ConstSpecRow
+{
+    [FieldOffset(0)] public MetaToken OwnerType;
+    [FieldOffset(4)] public MetaToken ConstToken;
+    [FieldOffset(8)] public uint InstantiationBlob;
+}
+
 [StructLayout(LayoutKind.Explicit, Size = 20)]
 public struct ConstDefRow
 {

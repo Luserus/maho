@@ -700,4 +700,225 @@ public sealed class RValueAndNumericTraitTests
         var il = lowered.IlText ?? "";
         Assert.DoesNotMatch(@"@(\d+):\r?\n\s*br @\d+", il);
     }
+
+    [Fact]
+    public void GenericStaticTraitProperty_ResolvesHoverVisibilityAndMethodSpec()
+    {
+        string source = $$"""
+            {{Prelude}}
+
+            public unsealed trait MyNum
+            {
+                static Zero: self { get; }
+                static One: self { get; }
+            }
+
+            public extension int32 : MyNum
+            {
+                static MyNum.Zero: int32 => 0;
+                static MyNum.One: int32 => 1;
+            }
+
+            public func GetSecondOne<A, B>() -> B
+                where A : MyNum, Copy
+                where B : MyNum, Copy
+            {
+                let z: B = B.Zero;
+                let o: B = B.One;
+                return if (false) { z } else { o };
+            }
+            """;
+
+        var comp = Compilation.FromSource(source);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0]);
+        int zeroIdx = source.IndexOf("B.Zero", System.StringComparison.Ordinal);
+        Assert.True(zeroIdx >= 0);
+        int line = 1, col = 1;
+        for (int i = 0; i < zeroIdx + 2; i++)
+        {
+            if (source[i] == '\n') { line++; col = 1; }
+            else col++;
+        }
+
+        var hover = model!.GetHover(line, col);
+        Assert.NotNull(hover);
+        Assert.DoesNotContain("<error>", hover.DisplayString);
+        Assert.Contains("MyNum.Zero", hover.DisplayString);
+
+        var lowered = Maho.Lowering.Lowerer.Lower(comp, EishoCodec.EishoEmitOptions.Dev, emitIlText: true);
+        var il = lowered.IlText ?? "";
+        Assert.Contains("MyNum::<get:Zero><!M1> ()", il);
+        Assert.Contains("MyNum::<get:One><!M1> ()", il);
+        Assert.Matches(@"func\s+[^\r\n]*<get:Zero>\s*\(\)", il);
+        Assert.Matches(@"func\s+[^\r\n]*<get:One>\s*\(\)", il);
+        Assert.DoesNotContain("const.null", il);
+    }
+
+    [Fact]
+    public void StaticTraitProperty_RequiresStaticOnImplicitAndExplicitImplementations()
+    {
+        var implicitComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public unsealed trait MyNum
+            {
+                static Zero: self { get; }
+            }
+
+            public extension int32 : MyNum
+            {
+                public Zero: int32 => 0;
+            }
+            """);
+        Assert.True(implicitComp.HasErrors);
+
+        var explicitComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public unsealed trait MyNum
+            {
+                static Zero: self { get; }
+            }
+
+            public extension int32 : MyNum
+            {
+                MyNum.Zero: int32 => 0;
+            }
+            """);
+        Assert.True(explicitComp.HasErrors);
+    }
+
+    [Fact]
+    public void AssociatedConstInTrait_SupportsAbstractDefaultDependentExplicitImplicitAndArraySize()
+    {
+        string source = $$"""
+            {{Prelude}}
+
+            public unsealed trait MyAdd<TR, TRhs>
+            {
+                [OperatorFunction("Addition")]
+                const func Add(this, rhs: TRhs) -> TR;
+            }
+
+            public extension int32 : MyAdd<int32, int32>
+            {
+                const func MyAdd.Add(this, rhs: int32) -> int32 => this;
+            }
+
+            public unsealed trait MyNum
+            {
+                const Zero: self;
+                const One: self;
+                const AliasOne: self = self.One;
+                const BitWidth: int32 = 32;
+                const DoubleWidth: int32 = self.BitWidth + self.BitWidth;
+            }
+
+            public extension int32 : MyNum
+            {
+                const MyNum.Zero: int32 = 0;
+                const MyNum.One: int32 = 1;
+            }
+
+            public struct CustomNum : MyNum
+            {
+                public const Zero: CustomNum = default(CustomNum);
+                public const One: CustomNum = default(CustomNum);
+                public const BitWidth: int32 = 16;
+            }
+
+            public func GetSecondOne<A, B>() -> B
+                where A : MyNum, Copy
+                where B : MyNum, Copy
+            {
+                let _arr: uint8[B.BitWidth];
+                let z: B = B.Zero;
+                let o: B = B.One;
+                return if (false) { z } else { o };
+            }
+            """;
+
+        var comp = Compilation.FromSource(source);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var lowered = Maho.Lowering.Lowerer.Lower(comp, EishoCodec.EishoEmitOptions.Dev, emitIlText: true);
+        var il = lowered.IlText ?? "";
+        Assert.Contains("const.def", il);
+        Assert.Contains("Zero<!M1>", il);
+        Assert.Contains("One<!M1>", il);
+        Assert.DoesNotContain("const.null", il);
+    }
+
+    [Fact]
+    public void AssociatedConstInTrait_MissingOrMismatchedType_IsRejected()
+    {
+        var missing = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public unsealed trait HasVal
+            {
+                const Val: int32;
+            }
+
+            public struct Empty : HasVal { }
+            """);
+        Assert.True(missing.HasErrors);
+        Assert.Contains(missing.Diagnostics, d => d.Message.Contains("Val"));
+
+        var mismatch = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public unsealed trait HasVal
+            {
+                const Val: int32;
+            }
+
+            public struct Bad : HasVal
+            {
+                public const Val: bool = true;
+            }
+            """);
+        Assert.True(mismatch.HasErrors);
+    }
+
+    [Fact]
+    public void Float128ConstantValue_RoundTripsExactBitPatternInEisho()
+    {
+        UInt128 nanBits = ((UInt128)0x7FFF800000000000UL << 64) | 0x0123456789ABCDEFUL;
+        var cv = Maho.Resolution.ConstantValue.FromFloat128Bits(nanBits);
+        Assert.Equal(EishoCodec.ConstantValueKind.Float128, cv.Kind);
+        Assert.Equal(nanBits, cv.AsFloat128Bits);
+
+        var c = EishoCodec.IL.EilConst.Float128(EishoCodec.MetaToken.Null, nanBits);
+        Assert.Equal((byte)16, c.FloatWidth);
+        Assert.Equal(nanBits, c.FloatBits128);
+    }
+
+    [Fact]
+    public void C3Linearizer_IgnoresTraitOrderingConflicts_WhilePreservingNonTraitConflicts()
+    {
+        var traitsOk = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public unsealed trait A { }
+            public unsealed trait B { }
+            public unsealed trait SubAB : A, B { }
+            public unsealed trait SubBA : B, A { }
+            public struct S : B, A, SubAB, SubBA { }
+            """);
+        Assert.False(traitsOk.HasErrors, string.Join("\n", traitsOk.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var classConflict = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public unsealed class BaseA { }
+            public unsealed class BaseB { }
+            public unsealed class Left : BaseA, BaseB { }
+            public unsealed class Right : BaseB, BaseA { }
+            public class Bad : Left, Right { }
+            """);
+        Assert.Contains(classConflict.Diagnostics, d => d.Code == "MH0539");
+    }
 }

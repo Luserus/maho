@@ -1,6 +1,4 @@
-using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.InteropServices;
 using EishoCodec;
 using Maho.Diagnostics;
@@ -846,10 +844,16 @@ internal sealed partial class ResolutionContext
         if (!typeRef.IsResolved || typeRef.Handle is not { } handle)
             return null;
 
-        var current = handle;
-        var visited = new HashSet<SymbolHandle>();
+        if (handle.Kind == SymbolKind.Type)
+            return GetTypeSymbol(handle) is not null ? handle : null;
+        if (handle.Kind != SymbolKind.Alias)
+            return null;
 
-        while (visited.Add(current))
+        var current = handle;
+        HashSet<SymbolHandle>? visited = null;
+        int hops = 0;
+
+        while (true)
         {
             switch (current.Kind)
             {
@@ -861,6 +865,16 @@ internal sealed partial class ResolutionContext
                     if (alias is null || !alias.Target.IsResolved || alias.Target.Handle is not { } target)
                         return null;
 
+                    if (target == current || target == handle)
+                        return null;
+
+                    if (hops >= 2)
+                    {
+                        visited ??= [handle];
+                        if (!visited.Add(current))
+                            return null;
+                    }
+                    hops++;
                     current = target;
                     break;
 
@@ -868,8 +882,6 @@ internal sealed partial class ResolutionContext
                     return null;
             }
         }
-
-        return null;
     }
 
     /// <summary>
@@ -880,16 +892,28 @@ internal sealed partial class ResolutionContext
         if (typeRef.Kind == TypeRefKind.Untagged && typeRef.SpecialType is UntaggedSemanticType untagged)
             return TypeRef.Untagged(UnwrapAlias(untagged.InnerType));
 
+        if (typeRef.Kind != TypeRefKind.Resolved || typeRef.Handle is not { Kind: SymbolKind.Alias } firstHandle)
+            return typeRef;
+
         var current = typeRef;
-        var visited = new HashSet<SymbolHandle>();
+        HashSet<SymbolHandle>? visited = null;
+        int hops = 0;
 
-        while (current.Kind == TypeRefKind.Resolved && current.Handle is { Kind: SymbolKind.Alias } aliasHandle && visited.Add(aliasHandle))
+        while (current.Kind == TypeRefKind.Resolved && current.Handle is { Kind: SymbolKind.Alias } aliasHandle)
         {
+            if (hops >= 2)
+            {
+                visited ??= [firstHandle];
+                if (!visited.Add(aliasHandle))
+                    break;
+            }
             var alias = GetAliasSymbol(aliasHandle);
-
             if (alias is null || !alias.Target.IsResolved)
                 break;
+            if (alias.Target.Handle == aliasHandle || (hops > 0 && alias.Target.Handle == firstHandle))
+                break;
 
+            hops++;
             current = alias.Target;
         }
 
@@ -901,13 +925,28 @@ internal sealed partial class ResolutionContext
     /// </summary>
     public SymbolHandle UnwrapAlias(SymbolHandle handle)
     {
-        var visited = new HashSet<SymbolHandle>();
+        if (handle.Kind != SymbolKind.Alias)
+            return handle;
+
         var curr = handle;
-        while (curr.Kind == SymbolKind.Alias && visited.Add(curr))
+        HashSet<SymbolHandle>? visited = null;
+        int hops = 0;
+
+        while (curr.Kind == SymbolKind.Alias)
         {
+            if (hops >= 2)
+            {
+                visited ??= [handle];
+                if (!visited.Add(curr))
+                    break;
+            }
             var alias = GetAliasSymbol(curr);
             if (alias is null || !alias.Target.IsResolved || alias.Target.Handle is not { } targetH)
                 break;
+            if (targetH == curr || (hops > 0 && targetH == handle))
+                break;
+
+            hops++;
             curr = targetH;
         }
         return curr;
@@ -933,19 +972,11 @@ internal sealed partial class ResolutionContext
             containingNamespace.RegisterSymbol(handle, symbol);
 
             if (symbol is AliasSymbol)
-            {
-                var key = symbol.Name.WithoutSyntaxContext();
-                ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, key, out _);
-                symbols ??= [];
-                symbols.Add(new SymbolEntry(handle, symbol));
-            }
+                scope.RegisterSymbolByName(symbol.Name.WithoutSyntaxContext(), new SymbolEntry(handle, symbol));
         }
         else
         {
-            var key = symbol.Name.WithoutSyntaxContext();
-            ref var symbols = ref CollectionsMarshal.GetValueRefOrAddDefault(scope.SymbolsByName, key, out _);
-            symbols ??= [];
-            symbols.Add(new SymbolEntry(handle, symbol));
+            scope.RegisterSymbolByName(symbol.Name.WithoutSyntaxContext(), new SymbolEntry(handle, symbol));
         }
     }
 

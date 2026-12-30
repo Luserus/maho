@@ -448,7 +448,7 @@ internal readonly struct TokenStream : IReadOnlyList<Token>, IEquatable<TokenStr
         var sb = new StringBuilder();
         for (int i = 0; i < span.Length; i++)
         {
-            if (i > 0 && (span[i - 1].TrailingTrivia.Length > 0 || span[i].LeadingTrivia.Length > 0))
+            if (i > 0 && (span[i - 1].HasTrailingTrivia || span[i].HasLeadingTrivia))
                 sb.Append(' ');
             sb.Append(span[i].Value);
         }

@@ -9,6 +9,42 @@ internal sealed class Scope
     public Scope? Parent { get; }
     public Dictionary<SymbolHandle, Symbol> Symbols { get; }
     public Dictionary<SymbolPart, List<SymbolEntry>> SymbolsByName { get; }
+    private Dictionary<SymbolPart, List<SymbolEntry>>? callablesByName;
+    private bool hasFallbackGeneric;
+
+    /// <summary>Indexes <paramref name="entry"/> in <see cref="SymbolsByName"/> and maintains fast-path lookup metadata.</summary>
+    internal void RegisterSymbolByName(SymbolPart key, SymbolEntry entry)
+    {
+        ref var symbols = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(SymbolsByName, key, out _);
+        symbols ??= [];
+        symbols.Add(entry);
+
+        if (!hasFallbackGeneric && HasFallbackGenericParams(entry.Symbol))
+            hasFallbackGeneric = true;
+
+        if (entry.Symbol is FunctionSymbol)
+        {
+            callablesByName ??= new(SymbolPart.NameOnlyComparer.Instance);
+            ref var cList = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault(callablesByName, key, out _);
+            cList ??= [];
+            cList.Add(entry);
+        }
+    }
+
+    internal static bool HasFallbackGenericParams(Symbol symbol)
+    {
+        if (GetGenericParameterSyntaxList(symbol) is not { Count: > 0 } gp)
+            return false;
+        if (gp[^1].IsVariadic)
+            return true;
+        for (int i = 0; i < gp.Count; i++)
+        {
+            if (gp[i].DefaultType is not null)
+                return true;
+        }
+        return false;
+    }
+
     public Dictionary<SymbolHandle, Scope> ChildScopes { get; }
 
     /// <summary> Scopes imported from referenced projects or external modules. </summary>
@@ -175,9 +211,12 @@ internal sealed class Scope
         if (SymbolsByName.TryGetValue(keyPart, out var symbols))
             return FilterLocalCandidates(symbols, referenceContext, syntaxContexts, sameMacroOnly, excludeCallSiteLocals);
 
+        if (!hasFallbackGeneric)
+            return [];
+
         foreach (var (key, list) in SymbolsByName)
         {
-            if (key.Text != keyPart.Text)
+            if (!key.MatchesName(keyPart))
                 continue;
 
             foreach (var entry in list)
@@ -249,13 +288,14 @@ internal sealed class Scope
     /// Filters candidate symbols by hygiene compatibility with <paramref name="referenceContext"/>, keeping only the highest-ranked matches.
     /// </summary>
     private static IReadOnlyList<SymbolEntry> FilterLocalCandidates(
-        IReadOnlyList<SymbolEntry> candidates,
+        List<SymbolEntry> candidates,
         SyntaxContextId referenceContext,
         SyntaxContextTable? syntaxContexts,
         bool sameMacroOnly,
         bool excludeCallSiteLocals)
     {
-        if (candidates.Count == 0)
+        int count = candidates.Count;
+        if (count == 0)
             return candidates;
 
         if (syntaxContexts is null)
@@ -263,24 +303,58 @@ internal sealed class Scope
             if (sameMacroOnly)
                 return [];
 
+            if (count == 1)
+            {
+                var entry = candidates[0];
+                if (excludeCallSiteLocals && IsCallSiteLocalSymbol(entry.Symbol))
+                    return [];
+                var sc = entry.Symbol.SyntaxContext;
+                return sc == referenceContext || sc.IsRoot ? candidates : [];
+            }
+
+            bool allMatch = true;
+            for (int i = 0; i < count; i++)
+            {
+                var entry = candidates[i];
+                if ((excludeCallSiteLocals && IsCallSiteLocalSymbol(entry.Symbol)) ||
+                    (entry.Symbol.SyntaxContext != referenceContext && !entry.Symbol.SyntaxContext.IsRoot))
+                {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch)
+                return candidates;
+
             List<SymbolEntry>? exact = null;
-            for (int i = 0; i < candidates.Count; i++)
+            for (int i = 0; i < count; i++)
             {
                 var entry = candidates[i];
                 if (excludeCallSiteLocals && IsCallSiteLocalSymbol(entry.Symbol))
                     continue;
                 if (entry.Symbol.SyntaxContext == referenceContext || entry.Symbol.SyntaxContext.IsRoot)
                 {
-                    exact ??= [];
+                    exact ??= new List<SymbolEntry>(count);
                     exact.Add(entry);
                 }
             }
             return exact ?? (IReadOnlyList<SymbolEntry>)[];
         }
 
+        if (count == 1)
+        {
+            var entry = candidates[0];
+            if (excludeCallSiteLocals && IsCallSiteLocalSymbol(entry.Symbol))
+                return [];
+            bool ok = sameMacroOnly
+                ? syntaxContexts.IsSameMacroExpansionMatch(entry.Symbol.SyntaxContext, referenceContext, out _)
+                : syntaxContexts.TryMatchBinder(entry.Symbol.SyntaxContext, referenceContext, out _);
+            return ok ? candidates : [];
+        }
+
         int bestRank = -1;
         List<SymbolEntry>? filtered = null;
-        for (int i = 0; i < candidates.Count; i++)
+        for (int i = 0; i < count; i++)
         {
             var entry = candidates[i];
             if (excludeCallSiteLocals && IsCallSiteLocalSymbol(entry.Symbol))
@@ -321,51 +395,13 @@ internal sealed class Scope
         bool sameMacroOnly,
         bool excludeCallSiteLocals)
     {
-        var syntaxContexts = GetSyntaxContexts();
-        int bestRank = -1;
-        List<SymbolEntry>? matches = null;
-        foreach (var (key, list) in SymbolsByName)
-        {
-            if (key.Text != name)
-                continue;
+        if (callablesByName is null || callablesByName.Count == 0)
+            return [];
 
-            foreach (var entry in list)
-            {
-                if (entry.Symbol is not FunctionSymbol)
-                    continue;
-                if (excludeCallSiteLocals && IsCallSiteLocalSymbol(entry.Symbol))
-                    continue;
+        if (!NamespaceTrieNode.TryGetCallablesByName(callablesByName, name, out var list))
+            return [];
 
-                if (syntaxContexts is null)
-                {
-                    if (sameMacroOnly || (entry.Symbol.SyntaxContext != referenceContext && !entry.Symbol.SyntaxContext.IsRoot))
-                        continue;
-
-                    matches ??= [];
-                    matches.Add(entry);
-                    continue;
-                }
-
-                int rank;
-                bool matched = sameMacroOnly
-                    ? syntaxContexts.IsSameMacroExpansionMatch(entry.Symbol.SyntaxContext, referenceContext, out rank)
-                    : syntaxContexts.TryMatchBinder(entry.Symbol.SyntaxContext, referenceContext, out rank);
-                if (!matched)
-                    continue;
-
-                if (rank > bestRank)
-                {
-                    bestRank = rank;
-                    matches = [entry];
-                }
-                else if (rank == bestRank)
-                {
-                    matches ??= [];
-                    matches.Add(entry);
-                }
-            }
-        }
-        return matches ?? (IReadOnlyList<SymbolEntry>)[];
+        return FilterLocalCandidates(list, referenceContext, GetSyntaxContexts(), sameMacroOnly, excludeCallSiteLocals);
     }
 
     /// <summary> Resolves the lexical scope of the macro definition site associated with <paramref name="syntaxContext"/>, if any. </summary>

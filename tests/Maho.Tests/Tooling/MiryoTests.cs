@@ -317,7 +317,7 @@ public sealed class MiryoTests
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
             Assert.Contains("succeeded |", output);
-            Assert.Contains("build succeeded in", output);
+            Assert.Contains("check succeeded in", output);
             Assert.Contains("errors: 0, warnings: 0", output);
             Assert.DoesNotContain("compilation failed due to", output);
             Assert.DoesNotContain("compilation failed due to", swErr.ToString());
@@ -364,8 +364,8 @@ public sealed class MiryoTests
             Assert.Contains("Compiled project", output);
             Assert.Contains("failed    |", output);
 
-            // End build status and stats
-            Assert.Contains("build failed in", output);
+            // End check status and stats
+            Assert.Contains("check failed in", output);
             Assert.Contains("errors: 1, warnings: 0", output);
 
             // Stderr should contain diagnostics under compiler:, but NOT "compilation failed due to"
@@ -382,14 +382,14 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_CheckCommand_IsUnknownCommand()
+    public void MiryoCommandLine_CheckCommand_IsSupported()
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["check"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["check", "--bogus"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
-        Assert.Contains("unknown command 'check'", swErr.ToString());
+        Assert.Contains("unknown option '--bogus' for 'miryo check'", swErr.ToString());
     }
 
     [Fact]
@@ -825,10 +825,10 @@ public sealed class MiryoTests
             // Space-separated long options reject with '=' guidance.
             using var swOutSpace = new StringWriter();
             using var swErrSpace = new StringWriter();
-            int spaceExit = MiryoCommandLine.Run(["build", "--profile", "release", projDir], swOutSpace, swErrSpace);
+            int spaceExit = MiryoCommandLine.Run(["build", "--config", "miryo.config", projDir], swOutSpace, swErrSpace);
             Assert.Equal(1, spaceExit);
             Assert.Contains("requires '=' syntax", swErrSpace.ToString());
-            Assert.Contains("--profile=<value>", swErrSpace.ToString());
+            Assert.Contains("--config=<value>", swErrSpace.ToString());
         }
         finally
         {

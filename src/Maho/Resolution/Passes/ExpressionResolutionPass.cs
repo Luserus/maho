@@ -165,7 +165,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 ResolveVariableDeclaration(varDecl, field.EnclosingScope, default);
         }
 
-        // 4. Resolve function bodies
+        // 4. Collect and resolve function bodies
+        // Keep const bodies, proc macros, local functions, and bodies containing Lambdas or EnumVariantPatterns sequential
+        // (lambdas synthesize closure types/conformances; EnumVariantPattern creates local symbols).
+        List<BodyWorkItem>? parallelItems = null;
+        List<BodyWorkItem>? sequentialItems = null;
+
         int funcCount = context.FunctionSymbols.Count;
         for (int i = 0; i < funcCount; i++)
         {
@@ -180,17 +185,26 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 continue;
 
             var fnHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, i);
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(fnHandle);
             if (function.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
+                var filePath = context.GetSymbolTreeFilePath(fnHandle);
                 var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(fnHandle, function));
-                if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth++;
-                try { ResolveFunctionBody(syntax.Body, scope, fnHandle, function.ReturnType); }
-                finally { if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth--; }
+                bool isConst = function.Flags.HasFlag(FunctionFlags.Const);
+                var item = new BodyWorkItem(fnHandle, syntax.Body, scope, function.ReturnType, filePath, isConst, BaseClause: null, AccessorKind: null);
+                if (isConst || ContainsSequentialOnlySyntax(syntax.Body))
+                {
+                    sequentialItems ??= [];
+                    sequentialItems.Add(item);
+                }
+                else
+                {
+                    parallelItems ??= [];
+                    parallelItems.Add(item);
+                }
             }
         }
 
-        // 4b. Resolve procedural macro bodies
+        // 4b. Resolve procedural macro bodies sequentially
         int procMacroCount = context.ProcMacroSymbols.Count;
         for (int i = 0; i < procMacroCount; i++)
         {
@@ -206,7 +220,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             }
         }
 
-        // 5. Resolve method bodies
+        // 5. Collect method bodies
         for (int i = 0; i < funcCount; i++)
         {
             var method = context.FunctionSymbols[i];
@@ -221,32 +235,27 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 continue;
 
             var mHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, i);
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(mHandle);
             if (method.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
+                var filePath = context.GetSymbolTreeFilePath(mHandle);
                 var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(mHandle, method));
                 bool isConstMethod = method.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(method.Parent);
-                if (isConstMethod) constValueDepth++;
-                try
+                var baseClause = syntax.Signature.BaseClause;
+                var item = new BodyWorkItem(mHandle, syntax.Body, scope, method.ReturnType, filePath, isConstMethod, baseClause, AccessorKind: null);
+                if (method.IsLocal || isConstMethod || ContainsSequentialOnlySyntax(syntax.Body) || (baseClause is not null && ContainsSequentialOnlySyntax(baseClause)))
                 {
-                    if (syntax.Signature.BaseClause is { } baseClause)
-                    {
-                        foreach (var init in baseClause.Initializers)
-                        {
-                            foreach (var arg in init.Arguments)
-                                ResolveExpression(arg, scope, mHandle);
-                        }
-                    }
-                    ResolveFunctionBody(syntax.Body, scope, mHandle, method.ReturnType);
+                    sequentialItems ??= [];
+                    sequentialItems.Add(item);
                 }
-                finally
+                else
                 {
-                    if (isConstMethod) constValueDepth--;
+                    parallelItems ??= [];
+                    parallelItems.Add(item);
                 }
             }
         }
 
-        // 6. Resolve property accessors
+        // 6. Collect property accessors
         int propCount = context.PropertySymbols.Count;
         for (int i = 0; i < propCount; i++)
         {
@@ -260,9 +269,9 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 continue;
 
             var propHandle = context.MakeHandle(EishoCodec.TableId.PropertyDef, i);
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(propHandle);
             if (property.Syntax is { } syntax)
             {
+                var filePath = context.GetSymbolTreeFilePath(propHandle);
                 bool isConstOwner = property.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(property.Parent);
                 foreach (var accessor in syntax.Body.Accessors)
                 {
@@ -270,19 +279,172 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     {
                         var scope = context.GetSyntaxScope(accessor.Body, property.EnclosingScope);
                         var expectedReturn = accessor.Kind is PropertyAccessorKind.Get ? property.Type : voidType;
-                        currentAccessorKind = accessor.Kind;
                         var accFlags = accessor.Modifiers.Count > 0 ? property.Flags : (accessor.Kind == PropertyAccessorKind.Get ? property.GetterFlags : property.SetterFlags);
                         bool isConstAccessor = isConstOwner || accFlags.HasFlag(FunctionFlags.Const);
-                        if (isConstAccessor) constValueDepth++;
-                        try { ResolveFunctionBody(accessor.Body, scope, propHandle, expectedReturn); }
-                        finally { if (isConstAccessor) constValueDepth--; }
-                        currentAccessorKind = null;
+                        var item = new BodyWorkItem(propHandle, accessor.Body, scope, expectedReturn, filePath, isConstAccessor, BaseClause: null, AccessorKind: accessor.Kind);
+                        if (isConstAccessor || ContainsSequentialOnlySyntax(accessor.Body))
+                        {
+                            sequentialItems ??= [];
+                            sequentialItems.Add(item);
+                        }
+                        else
+                        {
+                            parallelItems ??= [];
+                            parallelItems.Add(item);
+                        }
                     }
                 }
             }
         }
 
+        if (parallelItems is { Count: >= ParallelBodyThreshold })
+        {
+            EnsureExtensionCache();
+            int diagStart = context.Diagnostics.Count;
+            var profiler = context.Profiler;
+            context.IsParallelExpressionPass = true;
+            context.ResolvedTree.IsParallel = true;
+            try
+            {
+                System.Threading.Tasks.Parallel.For(
+                    0,
+                    parallelItems.Count,
+                    () =>
+                    {
+                        var worker = new ExpressionResolutionPass();
+                        worker.InitWorkerFrom(this);
+                        long allocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0L;
+                        return (Worker: worker, AllocStart: allocStart);
+                    },
+                    (i, _, state) =>
+                    {
+                        state.Worker.ExecuteBodyWorkItem(parallelItems[i]);
+                        return state;
+                    },
+                    state =>
+                    {
+                        if (profiler is not null)
+                            profiler.RecordWorkerAlloc(GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+                    });
+            }
+            finally
+            {
+                context.ResolvedTree.IsParallel = false;
+                context.IsParallelExpressionPass = false;
+            }
+            context.Diagnostics.SortSince(diagStart);
+        }
+        else if (parallelItems is not null)
+        {
+            for (int i = 0; i < parallelItems.Count; i++)
+                ExecuteBodyWorkItem(parallelItems[i]);
+        }
+
+        if (sequentialItems is not null)
+        {
+            int seqDiagStart = context.Diagnostics.Count;
+            for (int i = 0; i < sequentialItems.Count; i++)
+                ExecuteBodyWorkItem(sequentialItems[i]);
+            if (parallelItems is { Count: >= ParallelBodyThreshold })
+                context.Diagnostics.SortSince(seqDiagStart);
+        }
+
         context.CurrentTreeFilePath = null;
+    }
+
+    private const int ParallelBodyThreshold = 16;
+
+    private readonly record struct BodyWorkItem(
+        SymbolHandle Handle,
+        FunctionBody Body,
+        Scope Scope,
+        TypeRef ExpectedReturnType,
+        string? FilePath,
+        bool IsConst,
+        BaseInitializerClause? BaseClause,
+        PropertyAccessorKind? AccessorKind);
+
+    private void InitWorkerFrom(ExpressionResolutionPass source)
+    {
+        context = source.context;
+        hInt8 = source.hInt8;
+        hInt16 = source.hInt16;
+        hInt32 = source.hInt32;
+        hInt64 = source.hInt64;
+        hInt128 = source.hInt128;
+        hNInt = source.hNInt;
+        hUInt8 = source.hUInt8;
+        hUInt16 = source.hUInt16;
+        hUInt32 = source.hUInt32;
+        hUInt64 = source.hUInt64;
+        hUInt128 = source.hUInt128;
+        hNUInt = source.hNUInt;
+        hFloat16 = source.hFloat16;
+        hFloat32 = source.hFloat32;
+        hFloat64 = source.hFloat64;
+        hFloat128 = source.hFloat128;
+        hBool = source.hBool;
+        hChar = source.hChar;
+        hStr = source.hStr;
+        voidType = source.voidType;
+        boolType = source.boolType;
+        cachedVisibleExtensions = source.cachedVisibleExtensions;
+        cachedExtensionsByTarget = source.cachedExtensionsByTarget;
+        cachedUnindexedExtensions = source.cachedUnindexedExtensions;
+    }
+
+    private void ExecuteBodyWorkItem(BodyWorkItem item)
+    {
+        context.CurrentTreeFilePath = item.FilePath;
+        if (item.IsConst)
+            constValueDepth++;
+        if (item.AccessorKind is { } accKind)
+            currentAccessorKind = accKind;
+        try
+        {
+            if (item.BaseClause is { } baseClause)
+            {
+                foreach (var init in baseClause.Initializers)
+                {
+                    foreach (var arg in init.Arguments)
+                        ResolveExpression(arg, item.Scope, item.Handle);
+                }
+            }
+            ResolveFunctionBody(item.Body, item.Scope, item.Handle, item.ExpectedReturnType);
+        }
+        finally
+        {
+            if (item.AccessorKind is not null)
+                currentAccessorKind = null;
+            if (item.IsConst)
+                constValueDepth--;
+        }
+    }
+
+    private static bool ContainsSequentialOnlySyntax(SyntaxNode root)
+    {
+        var visitor = new SequentialOnlySyntaxVisitor();
+        visitor.Visit(root);
+        return visitor.Found;
+    }
+
+    private struct SequentialOnlySyntaxVisitor : ISyntaxChildVisitor
+    {
+        public bool Found;
+
+        public void Visit(SyntaxNode node)
+        {
+            if (Found || node is Token)
+                return;
+            if (node is LambdaExpression or EnumVariantPattern or FunctionDeclaration)
+            {
+                Found = true;
+                return;
+            }
+            SyntaxSpan.VisitChildren(node, ref this);
+        }
+
+        public void Visit(string propertyName, SyntaxNode child) => Visit(child);
     }
 
     /// <summary>
@@ -1174,15 +1336,28 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// Resolves a top-level or member constant's initializer expression, collapsing literals or checking assignability against its declared type.
     /// </summary>
     /// <param name="constant">The constant symbol to resolve.</param>
+    private bool inTraitConstantDefault;
+
     private void ResolveConstant(ConstantSymbol constant)
     {
-        if (constant.Syntax is not { } syntax)
+        if (constant.Syntax is not { } syntax || syntax.Value is null)
             return;
 
         var constScope = context.GetSyntaxScope(syntax, constant.EnclosingScope);
-        if (syntax.Type is not null && constant.Type.IsResolved)
-            expectedExpressionTypes[syntax.Value] = constant.Type;
-        var valType = ResolveExpression(syntax.Value, constScope, default);
+        bool prevInTraitConst = inTraitConstantDefault;
+        inTraitConstantDefault = constant.Parent != default &&
+            context.GetTypeSymbol(context.UnwrapAlias(constant.Parent)) is { TypeKind: TypeKind.Trait };
+        TypeRef valType;
+        try
+        {
+            if (syntax.Type is not null && constant.Type.IsResolved)
+                expectedExpressionTypes[syntax.Value] = constant.Type;
+            valType = ResolveExpression(syntax.Value, constScope, default);
+        }
+        finally
+        {
+            inTraitConstantDefault = prevInTraitConst;
+        }
 
         if (syntax.Type is null)
         {
@@ -1230,6 +1405,9 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 break;
             }
         }
+
+        if (declaration.Value is null)
+            return;
 
         if (constant is not null && declaration.Type is not null && constant.Type.IsResolved)
             expectedExpressionTypes[declaration.Value] = constant.Type;

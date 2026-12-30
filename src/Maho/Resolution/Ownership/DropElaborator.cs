@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Maho.Resolution.Ownership;
@@ -29,190 +30,223 @@ internal sealed class DropElaborator
     /// </summary>
     public void Elaborate()
     {
-        foreach (var block in body.Blocks)
+        if (!facts.HasDropCandidate || facts.DefaultInit.Length == 0)
+            return;
+
+        var placeIds = facts.PlaceIds;
+        var subtreeEnd = facts.SubtreeEnd;
+        var incomingStates = facts.IncomingStates;
+        var state = new InitializationState[facts.DefaultInit.Length];
+        List<OwnershipStatement>? elaborated = null;
+
+        for (int bi = 0; bi < body.Blocks.Count; bi++)
         {
-            var input = facts.Incoming.TryGetValue(block, out var known)
-                ? known
-                : new Dictionary<Place, InitializationState>();
-            var state = new Dictionary<Place, InitializationState>(input);
-            var elaborated = new List<OwnershipStatement>(block.Statements.Count);
-            foreach (var statement in block.Statements)
+            var block = body.Blocks[bi];
+            var known = (uint)block.Id < (uint)incomingStates.Length ? incomingStates[block.Id] : null;
+            if (known is not null)
+                Array.Copy(known, state, state.Length);
+            else
+                Array.Copy(facts.DefaultInit, state, state.Length);
+
+            elaborated?.Clear();
+            bool modified = false;
+
+            for (int si = 0; si < block.Statements.Count; si++)
             {
+                var statement = block.Statements[si];
                 if (statement.Place.Projections.Count == 0 &&
                     statement.Kind is OwnershipStatementKind.Assign or OwnershipStatementKind.StorageDead &&
-                    body.PlaceTypes.TryGetValue(statement.Place.Root, out var type) &&
-                    (ownership.RequiresDrop(type) || (ownership.IsOwningIndirection(type, out var pDropType) && ownership.RequiresDrop(pDropType))))
+                    body.PlaceTypes.TryGetValue(statement.Place.Root, out var type))
                 {
-                    // Case 0: Owning indirection (e.g. Box<T>)
-                    if (ownership.IsOwningIndirection(type, out var pointeeType))
+                    bool reqDrop = ownership.RequiresDrop(type);
+                    bool isOwning = ownership.IsOwningIndirection(type, out var pointeeType);
+                    bool pointeeReqDrop = isOwning && ownership.RequiresDrop(pointeeType);
+                    if (reqDrop || pointeeReqDrop)
                     {
-                        if (ownership.RequiresDrop(pointeeType))
+                        if (!modified)
                         {
-                            var pointeeFields = GetTypeFields(pointeeType);
-                            if (pointeeFields.Count > 0)
+                            elaborated ??= new List<OwnershipStatement>(block.Statements.Count + 4);
+                            for (int k = 0; k < si; k++)
+                                elaborated.Add(block.Statements[k]);
+                            modified = true;
+                        }
+
+                        // Case 0: Owning indirection (e.g. Box<T>)
+                        if (isOwning)
+                        {
+                            if (pointeeReqDrop)
                             {
-                                foreach (var f in pointeeFields)
+                                var pointeeFields = GetTypeFields(pointeeType);
+                                if (pointeeFields.Count > 0)
+                                {
+                                    foreach (var f in pointeeFields)
+                                    {
+                                        if (context.GetFieldSymbol(f) is { } fSym && ownership.RequiresDrop(fSym.Type))
+                                        {
+                                            var fPlace = statement.Place.Dereference().ProjectField(f);
+                                            var fInit = GetState(placeIds, state, fPlace);
+                                            if (fInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                            {
+                                                elaborated!.Add(new OwnershipStatement(
+                                                    OwnershipStatementKind.Drop,
+                                                    fPlace,
+                                                    statement.Span,
+                                                    statement.Source,
+                                                    Conditional: fInit == InitializationState.MaybeInitialized,
+                                                    Origin: statement.Origin));
+                                                SetState(placeIds, state, fPlace, InitializationState.Uninitialized);
+                                            }
+                                        }
+                                    }
+                                }
+                                else if (ownership.HasExplicitDestructor(pointeeType))
+                                {
+                                    var derefPlace = statement.Place.Dereference();
+                                    elaborated!.Add(new OwnershipStatement(
+                                        OwnershipStatementKind.Drop,
+                                        derefPlace,
+                                        statement.Span,
+                                        statement.Source,
+                                        Origin: statement.Origin));
+                                }
+                            }
+
+                            // Then drop the container itself
+                            if (reqDrop)
+                            {
+                                var init = GetState(placeIds, state, statement.Place);
+                                if (init is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                {
+                                    elaborated!.Add(new OwnershipStatement(
+                                        OwnershipStatementKind.Drop,
+                                        statement.Place,
+                                        statement.Span,
+                                        statement.Source,
+                                        Conditional: init == InitializationState.MaybeInitialized,
+                                        Origin: statement.Origin));
+                                    SetState(placeIds, state, statement.Place, InitializationState.Uninitialized);
+                                }
+                            }
+                        }
+                        // Case 1: Monolithic drop if type (or ancestor) has explicit Destructor.
+                        // Also elaborate field drops for derived fields whose declaring type has no own Destructor.
+                        else if (ownership.HasExplicitDestructor(type))
+                        {
+                            var init = GetState(placeIds, state, statement.Place);
+                            if (init is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                            {
+                                if (!ownership.HasOwnDestructor(type))
+                                {
+                                    foreach (var f in GetTypeFields(type))
+                                    {
+                                        if (context.GetFieldSymbol(f) is { } fSym &&
+                                            ownership.RequiresDrop(fSym.Type) &&
+                                            (fSym.Parent is not { } fp || !ownership.HasOwnDestructor(TypeRef.Resolved(fp))))
+                                        {
+                                            var fPlace = statement.Place.ProjectField(f);
+                                            var fInit = GetState(placeIds, state, fPlace);
+                                            if (fInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                            {
+                                                elaborated!.Add(new OwnershipStatement(
+                                                    OwnershipStatementKind.Drop,
+                                                    fPlace,
+                                                    statement.Span,
+                                                    statement.Source,
+                                                    Conditional: fInit == InitializationState.MaybeInitialized,
+                                                    Origin: statement.Origin));
+                                                SetState(placeIds, state, fPlace, InitializationState.Uninitialized);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                elaborated!.Add(new OwnershipStatement(
+                                    OwnershipStatementKind.Drop,
+                                    statement.Place,
+                                    statement.Span,
+                                    statement.Source,
+                                    Conditional: init == InitializationState.MaybeInitialized,
+                                    Origin: statement.Origin));
+                                SetState(placeIds, state, statement.Place, InitializationState.Uninitialized);
+                            }
+                        }
+                        // Case 2: Composite struct without explicit Destructor: elaborate field-by-field drops
+                        else
+                        {
+                            var fields = GetTypeFields(type);
+                            if (fields.Count > 0)
+                            {
+                                foreach (var f in fields)
                                 {
                                     if (context.GetFieldSymbol(f) is { } fSym && ownership.RequiresDrop(fSym.Type))
                                     {
-                                        var fPlace = statement.Place.Dereference().ProjectField(f);
-                                        var fInit = state.GetValueOrDefault(fPlace, InitializationState.Uninitialized);
-                                        if (fInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
-                                        {
-                                            elaborated.Add(new OwnershipStatement(
-                                                OwnershipStatementKind.Drop,
-                                                fPlace,
-                                                statement.Span,
-                                                statement.Source,
-                                                Conditional: fInit == InitializationState.MaybeInitialized,
-                                                Origin: statement.Origin));
-                                            state[fPlace] = InitializationState.Uninitialized;
-                                        }
-                                    }
-                                }
-                            }
-                            else if (ownership.HasExplicitDestructor(pointeeType))
-                            {
-                                var derefPlace = statement.Place.Dereference();
-                                elaborated.Add(new OwnershipStatement(
-                                    OwnershipStatementKind.Drop,
-                                    derefPlace,
-                                    statement.Span,
-                                    statement.Source,
-                                    Origin: statement.Origin));
-                            }
-                        }
-
-                        // Then drop the container itself
-                        if (ownership.RequiresDrop(type))
-                        {
-                            var init = state.GetValueOrDefault(statement.Place, InitializationState.Uninitialized);
-                            if (init is InitializationState.Initialized or InitializationState.MaybeInitialized)
-                            {
-                                elaborated.Add(new OwnershipStatement(
-                                    OwnershipStatementKind.Drop,
-                                    statement.Place,
-                                    statement.Span,
-                                    statement.Source,
-                                    Conditional: init == InitializationState.MaybeInitialized,
-                                    Origin: statement.Origin));
-                                state[statement.Place] = InitializationState.Uninitialized;
-                            }
-                        }
-                    }
-                    // Case 1: Monolithic drop if type (or ancestor) has explicit Destructor.
-                    // Also elaborate field drops for derived fields whose declaring type has no own Destructor.
-                    else if (ownership.HasExplicitDestructor(type))
-                    {
-                        var init = state.GetValueOrDefault(statement.Place, InitializationState.Uninitialized);
-                        if (init is InitializationState.Initialized or InitializationState.MaybeInitialized)
-                        {
-                            if (!ownership.HasOwnDestructor(type))
-                            {
-                                foreach (var f in GetTypeFields(type))
-                                {
-                                    if (context.GetFieldSymbol(f) is { } fSym &&
-                                        ownership.RequiresDrop(fSym.Type) &&
-                                        (fSym.Parent is not { } fp || !ownership.HasOwnDestructor(TypeRef.Resolved(fp))))
-                                    {
                                         var fPlace = statement.Place.ProjectField(f);
-                                        var fInit = state.GetValueOrDefault(fPlace, InitializationState.Uninitialized);
+                                        var fInit = GetState(placeIds, state, fPlace);
                                         if (fInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
                                         {
-                                            elaborated.Add(new OwnershipStatement(
+                                            elaborated!.Add(new OwnershipStatement(
                                                 OwnershipStatementKind.Drop,
                                                 fPlace,
                                                 statement.Span,
                                                 statement.Source,
                                                 Conditional: fInit == InitializationState.MaybeInitialized,
                                                 Origin: statement.Origin));
-                                            state[fPlace] = InitializationState.Uninitialized;
+                                            SetState(placeIds, state, fPlace, InitializationState.Uninitialized);
                                         }
                                     }
                                 }
                             }
-
-                            elaborated.Add(new OwnershipStatement(
-                                OwnershipStatementKind.Drop,
-                                statement.Place,
-                                statement.Span,
-                                statement.Source,
-                                Conditional: init == InitializationState.MaybeInitialized,
-                                Origin: statement.Origin));
-                            state[statement.Place] = InitializationState.Uninitialized;
-                        }
-                    }
-                    // Case 2: Composite struct without explicit Destructor: elaborate field-by-field drops
-                    else
-                    {
-                        var fields = GetTypeFields(type);
-                        if (fields.Count > 0)
-                        {
-                            foreach (var f in fields)
+                            else if (type.SpecialType is TupleSemanticType tup && tup.Elements.Count > 0)
                             {
-                                if (context.GetFieldSymbol(f) is { } fSym && ownership.RequiresDrop(fSym.Type))
+                                for (int i = 0; i < tup.Elements.Count; i++)
                                 {
-                                    var fPlace = statement.Place.ProjectField(f);
-                                    var fInit = state.GetValueOrDefault(fPlace, InitializationState.Uninitialized);
-                                    if (fInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                    if (ownership.RequiresDrop(tup.Elements[i].Type))
                                     {
-                                        elaborated.Add(new OwnershipStatement(
-                                            OwnershipStatementKind.Drop,
-                                            fPlace,
-                                            statement.Span,
-                                            statement.Source,
-                                            Conditional: fInit == InitializationState.MaybeInitialized,
-                                            Origin: statement.Origin));
-                                        state[fPlace] = InitializationState.Uninitialized;
+                                        var ePlace = statement.Place.ProjectTupleElement(i);
+                                        var eInit = GetState(placeIds, state, ePlace);
+                                        if (eInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                                        {
+                                            elaborated!.Add(new OwnershipStatement(
+                                                OwnershipStatementKind.Drop,
+                                                ePlace,
+                                                statement.Span,
+                                                statement.Source,
+                                                Conditional: eInit == InitializationState.MaybeInitialized,
+                                                Origin: statement.Origin));
+                                            SetState(placeIds, state, ePlace, InitializationState.Uninitialized);
+                                        }
                                     }
                                 }
                             }
-                        }
-                        else if (type.SpecialType is TupleSemanticType tup && tup.Elements.Count > 0)
-                        {
-                            for (int i = 0; i < tup.Elements.Count; i++)
+                            else
                             {
-                                if (ownership.RequiresDrop(tup.Elements[i].Type))
+                                var init = GetState(placeIds, state, statement.Place);
+                                if (init is InitializationState.Initialized or InitializationState.MaybeInitialized)
                                 {
-                                    var ePlace = statement.Place.ProjectTupleElement(i);
-                                    var eInit = state.GetValueOrDefault(ePlace, InitializationState.Uninitialized);
-                                    if (eInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
-                                    {
-                                        elaborated.Add(new OwnershipStatement(
-                                            OwnershipStatementKind.Drop,
-                                            ePlace,
-                                            statement.Span,
-                                            statement.Source,
-                                            Conditional: eInit == InitializationState.MaybeInitialized,
-                                            Origin: statement.Origin));
-                                        state[ePlace] = InitializationState.Uninitialized;
-                                    }
+                                    elaborated!.Add(new OwnershipStatement(
+                                        OwnershipStatementKind.Drop,
+                                        statement.Place,
+                                        statement.Span,
+                                        statement.Source,
+                                        Conditional: init == InitializationState.MaybeInitialized,
+                                        Origin: statement.Origin));
+                                    SetState(placeIds, state, statement.Place, InitializationState.Uninitialized);
                                 }
-                            }
-                        }
-                        else
-                        {
-                            var init = state.GetValueOrDefault(statement.Place, InitializationState.Uninitialized);
-                            if (init is InitializationState.Initialized or InitializationState.MaybeInitialized)
-                            {
-                                elaborated.Add(new OwnershipStatement(
-                                    OwnershipStatementKind.Drop,
-                                    statement.Place,
-                                    statement.Span,
-                                    statement.Source,
-                                    Conditional: init == InitializationState.MaybeInitialized,
-                                    Origin: statement.Origin));
-                                state[statement.Place] = InitializationState.Uninitialized;
                             }
                         }
                     }
                 }
 
-                elaborated.Add(statement);
-                Apply(state, statement);
+                if (modified)
+                    elaborated!.Add(statement);
+                Apply(placeIds, subtreeEnd, state, statement);
             }
-            block.Statements.Clear();
-            block.Statements.AddRange(elaborated);
+
+            if (modified)
+            {
+                block.Statements.Clear();
+                block.Statements.AddRange(elaborated!);
+            }
         }
     }
 
@@ -220,49 +254,41 @@ internal sealed class DropElaborator
     private IReadOnlyList<SymbolHandle> GetTypeFields(TypeRef type) =>
         ownership.GetAllStructFields(type);
 
-    /// <summary>Updates tracked initialization state after applying one ownership statement.</summary>
-    private static void Apply(Dictionary<Place, InitializationState> state, OwnershipStatement statement)
+    private static InitializationState GetState(IReadOnlyDictionary<Place, int> placeIds, InitializationState[] state, Place place) =>
+        placeIds.TryGetValue(place, out int idx) ? state[idx] : InitializationState.Uninitialized;
+
+    private static void SetState(IReadOnlyDictionary<Place, int> placeIds, InitializationState[] state, Place place, InitializationState value)
     {
+        if (placeIds.TryGetValue(place, out int idx))
+            state[idx] = value;
+    }
+
+    /// <summary>Updates tracked initialization state after applying one ownership statement.</summary>
+    private static void Apply(IReadOnlyDictionary<Place, int> placeIds, int[] subtreeEnd, InitializationState[] state, OwnershipStatement statement)
+    {
+        if (!placeIds.TryGetValue(statement.Place, out int idx))
+            return;
+
+        InitializationState newState;
         switch (statement.Kind)
         {
             case OwnershipStatementKind.StorageLive:
             case OwnershipStatementKind.StorageDead:
             case OwnershipStatementKind.Drop:
-                SetPlaceAndDescendants(state, statement.Place, InitializationState.Uninitialized);
+                newState = InitializationState.Uninitialized;
                 break;
             case OwnershipStatementKind.Assign:
-                SetPlaceAndDescendants(state, statement.Place, InitializationState.Initialized);
+                newState = InitializationState.Initialized;
                 break;
             case OwnershipStatementKind.Use when statement.UseKind == OwnershipUseKind.Move:
-                SetPlaceAndDescendants(state, statement.Place, InitializationState.Moved);
+                newState = InitializationState.Moved;
                 break;
+            default:
+                return;
         }
-    }
 
-    /// <summary>Assigns <paramref name="newState"/> to <paramref name="target"/> and all currently tracked strict descendant places.</summary>
-    private static void SetPlaceAndDescendants(Dictionary<Place, InitializationState> state, Place target, InitializationState newState)
-    {
-        state[target] = newState;
-        foreach (var place in System.Linq.Enumerable.ToList(state.Keys))
-        {
-            if (IsStrictDescendant(place, target))
-                state[place] = newState;
-        }
-    }
-
-    /// <summary>Determines whether <paramref name="candidate"/> has the same root as <paramref name="ancestor"/> with strictly more projections.</summary>
-    private static bool IsStrictDescendant(Place candidate, Place ancestor)
-    {
-        if (!ReferenceEquals(candidate.Root, ancestor.Root))
-            return false;
-        if (candidate.Projections.Count <= ancestor.Projections.Count)
-            return false;
-
-        for (int i = 0; i < ancestor.Projections.Count; i++)
-        {
-            if (!candidate.Projections[i].Equals(ancestor.Projections[i]))
-                return false;
-        }
-        return true;
+        int end = subtreeEnd[idx];
+        for (int i = idx; i < end; i++)
+            state[i] = newState;
     }
 }

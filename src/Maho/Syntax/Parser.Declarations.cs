@@ -216,7 +216,7 @@ internal sealed partial class Parser
         Token openBracket = Consume();
         Token? targetToken = null;
         Token? colonToken = null;
-        if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Value == "module" && Peek().Kind is TokenKind.Colon)
+        if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Matches("module"u8) && Peek().Kind is TokenKind.Colon)
         {
             targetToken = Consume();
             colonToken = Consume();
@@ -264,7 +264,7 @@ internal sealed partial class Parser
     private TypeBaseClause ParseTypeBaseClause()
     {
         var colon = Consume();
-        List<SyntaxNode> nodesAndSeparators = [];
+        List<SyntaxNode> nodesAndSeparators = new(3);
 
         while (CurrentToken.Kind is not TokenKind.LeftBrace and not TokenKind.Semicolon and not TokenKind.EndToken && CurrentToken.MatchingKind is not MatchingKeywordKind.Where)
         {
@@ -365,7 +365,7 @@ internal sealed partial class Parser
     private TypeBlockBody ParseTypeBlockBody()
     {
         var openBrace = Consume();
-        var members = new List<Member>();
+        var members = new List<Member>(8);
 
         while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
         {
@@ -734,9 +734,13 @@ internal sealed partial class Parser
     }
 
     /// <summary>
-    /// Parses a <c>const</c> declaration (<c>const Name[: Type] = Expr</c>) and reports conflicting <c>mut</c> modifiers.
+    /// Parses a <c>const</c> declaration (<c>const Name[: Type] [= Expr]</c>) and reports conflicting <c>mut</c> modifiers.
     /// </summary>
-    private ConstantDeclaration ParseConstantDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
+    private ConstantDeclaration ParseConstantDeclaration(
+        IReadOnlyList<AttributeListSyntax> attributes,
+        IReadOnlyList<Token> modifiers,
+        bool allowQualified = false,
+        bool allowAbstract = false)
     {
         var constKeyword = Consume();
         Token? conflictingMut = null;
@@ -753,7 +757,7 @@ internal sealed partial class Parser
             conflictingMut = Consume();
         }
 
-        var identifier = ParseNamedSyntax(allowQualified: false, validateDeclarationName: true);
+        var identifier = ParseNamedSyntax(allowQualified: allowQualified, allowGenericQualifiedParts: false, validateDeclarationName: true);
         Token? colonToken = null;
         TypeSyntax? type = null;
 
@@ -767,6 +771,9 @@ internal sealed partial class Parser
         {
             diagnostics.ReportConflictingModifiers(conflictingMut.Span, "const", "mut", identifier.ToString() ?? "", text);
         }
+
+        if (allowAbstract && CurrentToken.Kind is TokenKind.Semicolon)
+            return new ConstantDeclaration(attributes, modifiers, constKeyword, type, identifier, equalsToken: null, value: null, colonToken);
 
         var equals = ExpectToken(TokenKind.Equals, "'='", "after the constant declaration");
         var value = ParseExpectedExpression("for the constant value");
@@ -784,7 +791,7 @@ internal sealed partial class Parser
     /// <summary> Parses a semicolon-terminated member constant declaration. </summary>
     private MemberConstantDeclaration ParseMemberConstantDeclaration(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
     {
-        var decl = ParseConstantDeclaration(attributes, modifiers);
+        var decl = ParseConstantDeclaration(attributes, modifiers, allowQualified: true, allowAbstract: true);
         var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the constant declaration", MissingTokenAnchor.AfterPrevious);
         return new MemberConstantDeclaration(decl, semicolon);
     }
@@ -820,7 +827,7 @@ internal sealed partial class Parser
     private MemberBlockDeclaration ParseMemberBlockDeclaration(Token? attachedKeyword = null)
     {
         var openBrace = Consume();
-        var members = new List<Member>();
+        var members = new List<Member>(8);
 
         while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
         {
@@ -1201,7 +1208,7 @@ internal sealed partial class Parser
         }
         else
         {
-            returnType = new SimpleType(new Token(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.Identifier, [], [], MatchingKeywordKind.None, "Unit"));
+            returnType = new SimpleType(Token.Create(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.Identifier, [], [], MatchingKeywordKind.None, "Unit"));
         }
 
         List<TypeConstraintClause> constraints = [];
@@ -1400,7 +1407,7 @@ internal sealed partial class Parser
             }
         }
 
-        var syntheticType = new SimpleType(new Token(text, thisToken.Span, TokenKind.Identifier, [], [], MatchingKeywordKind.This, "this"));
+        var syntheticType = new SimpleType(Token.Create(text, thisToken.Span, TokenKind.Identifier, [], [], MatchingKeywordKind.This, "this"));
         var receiverIdentifier = new SimpleName(thisToken);
         var receiverDeclarator = new ParameterVariableDeclarator(paramModifiers, syntheticType, receiverIdentifier, receiverKind, receiverLifetime);
         return new Parameter(attributes, receiverDeclarator, null);
@@ -1451,8 +1458,8 @@ internal sealed partial class Parser
                 Peek(i + 1) is { Kind: TokenKind.GreaterThanSign } gt &&
                 (token.Source ?? text) == (gt.Source ?? text) &&
                 token.Span.End == gt.Span.Start &&
-                token.TrailingTrivia.Length == 0 &&
-                gt.LeadingTrivia.Length == 0)
+                !token.HasTrailingTrivia &&
+                !gt.HasLeadingTrivia)
             {
                 for (int j = 0; j < i; j++)
                     Consume();
@@ -1498,7 +1505,7 @@ internal sealed partial class Parser
     private FunctionBlockBody ParseFunctionBlockBody()
     {
         var openBrace = Consume();
-        var locals = new List<Local>();
+        var locals = new List<Local>(8);
 
         while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
         {
@@ -1552,7 +1559,7 @@ internal sealed partial class Parser
         }
         else
         {
-            returnType = new SimpleType(new Token(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.Identifier, Array.Empty<SyntaxTrivia>(), Array.Empty<SyntaxTrivia>(), MatchingKeywordKind.None, "Unit"));
+            returnType = new SimpleType(Token.Create(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.Identifier, [], [], MatchingKeywordKind.None, "Unit"));
         }
         return new FunctionTypeSyntax(funcKeyword, openParen, parameterTypes, closeParen, arrowToken, returnType);
     }
@@ -2066,7 +2073,7 @@ internal sealed partial class Parser
             return name;
         }
 
-        List<SyntaxNode> nodesAndSeparators = [name];
+        List<SyntaxNode> nodesAndSeparators = new(3) { name };
         ReportInvalidGenericNameSegment(name, allowGenericName, isQualifiedPart: true);
 
         while (CurrentToken.Kind is TokenKind.Dot &&

@@ -206,9 +206,14 @@ internal sealed partial class DeclarationResolutionPass
     /// <summary>Resolves applied attribute names and argument expressions, returning the resolved attribute symbol handles.</summary>
     private List<SymbolHandle> ResolveAttributes(IReadOnlyList<AttributeListSyntax> attributes, Scope scope)
     {
-        var result = new List<SymbolHandle>();
+        if (attributes.Count == 0)
+            return [];
 
-        foreach (var list in attributes)
+        List<SymbolHandle>? result = null;
+
+        for (int li = 0; li < attributes.Count; li++)
+        {
+            var list = attributes[li];
             foreach (var attribute in list.Attributes)
             {
                 SymbolEntry? resolvedAttrEntry = ResolveSingle(scope, context.GetScopedSymbolName(attribute.Name));
@@ -220,14 +225,14 @@ internal sealed partial class DeclarationResolutionPass
                      ((context.DiscoveredOperators.DeriveHelperAttribute is null &&
                        attrSimple.Name.Matches(KnownIntrinsics.DeriveHelperAttribute)) ||
                       (context.DeriveHelperAttributes.Count > 0 &&
-                       context.DeriveHelperAttributes.GetAlternateLookup<System.ReadOnlySpan<char>>().Contains(attrSimple.Name.AsSpan()))));
+                       context.DeriveHelperAttributes.Contains(attrSimple.Name.Value))));
 
                 if (isHelperName)
                 {
                     if (resolvedAttrEntry is { Handle: var helperHandle })
                     {
                         ResolveNamed(attribute.Name, scope, attribute);
-                        result.Add(helperHandle);
+                        (result ??= []).Add(helperHandle);
                     }
                     continue;
                 }
@@ -235,13 +240,14 @@ internal sealed partial class DeclarationResolutionPass
                 ResolveNamed(attribute.Name, scope, attribute);
 
                 if (resolvedAttrEntry is { Handle: var attrHandle })
-                    result.Add(attrHandle);
+                    (result ??= []).Add(attrHandle);
 
                 foreach (var argument in attribute.Arguments)
                     ResolveExpression(argument, scope, default);
             }
+        }
 
-        return result;
+        return result ?? [];
     }
 
     /// <summary>Resolves a separated list of type syntax nodes into their corresponding <see cref="TypeRef"/> values.</summary>
@@ -310,13 +316,31 @@ internal sealed partial class DeclarationResolutionPass
     private TypeRef ResolveType(TypeSyntax syntax, Scope scope, bool reportDiagnostics = true, bool allowInference = false, bool isUntaggedContext = false, bool isTraitBoundContext = false, bool isDynTargetContext = false, TypeRef? implicitThisTarget = null, bool isConformanceOrConstraintContext = false, AliasAllowance allowAlias = AliasAllowance.None, bool allowOpaqueReturn = false, SymbolHandle opaqueOwner = default)
     {
         bool canCache = implicitThisTarget is null && !isConformanceOrConstraintContext && !allowOpaqueReturn;
-        if (canCache && resolvedTypes.TryGetValue((syntax, scope, allowInference, isTraitBoundContext || isDynTargetContext, allowAlias), out var cached))
-            return cached;
+        byte flags = canCache
+            ? (byte)((allowInference ? 1 : 0) | ((isTraitBoundContext || isDynTargetContext) ? 2 : 0) | ((int)allowAlias << 2))
+            : (byte)0;
+        if (canCache)
+        {
+            if (resolvedTypesFast.TryGetValue(syntax, out var fastEntry))
+            {
+                if (ReferenceEquals(fastEntry.Scope, scope) && fastEntry.Flags == flags)
+                    return fastEntry.Type;
+                if (resolvedTypesOverflow is not null && resolvedTypesOverflow.TryGetValue((syntax, scope, flags), out var overflowCached))
+                    return overflowCached;
+            }
+        }
 
         var result = ResolveTypeCore(syntax, scope, reportDiagnostics, allowInference, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias, allowOpaqueReturn, opaqueOwner);
 
         if (canCache && (reportDiagnostics || result.IsResolved))
-            resolvedTypes[(syntax, scope, allowInference, isTraitBoundContext || isDynTargetContext, allowAlias)] = result;
+        {
+            if (!resolvedTypesFast.TryGetValue(syntax, out var existing))
+                resolvedTypesFast[syntax] = (result, scope, flags);
+            else if (ReferenceEquals(existing.Scope, scope) && existing.Flags == flags)
+                resolvedTypesFast[syntax] = (result, scope, flags);
+            else
+                (resolvedTypesOverflow ??= [])[(syntax, scope, flags)] = result;
+        }
 
         context.ResolvedTree.AddResolvedType(syntax, result, overwrite: reportDiagnostics);
         return result;
@@ -682,12 +706,18 @@ internal sealed partial class DeclarationResolutionPass
 
         if (syntax is QualifiedType qualified)
         {
-            if (context.TryResolveAssociatedTypeProjection(
-                qualified,
-                scope,
-                (ts, sc, rep) => ResolveType(ts, sc, rep, allowInference: false, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias),
-                reportDiagnostics,
-                out var projected))
+            if (context.NeedsAssociatedTypeProjection(qualified, scope) &&
+                TryResolveAssociatedTypeProjectionCore(
+                    qualified,
+                    scope,
+                    isUntaggedContext,
+                    isTraitBoundContext,
+                    isDynTargetContext,
+                    implicitThisTarget,
+                    isConformanceOrConstraintContext,
+                    allowAlias,
+                    reportDiagnostics,
+                    out var projected))
             {
                 return projected;
             }
@@ -739,13 +769,13 @@ internal sealed partial class DeclarationResolutionPass
 
         if (syntax is ConformanceQualifiedType confQualified)
         {
-            return context.ResolveConformanceQualifiedType(
+            return ResolveConformanceQualifiedTypeCore(
                 confQualified,
                 scope,
-                default,
-                (ts, sc) => ResolveType(ts, sc, reportDiagnostics, allowInference: false, isUntaggedContext: false, isTraitBoundContext: true),
-                (ts, sc) => ResolveType(ts, sc, reportDiagnostics, allowInference, isUntaggedContext, isTraitBoundContext, isDynTargetContext),
-                reportDiagnostics);
+                reportDiagnostics,
+                isUntaggedContext,
+                isTraitBoundContext,
+                isDynTargetContext);
         }
 
         ResolveTypeChildren(syntax, scope);
@@ -753,6 +783,45 @@ internal sealed partial class DeclarationResolutionPass
         var finalRes = ResolveTypeName(syntax, scope, reportDiagnostics);
         return FinalizeNonGenericType(finalRes, syntax, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, reportDiagnostics);
     }
+
+    /// <summary>
+    /// Extracted helper so <see cref="ResolveTypeCore"/> does not allocate a closure object on every invocation.
+    /// </summary>
+    private bool TryResolveAssociatedTypeProjectionCore(
+        QualifiedType qualified,
+        Scope scope,
+        bool isUntaggedContext,
+        bool isTraitBoundContext,
+        bool isDynTargetContext,
+        TypeRef? implicitThisTarget,
+        bool isConformanceOrConstraintContext,
+        AliasAllowance allowAlias,
+        bool reportDiagnostics,
+        out TypeRef projected) =>
+        context.TryResolveAssociatedTypeProjection(
+            qualified,
+            scope,
+            (ts, sc, rep) => ResolveType(ts, sc, rep, allowInference: false, isUntaggedContext, isTraitBoundContext, isDynTargetContext, implicitThisTarget, isConformanceOrConstraintContext, allowAlias),
+            reportDiagnostics,
+            out projected);
+
+    /// <summary>
+    /// Extracted helper so <see cref="ResolveTypeCore"/> does not allocate a closure object on every invocation.
+    /// </summary>
+    private TypeRef ResolveConformanceQualifiedTypeCore(
+        ConformanceQualifiedType confQualified,
+        Scope scope,
+        bool reportDiagnostics,
+        bool isUntaggedContext,
+        bool isTraitBoundContext,
+        bool isDynTargetContext) =>
+        context.ResolveConformanceQualifiedType(
+            confQualified,
+            scope,
+            default,
+            (ts, sc) => ResolveType(ts, sc, reportDiagnostics, allowInference: false, isUntaggedContext: false, isTraitBoundContext: true),
+            (ts, sc) => ResolveType(ts, sc, reportDiagnostics, allowInference: false, isUntaggedContext, isTraitBoundContext, isDynTargetContext),
+            reportDiagnostics);
 
     /// <summary>
     /// Resolves generic type arguments (filling omitted <c>This</c> or default type parameters),
@@ -819,7 +888,7 @@ internal sealed partial class DeclarationResolutionPass
             }
             else
             {
-                context.ValidateGenericTypeArgumentConformances(targetH, genericArguments.ToList(), typeArgs, scope, default, reportDiagnostics, isConformanceOrConstraintContext);
+                context.ValidateGenericTypeArgumentConformances(targetH, reportDiagnostics ? genericArguments.ToList() : [], typeArgs, scope, default, reportDiagnostics, isConformanceOrConstraintContext);
             }
         }
 
@@ -967,14 +1036,21 @@ internal sealed partial class DeclarationResolutionPass
         var unwrapped = context.UnwrapAlias(targetH);
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Slice, out var sliceH) && unwrapped == sliceH && typeArgs.Count >= 1)
         {
-            if (argSyntaxes.Count >= 2 &&
-                !(argSyntaxes[1] is LiteralGenericArgument lit && int.TryParse(lit.Expression.Literal.Value, out int parsedDim) && parsedDim >= 1))
-            {
-                return TypeRef.Generic(sliceH, targetName, typeArgs);
-            }
             int dim = 1;
-            if (argSyntaxes.Count >= 2 && argSyntaxes[1] is LiteralGenericArgument lit2 && int.TryParse(lit2.Expression.Literal.Value, out int parsedDim2) && parsedDim2 >= 1)
-                dim = parsedDim2;
+            if (argSyntaxes.Count >= 2)
+            {
+                if (argSyntaxes[1] is LiteralGenericArgument lit &&
+                    System.Buffers.Text.Utf8Parser.TryParse(lit.Expression.Literal.AsSpan(), out int parsedDim, out int consumed) &&
+                    consumed == lit.Expression.Literal.AsSpan().Length &&
+                    parsedDim >= 1)
+                {
+                    dim = parsedDim;
+                }
+                else
+                {
+                    return TypeRef.Generic(sliceH, targetName, typeArgs);
+                }
+            }
             return TypeRef.Slice(typeArgs[0], dim, sliceH);
         }
 
@@ -1161,17 +1237,23 @@ internal sealed partial class DeclarationResolutionPass
     {
         var name = context.GetScopedSymbolName(syntax);
         var symbols = scope.ResolveType(name);
-        if (symbols.Count > 1 && !ResolutionContext.AreSamePartialType(symbols.Select(static e => e.Symbol).ToList()))
+        if (symbols.Count > 1)
         {
-            if (reportDiagnostics)
+            var symsList = new List<Symbol>(symbols.Count);
+            for (int i = 0; i < symbols.Count; i++)
+                symsList.Add(symbols[i].Symbol);
+            if (!ResolutionContext.AreSamePartialType(symsList))
             {
-                var span = syntax.GetSpan() ?? default;
-                var source = syntax.GetSource();
-                var candidates = ResolutionContext.BuildAmbiguityCandidates(context, symbols.Select(static e => e.Symbol));
-                context.Diagnostics.ReportAmbiguousTypeReference(span, name.ToDisplayString(), source, syntax.ExpansionOrigin, candidates);
-            }
+                if (reportDiagnostics)
+                {
+                    var span = syntax.GetSpan() ?? default;
+                    var source = syntax.GetSource();
+                    var candidates = ResolutionContext.BuildAmbiguityCandidates(context, symsList);
+                    context.Diagnostics.ReportAmbiguousTypeReference(span, name.ToDisplayString(), source, syntax.ExpansionOrigin, candidates);
+                }
 
-            return TypeRef.Error;
+                return TypeRef.Error;
+            }
         }
 
         if (symbols.Count == 0)
@@ -1717,8 +1799,41 @@ internal sealed partial class DeclarationResolutionPass
             ValidateArrayLengthAgainstConstraints(sizeExpr, eval.AsInt, scope);
             return;
         }
+        if (ContainsDependentTraitConstant(sizeExpr, scope))
+            return;
         if (reportedArraySizeNodes.Add(sizeExpr))
             context.Diagnostics.ReportInvalidLiteralGenericArgument(sizeExpr.GetSpan() ?? default, arrayName, sizeParamName, "integer", sizeExpr.ToString() ?? "", source);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="expr"/> references an associated constant on a
+    /// generic type parameter or enclosing trait <c>self</c>, whose concrete value is resolved during monomorphization.
+    /// </summary>
+    private bool ContainsDependentTraitConstant(Expression expr, Scope scope)
+    {
+        switch (expr)
+        {
+            case MemberAccessExpression ma:
+                if (ma.Expression is SelfExpression)
+                    return true;
+                if (ma.Expression is NamedExpression recvNamed)
+                {
+                    var part = new SymbolPart(recvNamed.Identifier, recvNamed is GenericNameExpression g ? g.GenericArguments.Count : 0, context.GetSyntaxContext(recvNamed));
+                    if (ResolveSingle(scope, new SymbolName(part)) is { Handle: var rh } &&
+                        context.GetGenericParameterSymbol(rh) is { ParameterKind: GenericParameterKind.Type })
+                        return true;
+                }
+                return ContainsDependentTraitConstant(ma.Expression, scope);
+            case ParenthesizedExpression paren:
+                return ContainsDependentTraitConstant(paren.Expression, scope);
+            case UnaryExpression unary:
+                return ContainsDependentTraitConstant(unary.Operand, scope);
+            case BinaryExpression bin:
+                return ContainsDependentTraitConstant(bin.LeftExpression, scope) ||
+                       ContainsDependentTraitConstant(bin.RightExpression, scope);
+            default:
+                return false;
+        }
     }
 
     private void ValidateArrayLengthAgainstConstraints(Expression sizeExpr, System.Numerics.BigInteger value, Scope scope)

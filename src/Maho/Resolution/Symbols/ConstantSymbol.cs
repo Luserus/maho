@@ -13,6 +13,9 @@ internal sealed class ConstantSymbol : Symbol
     public VariableFlags Flags { get; internal set; }
     public NamespaceTrieNode? ContainingNamespace { get; internal set; }
     public SymbolHandle Parent { get; internal set; }
+    public SymbolName? ExplicitTraitName { get; internal set; }
+    public bool IsTraitScoped { get; internal set; }
+    public bool IsAbstract { get; internal set; }
 
     public List<SymbolHandle> Attributes { get; internal set; } = [];
 

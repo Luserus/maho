@@ -1,5 +1,5 @@
+using System;
 using System.Collections.Generic;
-using System.Linq;
 using Maho.Syntax;
 
 namespace Maho.Resolution.Ownership;
@@ -11,13 +11,73 @@ namespace Maho.Resolution.Ownership;
 /// </summary>
 internal sealed class OwnershipTypeClassifier
 {
+    /// <summary>
+    /// Immutable, read-only indexes derived from <see cref="ResolutionContext.Conformances"/> and
+    /// discovered operators, built once before parallel ownership analysis and shared safely across workers.
+    /// </summary>
+    internal sealed class SharedIndexes
+    {
+        public Dictionary<SymbolHandle, List<TraitConformance>> ConformancesByTarget { get; }
+        public List<DiscoveredOperatorMethod> AllocOps { get; }
+        public HashSet<SymbolHandle> AllocMethodHandles { get; }
+        public Dictionary<SymbolHandle, TypeRef> AllocMethodTargets { get; }
+        public Dictionary<SymbolHandle, TypeRef> DirectAllocMethodTargets { get; }
+
+        public SharedIndexes(ResolutionContext context)
+        {
+            var newOps = context.DiscoveredOperators.GetOperators(OperatorKind.New);
+            var managedNewOps = context.DiscoveredOperators.GetOperators(OperatorKind.ManagedNew);
+            AllocOps = new List<DiscoveredOperatorMethod>(newOps.Count + managedNewOps.Count);
+            AllocOps.AddRange(newOps);
+            AllocOps.AddRange(managedNewOps);
+
+            AllocMethodHandles = new HashSet<SymbolHandle>(AllocOps.Count);
+            DirectAllocMethodTargets = new Dictionary<SymbolHandle, TypeRef>(AllocOps.Count);
+            for (int i = 0; i < AllocOps.Count; i++)
+            {
+                var cand = AllocOps[i];
+                AllocMethodHandles.Add(cand.MethodHandle);
+                DirectAllocMethodTargets.TryAdd(cand.MethodHandle, ResolveAllocationTargetFromParent(context, cand.TraitHandle));
+            }
+
+            var conformances = context.Conformances;
+            ConformancesByTarget = new Dictionary<SymbolHandle, List<TraitConformance>>(Math.Min(conformances.Count, 256));
+            AllocMethodTargets = [];
+            for (int i = 0; i < conformances.Count; i++)
+            {
+                var conf = conformances[i];
+                if (conf.TargetType.Handle is { } cth)
+                {
+                    var key = context.UnwrapAlias(cth);
+                    if (!ConformancesByTarget.TryGetValue(key, out var list))
+                    {
+                        list = [];
+                        ConformancesByTarget[key] = list;
+                    }
+                    list.Add(conf);
+                }
+
+                if (AllocMethodHandles.Count > 0 && conf.MethodMap.Count > 0)
+                {
+                    foreach (var kv in conf.MethodMap)
+                    {
+                        if (AllocMethodHandles.Contains(kv.Key))
+                            AllocMethodTargets.TryAdd(kv.Value, conf.TargetType);
+                    }
+                }
+            }
+        }
+    }
+
     private readonly ResolutionContext context;
+    private readonly SharedIndexes? sharedIndexes;
     private readonly Dictionary<TypeRef, OwnershipKind> cache = [];
     private readonly HashSet<TypeRef> visiting = [];
     private readonly Dictionary<TypeRef, bool> dropCache = [];
     private readonly HashSet<TypeRef> visitingDrop = [];
     private readonly Dictionary<(SymbolHandle, OperatorKind), bool> lifecycleCache = [];
     private readonly Dictionary<(SymbolHandle, OperatorKind, string?), bool> ownLifecycleCache = [];
+    private readonly Dictionary<(SymbolHandle, IntrinsicTypeKind), bool> intrinsicLifecycleCache = [];
     private readonly Dictionary<OperatorKind, HashSet<SymbolHandle>> operatorTraitSets = [];
     private readonly Dictionary<TypeRef, (bool IsOwning, TypeRef PointeeType)> owningIndirectionCache = [];
     private readonly Dictionary<TypeRef, bool> explicitDestructorCache = [];
@@ -29,17 +89,31 @@ internal sealed class OwnershipTypeClassifier
         if (operatorTraitSets.TryGetValue(kind, out var set))
             return set;
         set = [];
-        foreach (var op in context.DiscoveredOperators.GetOperators(kind))
-            set.Add(context.UnwrapAlias(op.TraitHandle));
+        var ops = context.DiscoveredOperators.GetOperators(kind);
+        for (int i = 0; i < ops.Count; i++)
+            set.Add(context.UnwrapAlias(ops[i].TraitHandle));
         operatorTraitSets[kind] = set;
         return set;
     }
+
+    /// <summary>Builds read-only shared conformance and allocation indexes for reuse across parallel workers.</summary>
+    internal static SharedIndexes BuildSharedIndexes(ResolutionContext context) => new(context);
 
     /// <summary>
     /// Initializes a new <see cref="OwnershipTypeClassifier"/> bound to the given resolution context.
     /// </summary>
     /// <param name="context">The active semantic resolution context.</param>
-    public OwnershipTypeClassifier(ResolutionContext context) => this.context = context;
+    /// <param name="sharedIndexes">Optional immutable conformance indexes shared across parallel workers.</param>
+    public OwnershipTypeClassifier(ResolutionContext context, SharedIndexes? sharedIndexes = null)
+    {
+        this.context = context;
+        this.sharedIndexes = sharedIndexes;
+        if (sharedIndexes is not null)
+        {
+            cachedAllocOps = sharedIndexes.AllocOps;
+            cachedAllocMethodHandles = sharedIndexes.AllocMethodHandles;
+        }
+    }
 
     /// <summary>
     /// Classifies a value use as implicit Copy or Move.
@@ -182,11 +256,35 @@ internal sealed class OwnershipTypeClassifier
                 TypeSymbol ts => ts.BaseTypes,
                 _ => []
             };
-            return next.Any(CheckDirectTraitChain);
+            for (int i = 0; i < next.Count; i++)
+            {
+                if (CheckDirectTraitChain(next[i]))
+                    return true;
+            }
+            return false;
         }
 
-        if (bases.Any(CheckDirectTraitChain))
-            return true;
+        for (int i = 0; i < bases.Count; i++)
+        {
+            if (CheckDirectTraitChain(bases[i]))
+                return true;
+        }
+
+        if (sharedIndexes is not null)
+        {
+            if (sharedIndexes.ConformancesByTarget.TryGetValue(typeHandle, out var targetConfs))
+            {
+                for (int i = 0; i < targetConfs.Count; i++)
+                {
+                    var conf = targetConfs[i];
+                    if (conf.InheritedFromTypeHandle is not null)
+                        continue;
+                    if (traits.Contains(context.UnwrapAlias(conf.TraitHandle)))
+                        return true;
+                }
+            }
+            return false;
+        }
 
         foreach (var conf in context.Conformances)
         {
@@ -264,23 +362,34 @@ internal sealed class OwnershipTypeClassifier
 
         var allocMethodHandles = cachedAllocMethodHandles!;
 
-        foreach (var cand in allocOps)
+        if (sharedIndexes is not null)
         {
-            if (cand.MethodHandle == callableHandle)
-            {
-                targetType = ResolveAllocationTargetFromParent(cand.TraitHandle);
+            if (sharedIndexes.DirectAllocMethodTargets.TryGetValue(callableHandle, out targetType))
                 return true;
-            }
+            if (sharedIndexes.AllocMethodTargets.TryGetValue(callableHandle, out targetType))
+                return true;
         }
-
-        foreach (var conf in context.Conformances)
+        else
         {
-            foreach (var kv in conf.MethodMap)
+            for (int i = 0; i < allocOps.Count; i++)
             {
-                if (kv.Value == callableHandle && allocMethodHandles.Contains(kv.Key))
+                var cand = allocOps[i];
+                if (cand.MethodHandle == callableHandle)
                 {
-                    targetType = conf.TargetType;
+                    targetType = ResolveAllocationTargetFromParent(context, cand.TraitHandle);
                     return true;
+                }
+            }
+
+            foreach (var conf in context.Conformances)
+            {
+                foreach (var kv in conf.MethodMap)
+                {
+                    if (kv.Value == callableHandle && allocMethodHandles.Contains(kv.Key))
+                    {
+                        targetType = conf.TargetType;
+                        return true;
+                    }
                 }
             }
         }
@@ -289,17 +398,36 @@ internal sealed class OwnershipTypeClassifier
         {
             var unwrapParent = context.UnwrapAlias(parentH);
             var parentSym = context.GetSymbol(unwrapParent);
-            foreach (var cand in allocOps)
+            for (int i = 0; i < allocOps.Count; i++)
             {
-                bool conforms = parentSym is ExtensionSymbol ext
-                    ? ext.BaseTraits.Any(b => b.Handle is { } bh && (context.UnwrapAlias(bh) == cand.TraitHandle || TypeRef.IsSubtypeOf(context.UnwrapAlias(bh), cand.TraitHandle, context)))
-                    : TypeRef.IsSubtypeOf(unwrapParent, cand.TraitHandle, context);
+                var cand = allocOps[i];
+                bool conforms = false;
+                if (parentSym is ExtensionSymbol ext)
+                {
+                    var extBases = ext.BaseTraits;
+                    for (int bi = 0; bi < extBases.Count; bi++)
+                    {
+                        if (extBases[bi].Handle is { } bh)
+                        {
+                            var ubh = context.UnwrapAlias(bh);
+                            if (ubh == cand.TraitHandle || TypeRef.IsSubtypeOf(ubh, cand.TraitHandle, context))
+                            {
+                                conforms = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    conforms = TypeRef.IsSubtypeOf(unwrapParent, cand.TraitHandle, context);
+                }
                 if (!conforms)
                     continue;
 
                 if (MatchesOperatorMethodSignature(method, cand))
                 {
-                    targetType = ResolveAllocationTargetFromParent(unwrapParent);
+                    targetType = ResolveAllocationTargetFromParent(context, unwrapParent);
                     return true;
                 }
             }
@@ -340,21 +468,51 @@ internal sealed class OwnershipTypeClassifier
         };
         var containerSubst = BuildTypeSubstitutionMap(type, sym);
 
-        foreach (var cand in candidates)
+        for (int ci = 0; ci < candidates.Count; ci++)
         {
-            var match = baseTypes.FirstOrDefault(b => b.Handle == cand.TraitHandle);
-            TraitConformance? matchedConf = null;
-            foreach (var conf in context.Conformances)
+            var cand = candidates[ci];
+            TypeRef match = default;
+            for (int bi = 0; bi < baseTypes.Count; bi++)
             {
-                if (conf.TargetType.Handle is { } cth &&
-                    context.UnwrapAlias(cth) == unwrap &&
-                    (conf.TraitHandle == cand.TraitHandle ||
-                     TypeRef.IsSubtypeOf(conf.TraitHandle, cand.TraitHandle, context)))
+                if (baseTypes[bi].Handle == cand.TraitHandle)
                 {
-                    matchedConf = conf;
-                    if (!match.Handle.HasValue && conf.TraitHandle == cand.TraitHandle)
-                        match = conf.TraitType;
+                    match = baseTypes[bi];
                     break;
+                }
+            }
+            TraitConformance? matchedConf = null;
+            if (sharedIndexes is not null)
+            {
+                if (sharedIndexes.ConformancesByTarget.TryGetValue(unwrap, out var targetConfs))
+                {
+                    for (int i = 0; i < targetConfs.Count; i++)
+                    {
+                        var conf = targetConfs[i];
+                        if (conf.TraitHandle == cand.TraitHandle ||
+                            TypeRef.IsSubtypeOf(conf.TraitHandle, cand.TraitHandle, context))
+                        {
+                            matchedConf = conf;
+                            if (!match.Handle.HasValue && conf.TraitHandle == cand.TraitHandle)
+                                match = conf.TraitType;
+                            break;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                foreach (var conf in context.Conformances)
+                {
+                    if (conf.TargetType.Handle is { } cth &&
+                        context.UnwrapAlias(cth) == unwrap &&
+                        (conf.TraitHandle == cand.TraitHandle ||
+                         TypeRef.IsSubtypeOf(conf.TraitHandle, cand.TraitHandle, context)))
+                    {
+                        matchedConf = conf;
+                        if (!match.Handle.HasValue && conf.TraitHandle == cand.TraitHandle)
+                            match = conf.TraitType;
+                        break;
+                    }
                 }
             }
 
@@ -474,7 +632,7 @@ internal sealed class OwnershipTypeClassifier
     /// <summary>
     /// Resolves the constructed target <see cref="TypeRef"/> from the parent type, extension, or trait of an allocation operator.
     /// </summary>
-    private TypeRef ResolveAllocationTargetFromParent(SymbolHandle parentHandle)
+    private static TypeRef ResolveAllocationTargetFromParent(ResolutionContext context, SymbolHandle parentHandle)
     {
         var sym = context.GetSymbol(parentHandle);
         if (sym is ExtensionSymbol ext)
@@ -486,9 +644,13 @@ internal sealed class OwnershipTypeClassifier
             _ => []
         };
 
-        return genParams.Count > 0
-            ? TypeRef.Generic(parentHandle, sym?.Name.Text ?? string.Empty, [.. genParams.Select(TypeRef.Resolved)])
-            : TypeRef.Resolved(parentHandle);
+        if (genParams.Count == 0)
+            return TypeRef.Resolved(parentHandle);
+
+        var typeArgs = new TypeRef[genParams.Count];
+        for (int i = 0; i < genParams.Count; i++)
+            typeArgs[i] = TypeRef.Resolved(genParams[i]);
+        return TypeRef.Generic(parentHandle, sym?.Name.Text ?? string.Empty, typeArgs);
     }
 
     /// <summary>
@@ -680,6 +842,59 @@ internal sealed class OwnershipTypeClassifier
     }
 
     /// <summary>
+    /// Finds the final instance field of <paramref name="typeHandle"/> (including inherited bases) without allocating.
+    /// </summary>
+    public static bool TryGetLastInstanceField(ResolutionContext context, SymbolHandle typeHandle, out FieldSymbol? lastField)
+    {
+        var unwrapped = context.UnwrapAlias(typeHandle);
+        var sym = context.GetSymbol(unwrapped);
+        if (sym is TypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait })
+        {
+            lastField = null;
+            return false;
+        }
+
+        if (sym is ProductTypeSymbol selfProd)
+        {
+            var selfFields = selfProd.Fields;
+            for (int i = selfFields.Count - 1; i >= 0; i--)
+            {
+                if (context.GetFieldSymbol(selfFields[i]) is { } fs && !fs.Flags.HasFlag(VariableFlags.Static))
+                {
+                    lastField = fs;
+                    return true;
+                }
+            }
+        }
+
+        if (sym is TypeSymbol ts && ts.LinearizedBases.Count > 0)
+        {
+            var hierarchy = ts.LinearizedBases;
+            for (int bi = hierarchy.Count - 1; bi >= 0; bi--)
+            {
+                var bh = context.UnwrapAlias(hierarchy[bi]);
+                if (bh == unwrapped)
+                    continue;
+                if (context.GetSymbol(bh) is ProductTypeSymbol baseProd)
+                {
+                    var baseFields = baseProd.Fields;
+                    for (int fi = baseFields.Count - 1; fi >= 0; fi--)
+                    {
+                        if (context.GetFieldSymbol(baseFields[fi]) is { } fs && !fs.Flags.HasFlag(VariableFlags.Static))
+                        {
+                            lastField = fs;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        lastField = null;
+        return false;
+    }
+
+    /// <summary>
     /// Collects all instance fields declared directly on or inherited by <paramref name="typeHandle"/>.
     /// </summary>
     public static IReadOnlyList<SymbolHandle> GetAllStructFields(ResolutionContext context, SymbolHandle typeHandle)
@@ -688,6 +903,33 @@ internal sealed class OwnershipTypeClassifier
         var sym = context.GetSymbol(unwrapped);
         if (sym is TypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait })
             return [];
+
+        IReadOnlyList<SymbolHandle> hierarchy = sym switch
+        {
+            TypeSymbol ts => ts.LinearizedBases,
+            _ => []
+        };
+
+        // Zero-allocation fast path when there are no bases to merge and all direct fields are instance fields.
+        if (hierarchy.Count == 0 || (hierarchy.Count == 1 && context.UnwrapAlias(hierarchy[0]) == unwrapped))
+        {
+            if (sym is not ProductTypeSymbol pDirect)
+                return [];
+            var directFields = pDirect.Fields;
+            if (directFields.Count == 0)
+                return [];
+            bool allInstance = true;
+            for (int i = 0; i < directFields.Count; i++)
+            {
+                if (context.GetFieldSymbol(directFields[i]) is not { } fs || fs.Flags.HasFlag(VariableFlags.Static))
+                {
+                    allInstance = false;
+                    break;
+                }
+            }
+            if (allInstance)
+                return directFields;
+        }
 
         var result = new List<SymbolHandle>();
         var seenTypes = new HashSet<SymbolHandle>();
@@ -709,11 +951,6 @@ internal sealed class OwnershipTypeClassifier
             }
         }
 
-        IReadOnlyList<SymbolHandle> hierarchy = sym switch
-        {
-            TypeSymbol ts => ts.LinearizedBases,
-            _ => []
-        };
         foreach (var bh in hierarchy)
             AddFieldsFrom(context.UnwrapAlias(bh));
 
@@ -737,11 +974,21 @@ internal sealed class OwnershipTypeClassifier
             case FunctionSemanticType:
                 return false;
             case TupleSemanticType tuple:
-                return tuple.Elements.Any(element => RequiresDrop(element.Type));
+                for (int i = 0; i < tuple.Elements.Count; i++)
+                {
+                    if (RequiresDrop(tuple.Elements[i].Type))
+                        return true;
+                }
+                return false;
             case ArraySemanticType fixedArray:
                 return RequiresDrop(fixedArray.ElementType);
             case UnionSemanticType union:
-                return union.Variants.Any(RequiresDrop);
+                for (int i = 0; i < union.Variants.Count; i++)
+                {
+                    if (RequiresDrop(union.Variants[i]))
+                        return true;
+                }
+                return false;
             case SliceSemanticType slice:
                 return RequiresDrop(slice.ElementType);
             case DynSemanticType dyn:
@@ -803,15 +1050,23 @@ internal sealed class OwnershipTypeClassifier
                     : OwnershipKind.Move;
 
             case TupleSemanticType tuple:
-                return tuple.Elements.All(e => Classify(e.Type) == OwnershipKind.Copy)
-                    ? OwnershipKind.Copy : OwnershipKind.Move;
+                for (int i = 0; i < tuple.Elements.Count; i++)
+                {
+                    if (Classify(tuple.Elements[i].Type) != OwnershipKind.Copy)
+                        return OwnershipKind.Move;
+                }
+                return OwnershipKind.Copy;
 
             case ArraySemanticType fixedArray:
                 return Classify(fixedArray.ElementType);
 
             case UnionSemanticType union:
-                return union.Variants.All(v => Classify(v) == OwnershipKind.Copy)
-                    ? OwnershipKind.Copy : OwnershipKind.Move;
+                for (int i = 0; i < union.Variants.Count; i++)
+                {
+                    if (Classify(union.Variants[i]) != OwnershipKind.Copy)
+                        return OwnershipKind.Move;
+                }
+                return OwnershipKind.Copy;
 
             case SliceSemanticType slice:
                 return Classify(slice.ElementType);
@@ -839,9 +1094,9 @@ internal sealed class OwnershipTypeClassifier
             TypeSymbol ts => ts.LinearizedBases,
             _ => []
         };
-        foreach (var bh in linearizedBases.Skip(1))
+        for (int bi = 1; bi < linearizedBases.Count; bi++)
         {
-            var ubh = context.UnwrapAlias(bh);
+            var ubh = context.UnwrapAlias(linearizedBases[bi]);
             var bSym = context.GetSymbol(ubh);
             if (bSym is TypeSymbol { TypeKind: TypeKind.Trait })
                 continue;
@@ -877,11 +1132,21 @@ internal sealed class OwnershipTypeClassifier
     /// </remarks>
     private bool HasIntrinsicLifecycleTrait(SymbolHandle typeHandle, IntrinsicTypeKind intrinsicKind)
     {
+        var key = (typeHandle, intrinsicKind);
+        if (intrinsicLifecycleCache.TryGetValue(key, out bool cached))
+            return cached;
+
         if (!context.DiscoveredIntrinsics.TryGet(intrinsicKind, out var targetH))
+        {
+            intrinsicLifecycleCache[key] = false;
             return false;
+        }
 
         if (TypeRef.IsSubtypeOf(typeHandle, targetH, context))
+        {
+            intrinsicLifecycleCache[key] = true;
             return true;
+        }
 
         var sym = context.GetSymbol(typeHandle);
         IReadOnlyList<TypeRef> bases = sym switch
@@ -889,19 +1154,44 @@ internal sealed class OwnershipTypeClassifier
             TypeSymbol ts => ts.BaseTypes,
             _ => []
         };
-        foreach (var b in bases)
+        for (int i = 0; i < bases.Count; i++)
         {
-            if (b.Handle is { } bh && TypeRef.IsSubtypeOf(context.UnwrapAlias(bh), targetH, context))
+            if (bases[i].Handle is { } bh && TypeRef.IsSubtypeOf(context.UnwrapAlias(bh), targetH, context))
+            {
+                intrinsicLifecycleCache[key] = true;
                 return true;
+            }
+        }
+
+        if (sharedIndexes is not null)
+        {
+            if (sharedIndexes.ConformancesByTarget.TryGetValue(typeHandle, out var targetConfs))
+            {
+                for (int i = 0; i < targetConfs.Count; i++)
+                {
+                    var conf = targetConfs[i];
+                    if (conf.TraitHandle == targetH || TypeRef.IsSubtypeOf(conf.TraitHandle, targetH, context))
+                    {
+                        intrinsicLifecycleCache[key] = true;
+                        return true;
+                    }
+                }
+            }
+            intrinsicLifecycleCache[key] = false;
+            return false;
         }
 
         foreach (var conf in context.Conformances)
         {
             if (conf.TargetType.Handle is { } cth && context.UnwrapAlias(cth) == typeHandle &&
                 (conf.TraitHandle == targetH || TypeRef.IsSubtypeOf(conf.TraitHandle, targetH, context)))
+            {
+                intrinsicLifecycleCache[key] = true;
                 return true;
+            }
         }
 
+        intrinsicLifecycleCache[key] = false;
         return false;
     }
 
@@ -931,27 +1221,38 @@ internal sealed class OwnershipTypeClassifier
         }
 
         var type = context.GetSymbol(typeHandle);
-        IEnumerable<TypeRef> bases = type switch
+        IReadOnlyList<TypeRef> bases = type switch
         {
             TypeSymbol symbol => symbol.BaseTypes,
             _ => []
         };
 
-        if (bases.Any(baseType => baseType.Handle is { } baseHandle && traits.Contains(context.UnwrapAlias(baseHandle))))
+        for (int i = 0; i < bases.Count; i++)
         {
-            lifecycleCache[key] = true;
-            return true;
+            if (bases[i].Handle is { } baseHandle && traits.Contains(context.UnwrapAlias(baseHandle)))
+            {
+                lifecycleCache[key] = true;
+                return true;
+            }
         }
 
         // C3 linearization contains inherited traits as well as direct bases.  Lifecycle
         // semantics follow that complete hierarchy, not merely the spelling on the immediate
         // declaration.
-        IEnumerable<SymbolHandle> linearized = type switch
+        IReadOnlyList<SymbolHandle> linearized = type switch
         {
             TypeSymbol symbol => symbol.LinearizedBases,
             _ => []
         };
-        bool found = linearized.Any(baseHandle => traits.Contains(context.UnwrapAlias(baseHandle)));
+        bool found = false;
+        for (int i = 0; i < linearized.Count; i++)
+        {
+            if (traits.Contains(context.UnwrapAlias(linearized[i])))
+            {
+                found = true;
+                break;
+            }
+        }
         lifecycleCache[key] = found;
         return found;
     }

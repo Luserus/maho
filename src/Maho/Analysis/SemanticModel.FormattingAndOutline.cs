@@ -953,9 +953,9 @@ public sealed partial class SemanticModel
             return null;
 
         var docLines = new List<string>();
-        if (token.LeadingTrivia is { Length: > 0 } leading)
+        if (token.HasLeadingTrivia)
         {
-            foreach (var tr in leading)
+            foreach (var tr in token.GetLeadingTriviaSpan())
             {
                 if (tr.Kind is SyntaxTriviaKind.SingleLineComment or SyntaxTriviaKind.MultiLineComment)
                     docLines.Add(source.ToString(tr.Span).TrimStart('/', '*', ' '));
@@ -964,8 +964,9 @@ public sealed partial class SemanticModel
 
         // Lexer attaches inter-token whitespace, newlines, and comments to the previous token's TrailingTrivia.
         if (docLines.Count == 0 && TryFindPreviousToken(source, token, out var prevToken) &&
-            prevToken?.TrailingTrivia is { Length: > 0 } trailing)
+            prevToken is { HasTrailingTrivia: true })
         {
+            var trailing = prevToken.GetTrailingTriviaSpan();
             int startIdx = 0;
             while (startIdx < trailing.Length && trailing[startIdx].Kind != SyntaxTriviaKind.EndOfLine)
                 startIdx++;
@@ -1414,7 +1415,7 @@ public sealed partial class SemanticModel
     {
         var text = SyntaxTree.SourceText;
         int pos = offset - 1;
-        while (pos >= 0 && IsIdentifierChar(text[pos]))
+        while (pos >= 0 && IsIdentifierByte(text[pos]))
             pos--;
         while (pos >= 0 && (text[pos] == ' ' || text[pos] == '\t'))
             pos--;
@@ -1486,7 +1487,7 @@ public sealed partial class SemanticModel
         while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t'))
             end--;
         int start = end;
-        while (start > 0 && IsIdentifierChar(text[start - 1]))
+        while (start > 0 && IsIdentifierByte(text[start - 1]))
             start--;
         return start < end ? text.ToString(new TextSpan(start, end - start)) : null;
     }
@@ -1599,7 +1600,7 @@ public sealed partial class SemanticModel
                     pos--;
             }
             int end = pos;
-            while (pos > 0 && IsIdentifierChar(text[pos - 1]))
+            while (pos > 0 && IsIdentifierByte(text[pos - 1]))
                 pos--;
             if (pos == end)
                 break;

@@ -11,6 +11,8 @@ internal sealed class NamespaceTrieNode
     public Dictionary<SymbolPart, NamespaceTrieNode> Next { get; } = [];
     public List<SymbolEntry> Symbols { get; } = [];
     public Dictionary<SymbolPart, List<SymbolEntry>> SymbolsByName { get; } = [];
+    private Dictionary<SymbolPart, List<SymbolEntry>>? callablesByName;
+    private bool hasFallbackGeneric;
 
     /// <summary>Registers <paramref name="handle"/> and <paramref name="symbol"/> in this namespace node and indexes it by arity-stripped name.</summary>
     public void RegisterSymbol(SymbolHandle handle, Symbol symbol)
@@ -26,6 +28,20 @@ internal sealed class NamespaceTrieNode
         }
 
         list.Add(entry);
+
+        if (!hasFallbackGeneric && Scope.HasFallbackGenericParams(symbol))
+            hasFallbackGeneric = true;
+
+        if (symbol is FunctionSymbol)
+        {
+            callablesByName ??= new(SymbolPart.NameOnlyComparer.Instance);
+            if (!callablesByName.TryGetValue(key, out var cList))
+            {
+                cList = [];
+                callablesByName[key] = cList;
+            }
+            cList.Add(entry);
+        }
     }
 
     /// <summary>Removes the entry matching <paramref name="handle"/> from this namespace node.</summary>
@@ -54,6 +70,20 @@ internal sealed class NamespaceTrieNode
             if (list.Count == 0)
                 SymbolsByName.Remove(key);
         }
+
+        if (callablesByName is not null && callablesByName.TryGetValue(key, out var cList))
+        {
+            for (int i = cList.Count - 1; i >= 0; i--)
+            {
+                if (cList[i].Handle == handle)
+                {
+                    cList.RemoveAt(i);
+                    break;
+                }
+            }
+            if (cList.Count == 0)
+                callablesByName.Remove(key);
+        }
     }
 
     /// <summary>
@@ -68,11 +98,14 @@ internal sealed class NamespaceTrieNode
         if (SymbolsByName.TryGetValue(keyPart, out var list))
             return FilterBySyntaxContext(list, name.SyntaxContext, syntaxContexts);
 
+        if (!hasFallbackGeneric)
+            return [];
+
         if (keyPart.Arity > 0)
         {
             foreach (var (key, entries) in SymbolsByName)
             {
-                if (key.Text == keyPart.Text && key.Arity != keyPart.Arity)
+                if (key.Arity != keyPart.Arity && key.MatchesName(keyPart))
                 {
                     foreach (var entry in entries)
                     {
@@ -104,7 +137,7 @@ internal sealed class NamespaceTrieNode
         {
             foreach (var (key, entries) in SymbolsByName)
             {
-                if (key.Text != keyPart.Text)
+                if (!key.MatchesName(keyPart))
                     continue;
 
                 foreach (var entry in entries)
@@ -136,28 +169,52 @@ internal sealed class NamespaceTrieNode
     /// <summary>
     /// Filters candidate symbols to those visible from <paramref name="referenceContext"/>, retaining only the highest-ranked binder matches.
     /// </summary>
-    private static IReadOnlyList<SymbolEntry> FilterBySyntaxContext(IReadOnlyList<SymbolEntry> candidates, SyntaxContextId referenceContext, SyntaxContextTable? syntaxContexts)
+    private static IReadOnlyList<SymbolEntry> FilterBySyntaxContext(List<SymbolEntry> candidates, SyntaxContextId referenceContext, SyntaxContextTable? syntaxContexts)
     {
-        if (candidates.Count == 0)
+        int count = candidates.Count;
+        if (count == 0)
             return candidates;
 
         if (syntaxContexts is null)
         {
-            List<SymbolEntry>? exact = null;
-            for (int i = 0; i < candidates.Count; i++)
+            if (count == 1)
             {
-                if (candidates[i].Symbol.SyntaxContext == referenceContext || candidates[i].Symbol.SyntaxContext.IsRoot)
+                var sc = candidates[0].Symbol.SyntaxContext;
+                return sc == referenceContext || sc.IsRoot ? candidates : [];
+            }
+
+            bool allMatch = true;
+            for (int i = 0; i < count; i++)
+            {
+                var sc = candidates[i].Symbol.SyntaxContext;
+                if (sc != referenceContext && !sc.IsRoot)
                 {
-                    exact ??= [];
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch)
+                return candidates;
+
+            List<SymbolEntry>? exact = null;
+            for (int i = 0; i < count; i++)
+            {
+                var sc = candidates[i].Symbol.SyntaxContext;
+                if (sc == referenceContext || sc.IsRoot)
+                {
+                    exact ??= new List<SymbolEntry>(count);
                     exact.Add(candidates[i]);
                 }
             }
             return exact ?? (IReadOnlyList<SymbolEntry>)[];
         }
 
+        if (count == 1)
+            return syntaxContexts.TryMatchBinder(candidates[0].Symbol.SyntaxContext, referenceContext, out _) ? candidates : [];
+
         int bestRank = -1;
         List<SymbolEntry>? filtered = null;
-        for (int i = 0; i < candidates.Count; i++)
+        for (int i = 0; i < count; i++)
         {
             var entry = candidates[i];
             if (!syntaxContexts.TryMatchBinder(entry.Symbol.SyntaxContext, referenceContext, out int rank))
@@ -187,44 +244,28 @@ internal sealed class NamespaceTrieNode
     /// <returns>Matching callable symbol entries in the best-matching syntax context.</returns>
     public IReadOnlyList<SymbolEntry> GetCallableSymbolsAnyArity(string name, SyntaxContextId referenceContext = default, SyntaxContextTable? syntaxContexts = null)
     {
-        int bestRank = -1;
-        List<SymbolEntry>? matches = null;
-        foreach (var (key, entries) in SymbolsByName)
+        if (callablesByName is null || callablesByName.Count == 0)
+            return [];
+
+        if (!TryGetCallablesByName(callablesByName, name, out var entries))
+            return [];
+
+        return FilterBySyntaxContext(entries, referenceContext, syntaxContexts);
+    }
+
+    internal static bool TryGetCallablesByName(Dictionary<SymbolPart, List<SymbolEntry>> map, string name, out List<SymbolEntry> entries)
+    {
+        var lookup = map.GetAlternateLookup<System.ReadOnlySpan<byte>>();
+        int maxBytes = System.Text.Encoding.UTF8.GetMaxByteCount(name.Length);
+        if (maxBytes <= 256)
         {
-            if (key.Text != name)
-                continue;
-
-            foreach (var entry in entries)
-            {
-                if (entry.Symbol is not FunctionSymbol)
-                    continue;
-
-                if (syntaxContexts is null)
-                {
-                    if (entry.Symbol.SyntaxContext != referenceContext && !entry.Symbol.SyntaxContext.IsRoot)
-                        continue;
-
-                    matches ??= [];
-                    matches.Add(entry);
-                    continue;
-                }
-
-                if (!syntaxContexts.TryMatchBinder(entry.Symbol.SyntaxContext, referenceContext, out int rank))
-                    continue;
-
-                if (rank > bestRank)
-                {
-                    bestRank = rank;
-                    matches = [entry];
-                }
-                else if (rank == bestRank)
-                {
-                    matches ??= [];
-                    matches.Add(entry);
-                }
-            }
+            System.Span<byte> buf = stackalloc byte[maxBytes];
+            int written = System.Text.Encoding.UTF8.GetBytes(name, buf);
+            return lookup.TryGetValue(buf[..written], out entries!);
         }
-        return matches ?? (IReadOnlyList<SymbolEntry>)[];
+
+        byte[] rented = System.Text.Encoding.UTF8.GetBytes(name);
+        return lookup.TryGetValue(rented, out entries!);
     }
 
     /// <summary>Finds the symbol in this node matching <paramref name="handle"/>, or <see langword="null"/> if absent.</summary>

@@ -21,7 +21,7 @@ build-maho
 
 Flags:
 - Default: Release build into `bin/` (`miryo/`, `maho/`, `shims/`, and `eisho/`).
-- `-s` / `--single-file`: Self-contained NativeAOT executables.
+- `-n` / `--native`: Self-contained NativeAOT executables.
 - `-d` / `--debug`: Debug build with `.pdb` symbols and `.deps.json`.
 - `--all`: Cross-platform builds (`linux-x64`, `linux-arm64`, `win-x64`, `osx-x64`, `osx-arm64`).
 - `--install` / `-i`: Install into `~/.miryo/` and `~/.eisho/`.

@@ -511,9 +511,12 @@ internal sealed class MacroExpansionPass : ResolutionPass
             }
             else if (member is TopLevelConstantDeclaration constDecl)
             {
-                var newVal = ExpandExpression(constDecl.Declaration.Value, expander, literalMacroTable, currentDepth, sourceText, activeScope, ref changed);
-                if (!ReferenceEquals(newVal, constDecl.Declaration.Value))
-                    constDecl.Declaration.Value = newVal;
+                if (constDecl.Declaration.Value is { } cdVal)
+                {
+                    var newVal = ExpandExpression(cdVal, expander, literalMacroTable, currentDepth, sourceText, activeScope, ref changed);
+                    if (!ReferenceEquals(newVal, cdVal))
+                        constDecl.Declaration.Value = newVal;
+                }
 
                 newMembers.Add(member);
             }
@@ -646,9 +649,12 @@ internal sealed class MacroExpansionPass : ResolutionPass
             }
             else if (member is MemberConstantDeclaration constDecl)
             {
-                var newVal = ExpandExpression(constDecl.Declaration.Value, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
-                if (!ReferenceEquals(newVal, constDecl.Declaration.Value))
-                    constDecl.Declaration.Value = newVal;
+                if (constDecl.Declaration.Value is { } cdVal)
+                {
+                    var newVal = ExpandExpression(cdVal, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                    if (!ReferenceEquals(newVal, cdVal))
+                        constDecl.Declaration.Value = newVal;
+                }
 
                 newMembers.Add(member);
             }
@@ -825,9 +831,12 @@ internal sealed class MacroExpansionPass : ResolutionPass
 
             case LocalConstantDeclaration constDecl:
             {
-                var newExpr = ExpandExpression(constDecl.Declaration.Value, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
-                if (!ReferenceEquals(newExpr, constDecl.Declaration.Value))
-                    constDecl.Declaration.Value = newExpr;
+                if (constDecl.Declaration.Value is { } cdVal)
+                {
+                    var newExpr = ExpandExpression(cdVal, expander, literalMacroTable, currentDepth, sourceText, scope, ref changed);
+                    if (!ReferenceEquals(newExpr, cdVal))
+                        constDecl.Declaration.Value = newExpr;
+                }
                 break;
             }
 
@@ -985,7 +994,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
                     _ => TokenKind.Integer
                 };
 
-                var unsuffixedToken = new Token(
+                var unsuffixedToken = Token.Create(
                     lit.Literal.Source,
                     lit.Literal.Span,
                     unsuffixedKind,

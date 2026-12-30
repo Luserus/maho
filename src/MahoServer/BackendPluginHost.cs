@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace Maho.Server;
 
@@ -167,7 +168,7 @@ public sealed unsafe class BackendPluginHost
         public required uint SupportedOutputsMask;
     }
 
-    private static readonly object CacheLock = new();
+    private static readonly Lock CacheLock = new();
     private static readonly Dictionary<string, LoadedPlugin> Cache = [with(StringComparer.Ordinal)];
 
     /// <summary>Loads (or retrieves cached) plugin at <paramref name="pluginPath"/> and verifies its ABI version.</summary>

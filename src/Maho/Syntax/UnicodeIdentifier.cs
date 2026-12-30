@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -7,109 +8,94 @@ using Maho.Text;
 namespace Maho.Syntax;
 
 /// <summary>
-/// Implements Unicode Standard Annex #31 (UAX #31) identifier syntax.
-/// Supports standard identifier start and continuation characters with fast ASCII paths
-/// and full Unicode code point and surrogate pair support.
+/// Implements Unicode Standard Annex #31 (UAX #31) identifier syntax over UTF-8 bytes
+/// with fast ASCII paths and full <see cref="Rune"/> scalar support.
 /// </summary>
 internal static class UnicodeIdentifier
 {
     /// <summary>
-    /// Checks whether the character at <paramref name="index"/> in <paramref name="text"/> can start a valid identifier.
-    /// If true, outputs the length in UTF-16 code units (1 or 2).
+    /// Checks whether the UTF-8 sequence starting at <paramref name="index"/> in <paramref name="utf8"/>
+    /// can start a valid identifier. Outputs the byte length (1–4) when true.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsIdentifierStart(SourceText text, int index, out int length)
+    public static bool IsIdentifierStart(ReadOnlySpan<byte> utf8, int index, out int byteLength)
     {
-        if (index >= text.Length)
+        if ((uint)index >= (uint)utf8.Length)
         {
-            length = 0;
+            byteLength = 0;
             return false;
         }
 
-        char ch = text[index];
-        if (ch < 128)
+        byte b = utf8[index];
+        if (b < 0x80)
         {
-            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_')
+            if ((b >= (byte)'a' && b <= (byte)'z') || (b >= (byte)'A' && b <= (byte)'Z') || b == (byte)'_')
             {
-                length = 1;
+                byteLength = 1;
                 return true;
             }
 
-            length = 0;
+            byteLength = 0;
             return false;
         }
 
-        if (char.IsHighSurrogate(ch) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
+        if (Rune.DecodeFromUtf8(utf8[index..], out var rune, out int consumed) == OperationStatus.Done &&
+            IsIdentifierStart(rune))
         {
-            Rune rune = new Rune(ch, text[index + 1]);
-            if (IsIdentifierStart(rune))
-            {
-                length = 2;
-                return true;
-            }
-
-            length = 0;
-            return false;
-        }
-
-        if (IsIdentifierStart(ch))
-        {
-            length = 1;
+            byteLength = consumed;
             return true;
         }
 
-        length = 0;
+        byteLength = 0;
         return false;
     }
 
     /// <summary>
-    /// Checks whether the character at <paramref name="index"/> in <paramref name="text"/> can continue a valid identifier.
-    /// If true, outputs the length in UTF-16 code units (1 or 2).
+    /// Checks whether the UTF-8 sequence starting at <paramref name="index"/> in <paramref name="utf8"/>
+    /// can continue a valid identifier. Outputs the byte length (1–4) when true.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool IsIdentifierContinue(SourceText text, int index, out int length)
+    public static bool IsIdentifierContinue(ReadOnlySpan<byte> utf8, int index, out int byteLength)
     {
-        if (index >= text.Length)
+        if ((uint)index >= (uint)utf8.Length)
         {
-            length = 0;
+            byteLength = 0;
             return false;
         }
 
-        char ch = text[index];
-        if (ch < 128)
+        byte b = utf8[index];
+        if (b < 0x80)
         {
-            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')
+            if ((b >= (byte)'a' && b <= (byte)'z') || (b >= (byte)'A' && b <= (byte)'Z') || (b >= (byte)'0' && b <= (byte)'9') || b == (byte)'_')
             {
-                length = 1;
+                byteLength = 1;
                 return true;
             }
 
-            length = 0;
+            byteLength = 0;
             return false;
         }
 
-        if (char.IsHighSurrogate(ch) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
+        if (Rune.DecodeFromUtf8(utf8[index..], out var rune, out int consumed) == OperationStatus.Done &&
+            IsIdentifierContinue(rune))
         {
-            Rune rune = new Rune(ch, text[index + 1]);
-            if (IsIdentifierContinue(rune))
-            {
-                length = 2;
-                return true;
-            }
-
-            length = 0;
-            return false;
-        }
-
-        if (IsIdentifierContinue(ch))
-        {
-            length = 1;
+            byteLength = consumed;
             return true;
         }
 
-        length = 0;
+        byteLength = 0;
         return false;
     }
+
+    /// <summary> Convenience overload over <see cref="SourceText"/> UTF-8 bytes. </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsIdentifierStart(SourceText text, int index, out int byteLength) =>
+        IsIdentifierStart(text.AsBytes(), index, out byteLength);
+
+    /// <summary> Convenience overload over <see cref="SourceText"/> UTF-8 bytes. </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsIdentifierContinue(SourceText text, int index, out int byteLength) =>
+        IsIdentifierContinue(text.AsBytes(), index, out byteLength);
 
     /// <summary> Checks if the given character is a valid UAX #31 identifier start character. </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
