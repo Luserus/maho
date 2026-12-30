@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Base node for boolean expressions in <c>#if</c> / <c>#elif</c> directives. </summary>
-internal abstract class ConditionalCondition : SyntaxNode;
+internal abstract class ConditionalCondition : CompositeSyntaxNode;
 
 /// <summary> References a boolean conditional symbol (e.g. <c>LINUX</c>, <c>WINDOWS</c>, <c>DEBUG</c>). </summary>
 internal sealed class SymbolConditionalCondition(Token name) : ConditionalCondition
@@ -46,7 +46,7 @@ internal sealed class ConditionalDirectiveBranch(
     Token hashToken,
     Token keyword,
     ConditionalCondition? condition,
-    IReadOnlyList<LocalStatement> statements) : SyntaxNode
+    IReadOnlyList<LocalStatement> statements) : CompositeSyntaxNode
 {
     public Token HashToken { get; } = hashToken;
     public Token Keyword { get; } = keyword;

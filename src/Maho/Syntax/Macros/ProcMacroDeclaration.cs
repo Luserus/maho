@@ -14,7 +14,7 @@ internal enum ProcMacroKind : byte
 /// Declaration node for a procedural macro (<c>procmacro $Name(...)</c>, <c>procmacro attribute $Name(...)</c>,
 /// or <c>procmacro derive Name(...)</c>).
 /// </summary>
-internal sealed class ProcMacroDeclaration : SyntaxNode
+internal sealed class ProcMacroDeclaration : CompositeSyntaxNode
 {
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }
     public IReadOnlyList<Token> Modifiers { get; }

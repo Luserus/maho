@@ -5,7 +5,7 @@ namespace Maho.Syntax;
 /// <summary>
 /// Represents a literal macro declaration (e.g. `literal s(int V) => Duration.FromSeconds(V);`).
 /// </summary>
-internal sealed class LiteralMacroDeclaration : SyntaxNode
+internal sealed class LiteralMacroDeclaration : CompositeSyntaxNode
 {
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }
     public IReadOnlyList<Token> Modifiers { get; }

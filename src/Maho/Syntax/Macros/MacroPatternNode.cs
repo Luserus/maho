@@ -10,7 +10,7 @@ internal enum MacroRepeatKind : byte
 }
 
 /// <summary> Base node for structured declarative macro pattern matchers. </summary>
-internal abstract class MacroPatternNode : SyntaxNode
+internal abstract class MacroPatternNode : CompositeSyntaxNode
 {
 }
 

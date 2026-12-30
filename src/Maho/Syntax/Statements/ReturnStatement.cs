@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Return statement with an optional value expression. </summary>
-internal sealed class ReturnStatement : SyntaxNode
+internal sealed class ReturnStatement : CompositeSyntaxNode
 {
     /// <summary> The return keyword token. </summary>
     public Token Keyword { get; }

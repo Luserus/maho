@@ -782,32 +782,68 @@ internal sealed partial class ExpressionResolutionPass
                             context.ResolvedTree.AddReference(variantPat, vHandle);
                             if (variantPat.SubPatterns is { } subPatterns)
                             {
-                                for (int i = 0; i < subPatterns.Count && i < v.Parameters.Count; i++)
+                                if (v.VariantKind != EnumVariantKind.Tuple)
                                 {
-                                    if (context.GetParameterSymbol(v.Parameters[i]) is { } pSym)
+                                    context.Diagnostics.ReportInvalidVariantPatternShape(
+                                        variantPat.GetSpan() ?? default,
+                                        $"variant '{v.Name.Text}' is not a tuple variant and cannot be matched with positional payload patterns",
+                                        source);
+                                }
+                                else if (subPatterns.Count != v.Parameters.Count)
+                                {
+                                    context.Diagnostics.ReportInvalidVariantPatternShape(
+                                        variantPat.GetSpan() ?? default,
+                                        $"pattern for variant '{v.Name.Text}' expects {v.Parameters.Count} payload argument(s), but {subPatterns.Count} were provided",
+                                        source);
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < subPatterns.Count; i++)
                                     {
-                                        var payloadType = governingSubst is { Count: > 0 }
-                                            ? SubstituteTypeRef(pSym.Type, governingSubst)
-                                            : pSym.Type;
-                                        BindPatternVariableType(subPatterns[i], armScope, payloadType, containingFunction);
+                                        if (context.GetParameterSymbol(v.Parameters[i]) is { } pSym)
+                                        {
+                                            var payloadType = governingSubst is { Count: > 0 }
+                                                ? SubstituteTypeRef(pSym.Type, governingSubst)
+                                                : pSym.Type;
+                                            BindPatternVariableType(subPatterns[i], armScope, payloadType, containingFunction);
+                                        }
                                     }
                                 }
                             }
                             if (variantPat.FieldPatterns is { } fieldPatterns)
                             {
-                                foreach (var fp in fieldPatterns)
+                                if (v.VariantKind != EnumVariantKind.Struct)
                                 {
-                                    var fieldPart = context.GetScopedSymbolName(fp.FieldName).Last;
-                                    foreach (var fh in v.Fields)
+                                    context.Diagnostics.ReportInvalidVariantPatternShape(
+                                        variantPat.GetSpan() ?? default,
+                                        $"variant '{v.Name.Text}' is not a struct variant and cannot be matched with field patterns",
+                                        source);
+                                }
+                                else
+                                {
+                                    foreach (var fp in fieldPatterns)
                                     {
-                                        if (context.GetFieldSymbol(fh) is { } fieldSym && fieldSym.Name.MatchesName(fieldPart))
+                                        var fieldPart = context.GetScopedSymbolName(fp.FieldName).Last;
+                                        bool matchedField = false;
+                                        foreach (var fh in v.Fields)
                                         {
-                                            context.ResolvedTree.AddReference(fp.FieldName, fh);
-                                            var fieldType = governingSubst is { Count: > 0 }
-                                                ? SubstituteTypeRef(fieldSym.Type, governingSubst)
-                                                : fieldSym.Type;
-                                            BindPatternVariableType(fp.Pattern, armScope, fieldType, containingFunction);
-                                            break;
+                                            if (context.GetFieldSymbol(fh) is { } fieldSym && fieldSym.Name.MatchesName(fieldPart))
+                                            {
+                                                matchedField = true;
+                                                context.ResolvedTree.AddReference(fp.FieldName, fh);
+                                                var fieldType = governingSubst is { Count: > 0 }
+                                                    ? SubstituteTypeRef(fieldSym.Type, governingSubst)
+                                                    : fieldSym.Type;
+                                                BindPatternVariableType(fp.Pattern, armScope, fieldType, containingFunction);
+                                                break;
+                                            }
+                                        }
+                                        if (!matchedField)
+                                        {
+                                            context.Diagnostics.ReportInvalidVariantPatternShape(
+                                                fp.FieldName.GetSpan() ?? fp.GetSpan() ?? default,
+                                                $"struct variant '{v.Name.Text}' does not contain a field named '{fieldPart.Text}'",
+                                                source);
                                         }
                                     }
                                 }
@@ -851,14 +887,20 @@ internal sealed partial class ExpressionResolutionPass
                             : matchedUv.Type;
                         matchedTypes.Add(payloadType);
 
-                        if (variantPat.SubPatterns is { } subPatterns)
+                        if (variantPat.FieldPatterns is not null)
+                        {
+                            context.Diagnostics.ReportInvalidVariantPatternShape(
+                                variantPat.GetSpan() ?? default,
+                                $"union variant '{matchedUv.Name.Text}' cannot be matched with struct field patterns",
+                                source);
+                        }
+                        else if (variantPat.SubPatterns is { } subPatterns)
                         {
                             if (subPatterns.Count > 1)
                             {
-                                context.Diagnostics.ReportInvalidPatternForSumType(
+                                context.Diagnostics.ReportInvalidVariantPatternShape(
                                     variantPat.GetSpan() ?? default,
-                                    variantPart.Text,
-                                    (sumTypeSym as Symbol)?.Name.ToString() ?? "Union",
+                                    $"pattern for union variant '{matchedUv.Name.Text}' expects at most 1 payload argument, but {subPatterns.Count} were provided",
                                     source);
                             }
                             else if (subPatterns.Count == 1)

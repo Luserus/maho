@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Declaration node for a macro definition ('macro $Name { ... }'). </summary>
-internal sealed class MacroDeclaration : SyntaxNode
+internal sealed class MacroDeclaration : CompositeSyntaxNode
 {
     /// <summary> Attributes applied to the macro. </summary>
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }

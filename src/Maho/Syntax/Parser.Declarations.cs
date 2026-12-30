@@ -428,6 +428,7 @@ internal sealed partial class Parser
                 var fields = new List<MemberFieldDeclaration>();
                 while (CurrentToken.Kind is not TokenKind.RightBrace and not TokenKind.EndToken)
                 {
+                    int fieldStart = current;
                     var fieldAttrs = ParseAttributeLists();
                     var fieldModifiers = ParseModifiers();
                     var fieldName = ParseNamedSyntax(validateDeclarationName: true);
@@ -435,6 +436,8 @@ internal sealed partial class Parser
                     var fieldType = ParseTypeSyntax();
                     var semicolon = ExpectToken(TokenKind.Semicolon, ";", "after struct variant field");
                     fields.Add(new MemberFieldDeclaration(new VariableDeclaration(fieldAttrs, fieldModifiers, fieldType, new VariableDeclarator(fieldName, null), colonToken: fieldColon), semicolon));
+                    if (current == fieldStart && CurrentToken.Kind is not TokenKind.EndToken)
+                        Consume();
                 }
                 var closeVariantBrace = ExpectToken(TokenKind.RightBrace, "'}'", "to close struct variant body");
                 Token? equalsToken = null;

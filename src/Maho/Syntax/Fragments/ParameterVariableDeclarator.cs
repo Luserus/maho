@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Parameter declarator containing modifiers, type, and identifier. </summary>
-internal sealed class ParameterVariableDeclarator : SyntaxNode
+internal sealed class ParameterVariableDeclarator : CompositeSyntaxNode
 {
     /// <summary> Parameter modifiers. </summary>
     public IReadOnlyList<Token> Modifiers { get; }

@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Represents a single parameter within a macro pattern, such as '$item: expr' or '$rest: expr...'. </summary>
-internal sealed class MacroPatternParameter : SyntaxNode
+internal sealed class MacroPatternParameter : CompositeSyntaxNode
 {
     /// <summary> The '$' symbol token if this is a named parameter. </summary>
     public Token? DollarToken { get; }

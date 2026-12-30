@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary>Declares a type alias or associated type with optional attributes, modifiers, generic parameters, and constraints.</summary>
-internal sealed class AliasDeclaration : SyntaxNode
+internal sealed class AliasDeclaration : CompositeSyntaxNode
 {
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }
     public IReadOnlyList<Token> Modifiers { get; }

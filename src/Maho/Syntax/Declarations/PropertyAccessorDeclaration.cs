@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> One accessor declared inside a property body. </summary>
-internal sealed class PropertyAccessorDeclaration : SyntaxNode
+internal sealed class PropertyAccessorDeclaration : CompositeSyntaxNode
 {
     /// <summary> Attributes attached directly to the accessor. </summary>
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }

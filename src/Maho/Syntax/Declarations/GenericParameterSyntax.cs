@@ -11,7 +11,7 @@ internal enum GenericParameterVariance : byte
 }
 
 /// <summary>One declared generic parameter, optionally variadic or constrained to a compile-time value kind.</summary>
-internal sealed class GenericParameterSyntax : SyntaxNode
+internal sealed class GenericParameterSyntax : CompositeSyntaxNode
 {
     public Token? VarianceToken { get; }
     public GenericParameterVariance Variance { get; }

@@ -7,7 +7,7 @@ namespace Maho.Syntax;
 /// Parsed function signature, representing:
 ///   [premodifiers] func identifier&lt;TParams&gt;(params) [postmodifiers] -&gt; ReturnType [clauses]
 /// </summary>
-internal sealed class FunctionSignature : SyntaxNode
+internal sealed class FunctionSignature : CompositeSyntaxNode
 {
     /// <summary> Modifiers appearing before the 'func' keyword. </summary>
     public IReadOnlyList<Token> PreModifiers { get; }

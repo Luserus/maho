@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Represents one element in a tuple type, consisting of a type and an optional element name. </summary>
-internal sealed class TupleTypeElement : SyntaxNode
+internal sealed class TupleTypeElement : CompositeSyntaxNode
 {
     /// <summary> Optional identifier name for this tuple element. </summary>
     public Token? Name { get; }

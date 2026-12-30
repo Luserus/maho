@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Represents an extension declaration extending an existing type. </summary>
-internal sealed class ExtensionDeclaration : SyntaxNode
+internal sealed class ExtensionDeclaration : CompositeSyntaxNode
 {
     /// <summary> Attributes attached to the extension declaration. </summary>
     public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }

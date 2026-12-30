@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Throw statement with an optional thrown expression. </summary>
-internal sealed class ThrowStatement : SyntaxNode
+internal sealed class ThrowStatement : CompositeSyntaxNode
 {
     /// <summary> The throw keyword token. </summary>
     public Token Keyword { get; }

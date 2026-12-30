@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Represents a single arm of a macro definition: '(pattern) => template;' or '{ template }'. </summary>
-internal sealed class MacroArmSyntax : SyntaxNode
+internal sealed class MacroArmSyntax : CompositeSyntaxNode
 {
     /// <summary> The parameter pattern matched by this arm, or null if parameterless. </summary>
     public MacroPatternSyntax? Pattern { get; }

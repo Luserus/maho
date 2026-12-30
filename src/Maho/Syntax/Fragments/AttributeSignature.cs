@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace Maho.Syntax;
 
-internal sealed class AttributeSignature : SyntaxNode
+internal sealed class AttributeSignature : CompositeSyntaxNode
 {
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }
     public IReadOnlyList<Token> Modifiers { get; }

@@ -1,6 +1,6 @@
 namespace Maho.Syntax;
 
-internal sealed class TypeConstraintClause : SyntaxNode
+internal sealed class TypeConstraintClause : CompositeSyntaxNode
 {
     public Token Keyword { get; }
     public SimpleName? GenericParameter { get; }

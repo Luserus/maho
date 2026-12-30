@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Base initializer invocation such as <c>BaseType(arg1, arg2)</c>. </summary>
-internal sealed class BaseInitializer : SyntaxNode
+internal sealed class BaseInitializer : CompositeSyntaxNode
 {
     public TypeSyntax BaseType { get; }
     public Token OpenParen { get; }

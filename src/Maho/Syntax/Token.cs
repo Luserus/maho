@@ -15,13 +15,17 @@ internal class Token : SyntaxNode
     internal const int MaxPackedTriviaStart = TriviaStartMask;
     internal const int MaxPackedTriviaLength = TriviaLenMask;
 
-    // 48-byte hot layout on 64-bit: 16B header + 8B Source + 8B Span + 8B triviaRanges + 4B kind/matching/flags + 4B pad.
+    // 48-byte hot layout on 64-bit (fieldless SyntaxNode base): 16B header + 8B Source + 8B Span + 8B triviaRanges + 4B kind/matching/flags + 4B pad.
     private readonly ulong triviaRanges;
     private byte kindByte;
     private readonly MatchingKeywordKind matchingKind;
     private readonly byte flags;
 
     internal SourceText Source { get; }
+    /// <inheritdoc />
+    public override TextSpan? GetSpan() => Span;
+    /// <inheritdoc />
+    public override SourceText? GetSource() => Source;
     internal virtual string? CustomValue => null;
     internal virtual byte[]? CustomBytes => null;
     /// <summary> Decoded UTF-16 string value of the token (materialized on demand for display/diagnostics). </summary>

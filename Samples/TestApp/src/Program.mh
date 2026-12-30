@@ -3,7 +3,3 @@ using Std;
 
 
 RunReflectionTestsAndBench();
-
-const num = 5;
-let local = 2;
-let buf: Array<UInt8, num> = [123] with( unsafe { Memory.Uninit() });

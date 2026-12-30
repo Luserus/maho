@@ -4,7 +4,7 @@ namespace Maho.Syntax;
 /// A parameter in a lambda expression, with an identifier and an optional type annotation.
 /// Examples: <c>x</c>, or <c>x: T</c>.
 /// </summary>
-internal sealed class LambdaParameterSyntax : SyntaxNode
+internal sealed class LambdaParameterSyntax : CompositeSyntaxNode
 {
     public NamedSyntax Identifier { get; }
     public Token? ColonToken { get; }

@@ -187,6 +187,12 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"'{patternName}' does not belong to sum type '{sumTypeName}'", source)
             .Report();
 
+    /// <summary> Reports a pattern whose payload kind, arity, or field names do not match the declared variant. </summary>
+    public void ReportInvalidVariantPatternShape(TextSpan span, string message, SourceText? source = null) =>
+        BuildError("MH0607", message, span, source)
+            .WithPrimaryLabel(span, message, source)
+            .Report();
+
     /// <summary> Reports invocation of an ordinary method on an untagged sum type receiver. </summary>
     public void ReportUntaggedMethodMismatch(TextSpan span, string methodName, string sumTypeName, SourceText? source = null) =>
         BuildError("MH0608", $"cannot invoke ordinary instance method '{methodName}' on untagged sum type '{sumTypeName}'", span, source)

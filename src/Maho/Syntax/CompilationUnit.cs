@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Root syntax node for one parsed source file. </summary>
-internal sealed class CompilationUnit : SyntaxNode
+internal sealed class CompilationUnit : CompositeSyntaxNode
 {
     /// <summary> File-level directives that configure analysis or import namespaces for this compilation unit. </summary>
     public IReadOnlyList<Directive> Directives { get; }

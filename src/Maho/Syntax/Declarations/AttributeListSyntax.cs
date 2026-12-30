@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> One bracketed list of attribute applications attached to a declaration or module. </summary>
-internal sealed class AttributeListSyntax : SyntaxNode
+internal sealed class AttributeListSyntax : CompositeSyntaxNode
 {
     /// <summary> Opening bracket token. </summary>
     public Token OpenBracket { get; }

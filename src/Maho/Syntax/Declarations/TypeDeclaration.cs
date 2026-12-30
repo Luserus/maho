@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Base type for type declarations that can appear at top level or inside a type body. </summary>
-internal sealed class TypeDeclaration : SyntaxNode
+internal sealed class TypeDeclaration : CompositeSyntaxNode
 {
     /// <summary> Attributes attached to the type declaration. </summary>
     public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }

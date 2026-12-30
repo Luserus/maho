@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Type initializer enclosed in braces. </summary>
-internal sealed class TypeInitializer : SyntaxNode
+internal sealed class TypeInitializer : CompositeSyntaxNode
 {
     /// <summary> Opening brace token. </summary>
     public Token LeftBrace { get; }

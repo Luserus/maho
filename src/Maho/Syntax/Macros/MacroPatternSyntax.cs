@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Represents a pattern matching arm's delimited pattern: <c>($a: expr, $b: type)</c> or <c>[...]</c>. </summary>
-internal sealed class MacroPatternSyntax : SyntaxNode
+internal sealed class MacroPatternSyntax : CompositeSyntaxNode
 {
     /// <summary> The opening delimiter token ('(', '[', or '{'). </summary>
     public Token? LeftParen { get; }

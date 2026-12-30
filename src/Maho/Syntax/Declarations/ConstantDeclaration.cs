@@ -5,7 +5,7 @@ namespace Maho.Syntax;
 /// <summary>
 /// Parsed constant declaration (<c>const Identifier [: Type]? = Expression;</c>).
 /// </summary>
-internal sealed class ConstantDeclaration : SyntaxNode
+internal sealed class ConstantDeclaration : CompositeSyntaxNode
 {
     public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }
     public IReadOnlyList<Token> Modifiers { get; }

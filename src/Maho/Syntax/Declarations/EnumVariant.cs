@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace Maho.Syntax;
 
-internal abstract class EnumVariant : SyntaxNode
+internal abstract class EnumVariant : CompositeSyntaxNode
 {
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }
     public NamedSyntax Name { get; }

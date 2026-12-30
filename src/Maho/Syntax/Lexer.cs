@@ -27,7 +27,7 @@ internal sealed partial class Lexer
         text = sourceText;
         diagnostics = diagnosticsManager;
         tokenBuilder = new TokenStreamBuilder(Math.Max(64, sourceText.Length / 4));
-        fileTrivia = new List<SyntaxTrivia>(Math.Max(32, sourceText.Length / 8));
+        fileTrivia = [with(Math.Max(32, sourceText.Length / 8))];
     }
 
     /// <summary> Lexes the UTF-8 source buffer into tokens with trivia. </summary>

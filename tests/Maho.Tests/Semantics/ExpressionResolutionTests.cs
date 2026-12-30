@@ -1608,4 +1608,75 @@ public sealed partial class ExpressionResolutionTests
 
         Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
+
+    [Fact]
+    public void MatchArm_EnumVariantBareNameAllowed_MismatchedPayloadRejected()
+    {
+        var ok = CompilerTestBed.CompileWithPrelude("""
+            public enum Shape
+            {
+                Empty,
+                One(a: int32),
+                Pair(a: int32, b: int32),
+                Rect { w: int32; h: int32; };
+            }
+
+            public func Classify(s: Shape) -> int32 => match (s)
+            {
+                Empty => 0,
+                One => 1,
+                Pair => 2,
+                Rect => 3
+            };
+
+            public func ClassifyExplicit(s: Shape) -> int32 => match (s)
+            {
+                Empty => 0,
+                One(_) => 1,
+                Pair(_, _) => 2,
+                Rect { w, } => w
+            };
+            """);
+        Assert.False(ok.HasErrors, string.Join("; ", ok.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var bad = CompilerTestBed.CompileWithPrelude("""
+            public enum Shape
+            {
+                Empty,
+                One(a: int32),
+                Pair(a: int32, b: int32),
+                Rect { w: int32; h: int32; };
+            }
+
+            public func BadArity(s: Shape) -> int32 => match (s)
+            {
+                Empty(_) => 0,
+                One(_, _) => 1,
+                Pair(_) => 2,
+                Rect { bogus, } => 3
+            };
+            """);
+        Assert.True(bad.HasErrors);
+        Assert.Equal(4, bad.Diagnostics.Count(d => d.Code == "MH0607"));
+    }
+
+    [Fact]
+    public void MatchArm_EnumVariantWrongPatternKind_ReportsMH0607()
+    {
+        var bad = CompilerTestBed.CompileWithPrelude("""
+            public enum Shape
+            {
+                One(a: int32),
+                Rect { w: int32; h: int32; };
+            }
+
+            public func BadKind(s: Shape) -> int32 => match (s)
+            {
+                One { a, } => a,
+                Rect(_) => 1
+            };
+            """);
+        Assert.True(bad.HasErrors);
+        Assert.Equal(2, bad.Diagnostics.Count(d => d.Code == "MH0607"));
+    }
 }
