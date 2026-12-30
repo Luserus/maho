@@ -1,0 +1,8 @@
+namespace Std;
+
+public unsealed struct Exception : Throwable
+{
+
+}
+
+public struct UnwrapException : Exception;

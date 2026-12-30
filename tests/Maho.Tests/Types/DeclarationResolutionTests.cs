@@ -28,14 +28,14 @@ public sealed partial class DeclarationResolutionTests
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
         TypeSymbol value = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Value");
-        var valueHandle = ResolutionContext.GetHandle(value);
+        var valueHandle = ResolutionContext.FindHandleInScope(value);
         ProductTypeSymbol container = Assert.IsType<ProductTypeSymbol>(Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Container"));
 
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(container.BaseTypes));
-        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FieldSymbols).Type);
+        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FieldSymbols, f => !f.Name.Text.StartsWith('<')).Type);
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.PropertySymbols).Type);
-        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.MethodSymbols).ReturnType);
-        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FunctionSymbols).ReturnType);
+        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FunctionSymbols, static m => !m.IsFreeFunction).ReturnType);
+        Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.FunctionSymbols, static f => f.IsFreeFunction).ReturnType);
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.GlobalVariableSymbols).Type);
         Assert.All(context.ParameterSymbols.Where(p => !p.IsReceiver), parameter => Assert.Equal(TypeRef.Resolved(valueHandle), parameter.Type));
         Assert.Equal(TypeRef.Resolved(valueHandle), Assert.Single(context.LocalVariableSymbols).Type);
@@ -102,38 +102,38 @@ public sealed partial class DeclarationResolutionTests
         TypeSymbol generic = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Generic");
         TypeSymbol constraint = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Constraint");
 
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(plain)), direct.Target);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(generic)), specialized.Target);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(generic)), projected.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(plain)), direct.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(generic)), specialized.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(generic)), projected.Target);
         Assert.True(projected.HasCompatibleConstraints);
         Assert.Single(projected.GenericParameters);
-        GenericParameterSymbol projectedParameter = context.GenericParameterSymbols[projected.GenericParameters[0].ID];
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(constraint)), Assert.Single(projectedParameter.Constraints));
+        GenericParameterSymbol projectedParameter = context.GenericParameterSymbols[projected.GenericParameters[0].RowIndex];
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(constraint)), Assert.Single(projectedParameter.Constraints));
         Assert.False(invalid.HasCompatibleConstraints);
         Assert.Equal(TypeRef.Error, invalid.Target);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(type)), mixed.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(type)), mixed.Target);
         Assert.Single(mixed.GenericParameters);
 
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(direct)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "direct").Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(specialized)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "specialized").Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(projected)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "projected").Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(mixed)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "mixed").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(direct)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "direct").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(specialized)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "specialized").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(projected)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "projected").Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(mixed)), Assert.Single(context.GlobalVariableSymbols, static symbol => symbol.Name.ToString() == "mixed").Type);
 
         TopLevelAliasDeclaration directSyntax = Assert.IsType<TopLevelAliasDeclaration>(root.Members[1]);
         TopLevelAliasDeclaration specializedSyntax = Assert.IsType<TopLevelAliasDeclaration>(root.Members[2]);
         TopLevelAliasDeclaration projectedSyntax = Assert.IsType<TopLevelAliasDeclaration>(root.Members[3]);
-        AssertReference(context, directSyntax.Alias.Target!, ResolutionContext.GetHandle(plain));
+        AssertReference(context, directSyntax.Alias.Target!, ResolutionContext.FindHandleInScope(plain));
         GenericType specializedTarget = Assert.IsType<GenericType>(Assert.IsType<QualifiedType>(specializedSyntax.Alias.Target).Right);
-        AssertReference(context, specializedTarget, ResolutionContext.GetHandle(generic));
-        AssertReference(context, Assert.Single(specializedTarget.GenericArguments), ResolutionContext.GetHandle(Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32")));
+        AssertReference(context, specializedTarget, ResolutionContext.FindHandleInScope(generic));
+        AssertReference(context, Assert.Single(specializedTarget.GenericArguments), ResolutionContext.FindHandleInScope(Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32")));
         GenericType projectedTarget = Assert.IsType<GenericType>(Assert.IsType<QualifiedType>(projectedSyntax.Alias.Target).Right);
-        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(Assert.Single(projectedTarget.GenericArguments)).Expression, ResolutionContext.GetHandle(projectedParameter));
+        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(Assert.Single(projectedTarget.GenericArguments)).Expression, ResolutionContext.FindHandleInScope(projectedParameter));
 
         TopLevelAliasDeclaration mixedSyntax = Assert.IsType<TopLevelAliasDeclaration>(root.Members[5]);
         GenericType mixedTarget = Assert.IsType<GenericType>(Assert.IsType<QualifiedType>(mixedSyntax.Alias.Target).Right);
-        AssertReference(context, mixedTarget, ResolutionContext.GetHandle(type));
-        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(mixedTarget.GenericArguments[0]).Expression, ResolutionContext.GetHandle(context.GenericParameterSymbols[mixed.GenericParameters[0].ID]));
-        AssertReference(context, mixedTarget.GenericArguments[1], ResolutionContext.GetHandle(Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32")));
+        AssertReference(context, mixedTarget, ResolutionContext.FindHandleInScope(type));
+        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(mixedTarget.GenericArguments[0]).Expression, ResolutionContext.FindHandleInScope(context.GenericParameterSymbols[mixed.GenericParameters[0].RowIndex]));
+        AssertReference(context, mixedTarget.GenericArguments[1], ResolutionContext.FindHandleInScope(Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32")));
     }
 
     [Fact]
@@ -166,11 +166,11 @@ public sealed partial class DeclarationResolutionTests
         LocalReturnStatement result = Assert.IsType<LocalReturnStatement>(body.Locals[3]);
 
         CallExpression call = Assert.IsType<CallExpression>(localDeclaration.Declaration.Declarator.Initializer?.Initializer);
-        AssertReference(context, Assert.IsType<IdentifierNameExpression>(call.Callee), ResolutionContext.GetHandle(identity));
-        AssertReference(context, Assert.IsType<IdentifierNameExpression>(Assert.Single(call.Arguments)), ResolutionContext.GetHandle(parameter));
-        AssertReference(context, branch, ResolutionContext.GetHandle(label));
-        AssertReference(context, Assert.IsType<IdentifierNameExpression>(result.Statement.Expression), ResolutionContext.GetHandle(local));
-        Assert.Equal(ResolutionContext.GetHandle(function), label.ContainingFunction);
+        AssertReference(context, Assert.IsType<IdentifierNameExpression>(call.Callee), ResolutionContext.FindHandleInScope(identity));
+        AssertReference(context, Assert.IsType<IdentifierNameExpression>(Assert.Single(call.Arguments)), ResolutionContext.FindHandleInScope(parameter));
+        AssertReference(context, branch, ResolutionContext.FindHandleInScope(label));
+        AssertReference(context, Assert.IsType<IdentifierNameExpression>(result.Statement.Expression), ResolutionContext.FindHandleInScope(local));
+        Assert.Equal(ResolutionContext.FindHandleInScope(function), label.ContainingFunction);
     }
 
     [Fact]
@@ -188,11 +188,11 @@ public sealed partial class DeclarationResolutionTests
         TypeSymbol example = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Example");
         Assert.Equal(5, example.GenericParameters.Count);
 
-        GenericParameterSymbol type = context.GenericParameterSymbols[example.GenericParameters[0].ID];
-        GenericParameterSymbol integer = context.GenericParameterSymbols[example.GenericParameters[1].ID];
-        GenericParameterSymbol floating = context.GenericParameterSymbols[example.GenericParameters[2].ID];
-        GenericParameterSymbol constant = context.GenericParameterSymbols[example.GenericParameters[3].ID];
-        GenericParameterSymbol variadic = context.GenericParameterSymbols[example.GenericParameters[4].ID];
+        GenericParameterSymbol type = context.GenericParameterSymbols[example.GenericParameters[0].RowIndex];
+        GenericParameterSymbol integer = context.GenericParameterSymbols[example.GenericParameters[1].RowIndex];
+        GenericParameterSymbol floating = context.GenericParameterSymbols[example.GenericParameters[2].RowIndex];
+        GenericParameterSymbol constant = context.GenericParameterSymbols[example.GenericParameters[3].RowIndex];
+        GenericParameterSymbol variadic = context.GenericParameterSymbols[example.GenericParameters[4].RowIndex];
         TypeSymbol layout = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Layout");
         TypeSymbol int32 = Assert.Single(context.TypeSymbols, static symbol => symbol.Name.ToString() == "Int32");
 
@@ -200,20 +200,20 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(GenericParameterKind.Integer, integer.ParameterKind);
         Assert.Equal(GenericParameterKind.Float, floating.ParameterKind);
         Assert.Equal(GenericParameterKind.Constant, constant.ParameterKind);
-        Assert.Equal(ResolutionContext.GetHandle(int32), constant.ConstantType.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(int32), constant.ConstantType.Handle);
         Assert.True(variadic.IsVariadic);
-        Assert.Equal(ResolutionContext.GetHandle(layout), Assert.Single(type.Constraints).Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(layout), Assert.Single(type.Constraints).Handle);
 
         TopLevelTypeDeclaration syntax = Assert.IsType<TopLevelTypeDeclaration>(root.Members[1]);
         TypeConstraintClause constraint = Assert.Single(syntax.Type.Constraints);
         GenericName name = Assert.IsType<GenericName>(syntax.Type.Name);
-        AssertReference(context, name.GenericParameters[0], ResolutionContext.GetHandle(type));
-        AssertReference(context, name.GenericParameters[1], ResolutionContext.GetHandle(integer));
-        AssertReference(context, name.GenericParameters[2], ResolutionContext.GetHandle(floating));
-        AssertReference(context, name.GenericParameters[3], ResolutionContext.GetHandle(constant));
-        AssertReference(context, name.GenericParameters[4], ResolutionContext.GetHandle(variadic));
-        AssertReference(context, constraint.GenericParameter, ResolutionContext.GetHandle(type));
-        AssertReference(context, Assert.IsType<TypeTypeConstraint>(Assert.Single(constraint.Constraints)).Type, ResolutionContext.GetHandle(layout));
+        AssertReference(context, name.GenericParameters[0], ResolutionContext.FindHandleInScope(type));
+        AssertReference(context, name.GenericParameters[1], ResolutionContext.FindHandleInScope(integer));
+        AssertReference(context, name.GenericParameters[2], ResolutionContext.FindHandleInScope(floating));
+        AssertReference(context, name.GenericParameters[3], ResolutionContext.FindHandleInScope(constant));
+        AssertReference(context, name.GenericParameters[4], ResolutionContext.FindHandleInScope(variadic));
+        AssertReference(context, constraint.GenericParameter!, ResolutionContext.FindHandleInScope(type));
+        AssertReference(context, Assert.IsType<TypeTypeConstraint>(Assert.Single(constraint.Constraints)).Type, ResolutionContext.FindHandleInScope(layout));
     }
 
     [Fact]
@@ -252,16 +252,16 @@ public sealed partial class DeclarationResolutionTests
         GenericType type = Assert.IsType<GenericType>(declaration.Declaration.Type);
         GenericType namedType = Assert.IsType<GenericType>(namedDeclaration.Declaration.Type);
 
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(myType)), value.Type);
-        AssertReference(context, type, ResolutionContext.GetHandle(myType));
-        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(type.GenericArguments[0]).Expression, ResolutionContext.GetHandle(int32));
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(myType)), value.Type);
+        AssertReference(context, type, ResolutionContext.FindHandleInScope(myType));
+        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(type.GenericArguments[0]).Expression, ResolutionContext.FindHandleInScope(int32));
         LiteralGenericArgument literal = Assert.IsType<LiteralGenericArgument>(type.GenericArguments[1]);
         Assert.Equal("100", literal.Literal.Value);
         Assert.False(context.ResolvedTree.TryGetReference(literal, out _));
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(myType)), namedValue.Type);
-        AssertReference(context, namedType, ResolutionContext.GetHandle(myType));
-        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(namedType.GenericArguments[0]).Expression, ResolutionContext.GetHandle(int32));
-        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(namedType.GenericArguments[1]).Expression, ResolutionContext.GetHandle(count));
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(myType)), namedValue.Type);
+        AssertReference(context, namedType, ResolutionContext.FindHandleInScope(myType));
+        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(namedType.GenericArguments[0]).Expression, ResolutionContext.FindHandleInScope(int32));
+        AssertReference(context, Assert.IsType<NamedExpressionGenericArgument>(namedType.GenericArguments[1]).Expression, ResolutionContext.FindHandleInScope(count));
     }
 
     [Fact]
@@ -289,15 +289,12 @@ public sealed partial class DeclarationResolutionTests
 
         Assert.Equal(["firstGlobal", "secondGlobal"], context.GlobalVariableSymbols.Select(static symbol => symbol.Name.ToString()).Order());
         Assert.Equal(["firstField", "secondField"], context.FieldSymbols.Select(static symbol => symbol.Name.ToString()).Order());
-        var method = Assert.Single(context.MethodSymbols);
+        var method = Assert.Single(context.FunctionSymbols, static m => !m.IsFreeFunction);
         Assert.Equal(2, method.LocalVariables.Count);
         Assert.Equal("firstLocal", method[0].Name.ToString());
         Assert.Equal("secondLocal", method[1].Name.ToString());
-        Assert.Equal((SymbolID)0, method[0].ID);
-        Assert.Equal((SymbolID)1, method[1].ID);
         Assert.Same(method.LocalVariables[0], method[0]);
         Assert.Same(method.LocalVariables[1], method[1]);
-        Assert.Same(method[0], method[method[0].ID]);
     }
 
     [Fact]
@@ -349,9 +346,9 @@ public sealed partial class DeclarationResolutionTests
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
         Assert.Equal(TypeRef.Error, Assert.Single(context.GlobalVariableSymbols).Type);
-        Assert.Equal(TypeRef.Error, Assert.Single(context.FieldSymbols).Type);
+        Assert.Equal(TypeRef.Error, Assert.Single(context.FieldSymbols, f => !f.Name.Text.StartsWith('<')).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.PropertySymbols).Type);
-        Assert.Equal(TypeRef.Error, Assert.Single(context.MethodSymbols).ReturnType);
+        Assert.Equal(TypeRef.Error, Assert.Single(context.FunctionSymbols, static m => !m.IsFreeFunction).ReturnType);
         Assert.Equal(TypeRef.Error, Assert.Single(context.ParameterSymbols, static p => !p.IsReceiver).Type);
         Assert.Equal(TypeRef.Error, Assert.Single(context.LocalVariableSymbols).Type);
 
@@ -390,8 +387,8 @@ public sealed partial class DeclarationResolutionTests
     [Fact]
     public void TypeRef_EqualityAndOperators()
     {
-        var handle1 = (SymbolKind.Type, new SymbolID(1));
-        var handle2 = (SymbolKind.Type, new SymbolID(2));
+        var handle1 = new SymbolHandle(SymbolKind.Type, 1);
+        var handle2 = new SymbolHandle(SymbolKind.Type, 2);
 
         TypeRef res1 = TypeRef.Resolved(handle1);
         TypeRef res1Duplicate = TypeRef.Resolved(handle1);
@@ -459,16 +456,16 @@ public sealed partial class DeclarationResolutionTests
         AliasSymbol concreteAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ConcreteAlias");
         AliasSymbol chainedAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ChainedAlias");
 
-        var baseAliasHandle = ResolutionContext.GetHandle(baseAlias);
-        var secondaryAliasHandle = ResolutionContext.GetHandle(secondaryAlias);
-        var concreteAliasHandle = ResolutionContext.GetHandle(concreteAlias);
-        var chainedAliasHandle = ResolutionContext.GetHandle(chainedAlias);
+        var baseAliasHandle = ResolutionContext.FindHandleInScope(baseAlias);
+        var secondaryAliasHandle = ResolutionContext.FindHandleInScope(secondaryAlias);
+        var concreteAliasHandle = ResolutionContext.FindHandleInScope(concreteAlias);
+        var chainedAliasHandle = ResolutionContext.FindHandleInScope(chainedAlias);
 
         TypeSymbol derived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "Derived");
         TypeSymbol multiDerived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "MultiDerived");
         TypeSymbol genericDerived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "GenericDerived");
         TypeSymbol chainedDerived = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "ChainedDerived");
-        NestedTypeSymbol nested = Assert.Single(context.NestedTypeSymbols, static s => s.Name.ToString() == "Nested");
+        TypeSymbol nested = Assert.Single(context.TypeSymbols, static s => s.IsNested && s.Name.ToString() == "Nested");
 
         // Verify TypeRef resolution for base types
         Assert.Equal(TypeRef.Resolved(baseAliasHandle), Assert.Single(derived.BaseTypes));
@@ -533,37 +530,37 @@ public sealed partial class DeclarationResolutionTests
         AliasSymbol secondaryAlias = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "SecondaryAlias");
         AliasSymbol projected = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "Projected");
 
-        var constraintAliasHandle = ResolutionContext.GetHandle(constraintAlias);
-        var secondaryAliasHandle = ResolutionContext.GetHandle(secondaryAlias);
+        var constraintAliasHandle = ResolutionContext.FindHandleInScope(constraintAlias);
+        var secondaryAliasHandle = ResolutionContext.FindHandleInScope(secondaryAlias);
 
         // Type generic parameter constraint
         TypeSymbol genericType = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "GenericType");
-        GenericParameterSymbol typeParam = context.GenericParameterSymbols[genericType.GenericParameters[0].ID];
+        GenericParameterSymbol typeParam = context.GenericParameterSymbols[genericType.GenericParameters[0].RowIndex];
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), Assert.Single(typeParam.Constraints));
         Assert.True(typeParam.Constraints[0].IsResolved);
 
         // Multi constraint generic parameter
         TypeSymbol multiConstraintType = Assert.Single(context.TypeSymbols, static s => s.Name.ToString() == "MultiConstraintType");
-        GenericParameterSymbol multiParam = context.GenericParameterSymbols[multiConstraintType.GenericParameters[0].ID];
+        GenericParameterSymbol multiParam = context.GenericParameterSymbols[multiConstraintType.GenericParameters[0].RowIndex];
         Assert.Equal(2, multiParam.Constraints.Count);
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), multiParam.Constraints[0]);
         Assert.Equal(TypeRef.Resolved(secondaryAliasHandle), multiParam.Constraints[1]);
 
         // Method generic parameter constraint
-        MethodSymbol method = Assert.Single(context.MethodSymbols, static s => s.Name.ToString() == "Method");
-        GenericParameterSymbol methodParam = context.GenericParameterSymbols[method.GenericParameters[0].ID];
+        FunctionSymbol method = Assert.Single(context.FunctionSymbols, static s => s.Name.ToString() == "Method");
+        GenericParameterSymbol methodParam = context.GenericParameterSymbols[method.GenericParameters[0].RowIndex];
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), Assert.Single(methodParam.Constraints));
 
         // Function generic parameter constraint
         FunctionSymbol function = Assert.Single(context.FunctionSymbols, static s => s.Name.ToString() == "Function");
-        GenericParameterSymbol funcParam = context.GenericParameterSymbols[function.GenericParameters[0].ID];
+        GenericParameterSymbol funcParam = context.GenericParameterSymbols[function.GenericParameters[0].RowIndex];
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), Assert.Single(funcParam.Constraints));
 
         // Alias generic parameter constraint
-        GenericParameterSymbol projectedParam = context.GenericParameterSymbols[projected.GenericParameters[0].ID];
+        GenericParameterSymbol projectedParam = context.GenericParameterSymbols[projected.GenericParameters[0].RowIndex];
         Assert.Equal(TypeRef.Resolved(constraintAliasHandle), Assert.Single(projectedParam.Constraints));
         Assert.True(projected.HasCompatibleConstraints);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(genericType)), projected.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(genericType)), projected.Target);
 
         // Verify syntax references in ResolvedTree
         TopLevelTypeDeclaration genericTypeSyntax = Assert.IsType<TopLevelTypeDeclaration>(root.Members[4]);
@@ -626,19 +623,19 @@ public sealed partial class DeclarationResolutionTests
         AliasSymbol validLeaf = Assert.Single(context.AliasSymbols, static s => s.Name.ToString() == "ValidLeaf");
 
         Assert.True(validDirect.HasCompatibleConstraints);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(generic)), validDirect.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(generic)), validDirect.Target);
 
         Assert.True(validViaAlias.HasCompatibleConstraints);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(generic)), validViaAlias.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(generic)), validViaAlias.Target);
 
         Assert.True(validAliasArg.HasCompatibleConstraints);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(generic)), validAliasArg.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(generic)), validAliasArg.Target);
 
         Assert.False(invalid.HasCompatibleConstraints);
         Assert.Equal(TypeRef.Error, invalid.Target);
 
         Assert.True(validLeaf.HasCompatibleConstraints);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(grandChecker)), validLeaf.Target);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(grandChecker)), validLeaf.Target);
     }
 
     [Fact]

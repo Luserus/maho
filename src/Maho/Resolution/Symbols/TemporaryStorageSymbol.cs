@@ -5,13 +5,13 @@ namespace Maho.Resolution;
 /// </summary>
 internal sealed class TemporaryStorageSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.Variable;
     public TypeRef Type { get; }
 
     /// <summary>Initializes a new synthetic temporary storage variable symbol with the given <paramref name="type"/>.</summary>
-    public TemporaryStorageSymbol(SymbolID id, Scope enclosingScope, TypeRef type)
-        : base(id, new SymbolPart("$temp"), enclosingScope)
+    public TemporaryStorageSymbol(Scope enclosingScope, TypeRef type)
+        : base(new SymbolPart("$temp"), enclosingScope)
     {
-        Kind = SymbolKind.Variable;
         Type = type;
     }
 }

@@ -23,15 +23,15 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     /// <summary>
     /// Incrementally validates visibility rules for a single callable body.
     /// </summary>
-    internal void CheckSingleBody(ResolutionContext ctx, Symbol callable, FunctionBlockBody body, Scope bodyScope)
+    internal void CheckSingleBody(ResolutionContext ctx, SymbolHandle callableHandle, Symbol callable, FunctionBlockBody body, Scope bodyScope)
     {
         context = ctx;
-        currentCallable = ResolutionContext.GetHandle(callable);
+        currentCallable = callableHandle;
         currentScope = bodyScope;
         currentSource = body.GetSource();
         currentExtension = null;
 
-        if (callable is MethodSymbol method)
+        if (callable is FunctionSymbol method && method.Parent is not null)
         {
             currentType = method.Parent;
             if (method.Parent is { } pH && context.GetSymbol(pH) is ExtensionSymbol extSym)
@@ -57,9 +57,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     private enum VisibilityWorkKind : byte
     {
         Type,
-        NestedType,
         Function,
-        Method,
         Property,
         Global,
         TopLevelUnit
@@ -68,6 +66,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     private readonly struct VisibilityWorkItem
     {
         public VisibilityWorkKind Kind { get; init; }
+        public SymbolHandle Handle { get; init; }
         public object Target { get; init; }
     }
 
@@ -77,32 +76,31 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
         var items = new List<VisibilityWorkItem>(
             context.TypeSymbols.Count +
-            context.NestedTypeSymbols.Count +
             context.FunctionSymbols.Count +
-            context.MethodSymbols.Count +
             context.PropertySymbols.Count +
             context.GlobalVariableSymbols.Count +
             context.SyntaxTrees.Count);
 
-        foreach (var type in context.TypeSymbols)
+        for (int i = 0; i < context.TypeSymbols.Count; i++)
+        {
+            var type = context.TypeSymbols[i];
             if (type.Syntax is not null)
-                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Type, Target = type });
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Type, Handle = context.MakeHandle(EishoCodec.TableId.TypeDef, i), Target = type });
+        }
 
-        foreach (var type in context.NestedTypeSymbols)
-            if (type.Syntax is not null)
-                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.NestedType, Target = type });
-
-        foreach (var fn in context.FunctionSymbols)
+        for (int i = 0; i < context.FunctionSymbols.Count; i++)
+        {
+            var fn = context.FunctionSymbols[i];
             if (fn.Syntax is not null)
-                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Function, Target = fn });
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Function, Handle = context.MakeHandle(EishoCodec.TableId.FuncDef, i), Target = fn });
+        }
 
-        foreach (var method in context.MethodSymbols)
-            if (method.Syntax is not null)
-                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Method, Target = method });
-
-        foreach (var prop in context.PropertySymbols)
+        for (int i = 0; i < context.PropertySymbols.Count; i++)
+        {
+            var prop = context.PropertySymbols[i];
             if (prop.Syntax is not null)
-                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Property, Target = prop });
+                items.Add(new VisibilityWorkItem { Kind = VisibilityWorkKind.Property, Handle = context.MakeHandle(EishoCodec.TableId.PropertyDef, i), Target = prop });
+        }
 
         foreach (var global in context.GlobalVariableSymbols)
             if (global.Syntax is not null)
@@ -120,16 +118,21 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         }
 
         int diagStart = context.Diagnostics.Count;
+        var profiler = context.Profiler;
         Parallel.For(
             0,
             items.Count,
-            () => new VisibilityAnalysisPass { context = context },
-            (i, _, worker) =>
+            () => (Worker: new VisibilityAnalysisPass { context = context }, AllocStart: profiler is not null ? System.GC.GetAllocatedBytesForCurrentThread() : 0L),
+            (i, _, state) =>
             {
-                worker.ProcessWorkItem(items[i]);
-                return worker;
+                state.Worker.ProcessWorkItem(items[i]);
+                return state;
             },
-            static _ => { });
+            state =>
+            {
+                if (profiler is not null)
+                    profiler.RecordWorkerAlloc(System.GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+            });
 
         context.Diagnostics.SortSince(diagStart);
     }
@@ -142,19 +145,8 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             case VisibilityWorkKind.Type:
             {
                 var type = (TypeSymbol)item.Target;
-                currentType = ResolutionContext.GetHandle(type);
-                currentScope = GetOwnedScope(type);
-                currentSource = type.Syntax!.GetSource();
-                foreach (var baseRef in type.BaseTypes)
-                    CheckTypeRefAccessibility(baseRef, type.Syntax.Name.GetSpan() ?? default);
-                CheckTypeMembers(type.Syntax);
-                break;
-            }
-            case VisibilityWorkKind.NestedType:
-            {
-                var type = (NestedTypeSymbol)item.Target;
-                currentType = ResolutionContext.GetHandle(type);
-                currentScope = GetOwnedScope(type);
+                currentType = item.Handle;
+                currentScope = GetOwnedScope(item.Handle, type);
                 currentSource = type.Syntax!.GetSource();
                 foreach (var baseRef in type.BaseTypes)
                     CheckTypeRefAccessibility(baseRef, type.Syntax.Name.GetSpan() ?? default);
@@ -164,29 +156,17 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             case VisibilityWorkKind.Function:
             {
                 var fn = (FunctionSymbol)item.Target;
-                currentType = null;
-                currentCallable = ResolutionContext.GetHandle(fn);
-                currentScope = GetOwnedScope(fn);
-                currentSource = fn.Syntax!.GetSource();
-                CheckFunctionSignature(fn.Syntax.Signature);
-                if (fn.Syntax.Body is { } body)
-                    CheckBody(body);
-                break;
-            }
-            case VisibilityWorkKind.Method:
-            {
-                var method = (MethodSymbol)item.Target;
-                currentType = method.Parent;
-                if (method.Parent is { } pH && context.GetSymbol(pH) is ExtensionSymbol extSym)
+                currentType = fn.Parent;
+                if (fn.Parent is { } pH && context.GetSymbol(pH) is ExtensionSymbol extSym)
                 {
                     currentExtension = extSym;
                     currentType = extSym.TargetTypeHandle;
                 }
-                currentCallable = ResolutionContext.GetHandle(method);
-                currentScope = GetOwnedScope(method);
-                currentSource = method.Syntax!.GetSource();
-                CheckFunctionSignature(method.Syntax.Signature);
-                if (method.Syntax.Body is { } body)
+                currentCallable = item.Handle;
+                currentScope = GetOwnedScope(item.Handle, fn);
+                currentSource = fn.Syntax!.GetSource();
+                CheckFunctionSignature(fn.Syntax.Signature);
+                if (fn.Syntax.Body is { } body)
                     CheckBody(body);
                 break;
             }
@@ -199,7 +179,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                     currentExtension = extSym;
                     currentType = extSym.TargetTypeHandle;
                 }
-                currentCallable = ResolutionContext.GetHandle(prop);
+                currentCallable = item.Handle;
                 currentScope = prop.EnclosingScope;
                 currentSource = prop.Syntax!.GetSource();
                 CheckTypeSyntaxAccessibility(prop.Syntax.Type);
@@ -347,6 +327,10 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
                     if (retStmt.Statement.Expression is { } retExpr)
                         CheckExpression(retExpr, isAssignmentLhs: false);
                     break;
+                case LocalConditionalDirectiveStatement condStmt:
+                    foreach (var br in condStmt.Branches)
+                        CheckLocals(br.Statements);
+                    break;
             }
         }
     }
@@ -395,6 +379,16 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
             case UnaryExpression unary:
                 CheckExpression(unary.Operand, isAssignmentLhs: false);
+                break;
+
+            case FromEndExpression fromEnd:
+                CheckExpression(fromEnd.Operand, isAssignmentLhs: false);
+                break;
+
+            case RangeExpression range:
+                if (range.Start is not null) CheckExpression(range.Start, isAssignmentLhs: false);
+                if (range.End is not null) CheckExpression(range.End, isAssignmentLhs: false);
+                if (range.Step is not null) CheckExpression(range.Step, isAssignmentLhs: false);
                 break;
 
             case ParenthesizedExpression paren:
@@ -448,6 +442,11 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             case AsExpression asExpr:
                 CheckExpression(asExpr.Expression, isAssignmentLhs: false);
                 CheckTypeSyntaxAccessibility(asExpr.Type);
+                break;
+
+            case IsExpression isExpr:
+                CheckExpression(isExpr.Expression, isAssignmentLhs: false);
+                CheckTypeSyntaxAccessibility(isExpr.Type);
                 break;
 
             case ObjectInitializerExpression objInit:
@@ -545,9 +544,19 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
         if (memberSymbol is PropertySymbol prop)
         {
-            var flags = isAssignmentLhs ? prop.SetterFlags : prop.GetterFlags;
-            var acc = GetFunctionAccessibility(flags, isTopLevel: false);
             var accessorName = isAssignmentLhs ? $"{prop.Name.Text}.set" : $"{prop.Name.Text}.get";
+            Accessibility acc;
+            if (prop.Flags.HasFlag(FunctionFlags.TraitScoped) ||
+                prop.ExplicitTraitName is not null ||
+                (prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Trait }))
+            {
+                acc = GetAccessibility(prop, context);
+            }
+            else
+            {
+                var flags = isAssignmentLhs ? prop.SetterFlags : prop.GetterFlags;
+                acc = GetFunctionAccessibility(flags, isTopLevel: false);
+            }
             CheckAccessibility(prop, acc, span, accessorName);
             return;
         }
@@ -586,10 +595,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         var sym = context.GetSymbol(containingSymbol);
         SymbolHandle? parent = sym switch
         {
-            MethodSymbol m => m.Parent,
+            FunctionSymbol m => m.Parent,
             PropertySymbol p => p.Parent,
             TypeSymbol => containingSymbol,
-            NestedTypeSymbol => containingSymbol,
             _ => null
         };
 
@@ -649,7 +657,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             return true;
 
         if (acc == Accessibility.Internal)
-            return context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(field));
+            return field.ProjectId == 0 || field.ProjectId == context.ProjectId;
 
         var declTypeHandle = GetDeclaringTypeHandle(field);
         if (declTypeHandle is null)
@@ -707,7 +715,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         if (targetSymbol is PropertySymbol prop &&
             !prop.Flags.HasFlag(FunctionFlags.TraitScoped) &&
             prop.ExplicitTraitName is null &&
-            !(prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
+            !(prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Trait }))
         {
             var getterAcc = GetFunctionAccessibility(prop.GetterFlags, isTopLevel: false);
             var setterAcc = GetFunctionAccessibility(prop.SetterFlags, isTopLevel: false);
@@ -733,7 +741,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             return true;
 
         if (acc == Accessibility.Internal)
-            return context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(targetSymbol));
+            return targetSymbol.ProjectId == 0 || targetSymbol.ProjectId == context.ProjectId;
 
         var declTypeHandle = GetDeclaringTypeHandle(targetSymbol);
         if (declTypeHandle is null)
@@ -744,7 +752,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
         if (acc == Accessibility.Private)
         {
-            if (currentExtension is not null && ResolutionContext.GetHandle(currentExtension) == declTypeHandle.Value)
+            if (currentExtension is not null && ReferenceEquals(context.GetSymbol(declTypeHandle.Value), currentExtension))
                 return true;
 
             return currentType is not null && IsWithinTypeHierarchy(context, currentType.Value, declTypeHandle.Value);
@@ -766,8 +774,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
         if (acc == Accessibility.Internal)
         {
-            var handle = ResolutionContext.GetHandle(targetSymbol);
-            if (!context.IsDeclaredInCurrentProject(handle))
+            if (targetSymbol.ProjectId != 0 && targetSymbol.ProjectId != context.ProjectId)
             {
                 context.Diagnostics.ReportCannotAccessInternalMember(span, memberName, declaringTypeName, currentSource);
             }
@@ -794,7 +801,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             if (declTypeHandle is null)
                 return;
 
-            if (currentExtension is not null && ResolutionContext.GetHandle(currentExtension) == declTypeHandle.Value)
+            if (currentExtension is not null && ReferenceEquals(context.GetSymbol(declTypeHandle.Value), currentExtension))
                 return;
 
             if (currentType is null || !IsWithinTypeHierarchy(context, currentType.Value, declTypeHandle.Value))
@@ -862,17 +869,12 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         if (typeH == targetBaseH)
             return true;
 
-        var sym = (Symbol?)context.GetTypeSymbol(typeH) ?? context.GetNestedTypeSymbol(typeH);
-        if (sym is TypeSymbol ts)
+        var sym = context.GetTypeSymbol(typeH);
+        if (sym is not null)
         {
-            if (ts.LinearizedBases.Contains(targetBaseH))
+            if (sym.LinearizedBases.Contains(targetBaseH))
                 return true;
-        }
-        else if (sym is NestedTypeSymbol nts)
-        {
-            if (nts.LinearizedBases.Contains(targetBaseH))
-                return true;
-            if (nts.Parent is { } pH && IsOrDerivesFrom(context, pH, targetBaseH))
+            if (sym.Parent is { } pH && IsOrDerivesFrom(context, pH, targetBaseH))
                 return true;
         }
 
@@ -890,8 +892,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         // Check if currentH is enclosed in declaringH
         for (var cur = currentH; ;)
         {
-            var sym = (Symbol?)context.GetTypeSymbol(cur) ?? context.GetNestedTypeSymbol(cur);
-            if (sym is NestedTypeSymbol nts && nts.Parent is { } pH)
+            if (context.GetTypeSymbol(cur) is { Parent: { } pH })
             {
                 if (pH == declaringH) return true;
                 cur = pH;
@@ -905,8 +906,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         // Check if declaringH is enclosed in currentH
         for (var decl = declaringH; ;)
         {
-            var sym = (Symbol?)context.GetTypeSymbol(decl) ?? context.GetNestedTypeSymbol(decl);
-            if (sym is NestedTypeSymbol nts && nts.Parent is { } pH)
+            if (context.GetTypeSymbol(decl) is { Parent: { } pH })
             {
                 if (pH == currentH) return true;
                 decl = pH;
@@ -925,12 +925,12 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     /// </summary>
     private static SymbolHandle? GetDeclaringTypeHandle(Symbol symbol) => symbol switch
     {
-        LocalFunctionSymbol => null,
-        LocalTypeSymbol => null,
-        MethodSymbol m => m.Parent,
+        FunctionSymbol { IsLocal: true } => null,
+        TypeSymbol { IsLocal: true } => null,
+        FunctionSymbol m => m.Parent,
         FieldSymbol f => f.Parent,
         PropertySymbol p => p.Parent,
-        NestedTypeSymbol nt => nt.Parent,
+        TypeSymbol t => t.Parent,
         EnumVariantSymbol ev => ev.ContainingType,
         UnionVariantSymbol uv => uv.ContainingType,
         _ => null
@@ -953,18 +953,15 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     /// </summary>
     internal static Accessibility GetAccessibility(Symbol symbol, ResolutionContext context)
     {
-        if (symbol is MethodSymbol ms)
+        if (symbol is FunctionSymbol ms && ms.Parent is not null)
         {
             if (ms.Flags.HasFlag(FunctionFlags.TraitScoped) || ms.ExplicitTraitName is not null)
                 return GetTraitScopedAccessibility(symbol, ms.Parent, context);
 
             if (ms.Parent is { } ifaceH)
             {
-                var ifaceSym = context.GetSymbol(ifaceH);
-                if (ifaceSym is TypeSymbol { TypeKind: TypeKind.Trait } ts)
-                    return GetTypeAccessibility(ts.Flags, isTopLevel: true);
-                if (ifaceSym is NestedTypeSymbol { TypeKind: TypeKind.Trait } nts)
-                    return GetTypeAccessibility(nts.Flags, isTopLevel: false);
+                if (context.GetSymbol(ifaceH) is TypeSymbol { TypeKind: TypeKind.Trait } ts)
+                    return GetTypeAccessibility(ts.Flags, isTopLevel: !ts.IsNested);
             }
         }
 
@@ -975,28 +972,33 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
 
             if (ifaceProp.Parent is { } ifacePropH)
             {
-                var ifacePropSym = context.GetSymbol(ifacePropH);
-                if (ifacePropSym is TypeSymbol { TypeKind: TypeKind.Trait } ts)
-                    return GetTypeAccessibility(ts.Flags, isTopLevel: true);
-                if (ifacePropSym is NestedTypeSymbol { TypeKind: TypeKind.Trait } nts)
-                    return GetTypeAccessibility(nts.Flags, isTopLevel: false);
+                if (context.GetSymbol(ifacePropH) is TypeSymbol { TypeKind: TypeKind.Trait } ts)
+                    return GetTypeAccessibility(ts.Flags, isTopLevel: !ts.IsNested);
             }
+        }
+
+        if (symbol is ConstantSymbol ifaceConst)
+        {
+            if (ifaceConst.IsTraitScoped || ifaceConst.ExplicitTraitName is not null)
+                return GetTraitScopedAccessibility(symbol, ifaceConst.Parent != default ? ifaceConst.Parent : null, context);
+
+            if (ifaceConst.Parent != default &&
+                context.GetSymbol(ifaceConst.Parent) is TypeSymbol { TypeKind: TypeKind.Trait } ts)
+                return GetTypeAccessibility(ts.Flags, isTopLevel: !ts.IsNested);
         }
 
         return symbol switch
         {
-            FunctionSymbol fn => GetFunctionAccessibility(fn.Flags, isTopLevel: true),
-            MethodSymbol m => GetFunctionAccessibility(m.Flags, isTopLevel: false),
+            FunctionSymbol fn => GetFunctionAccessibility(fn.Flags, isTopLevel: fn.IsFreeFunction),
             FieldSymbol f => GetVariableAccessibility(f.Flags),
-            PropertySymbol p => GetFunctionAccessibility(p.Flags, isTopLevel: false),
-            TypeSymbol t => GetTypeAccessibility(t.Flags, isTopLevel: true),
-            NestedTypeSymbol nt => GetTypeAccessibility(nt.Flags, isTopLevel: false),
+            PropertySymbol p => GetFunctionAccessibility(p.Flags, isTopLevel: p.Parent is null),
+            TypeSymbol t => GetTypeAccessibility(t.Flags, isTopLevel: !t.IsNested),
             GlobalVariableSymbol g => GetVariableAccessibility(g.Flags, isTopLevel: true),
-            EnumVariantSymbol ev => (context.GetSymbol(ev.ContainingType)) is { } pSym
-                ? (pSym is TypeSymbol pts ? GetTypeAccessibility(pts.Flags, true) : (pSym is NestedTypeSymbol pnts ? GetTypeAccessibility(pnts.Flags, false) : Accessibility.Public))
+            EnumVariantSymbol ev => context.GetSymbol(ev.ContainingType) is TypeSymbol pts
+                ? GetTypeAccessibility(pts.Flags, !pts.IsNested)
                 : Accessibility.Public,
-            UnionVariantSymbol uv => (context.GetSymbol(uv.ContainingType)) is { } upSym
-                ? (upSym is TypeSymbol upts ? GetTypeAccessibility(upts.Flags, true) : (upSym is NestedTypeSymbol upnts ? GetTypeAccessibility(upnts.Flags, false) : Accessibility.Public))
+            UnionVariantSymbol uv => context.GetSymbol(uv.ContainingType) is TypeSymbol upts
+                ? GetTypeAccessibility(upts.Flags, !upts.IsNested)
                 : Accessibility.Public,
             _ => Accessibility.Public
         };
@@ -1010,7 +1012,15 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         SymbolHandle? parentHandle,
         ResolutionContext context)
     {
-        var symHandle = ResolutionContext.GetHandle(symbol);
+        SymbolHandle symHandle = default;
+        foreach (var (h, s) in symbol.EnclosingScope.Symbols)
+        {
+            if (ReferenceEquals(s, symbol))
+            {
+                symHandle = h;
+                break;
+            }
+        }
         foreach (var conf in context.Conformances)
         {
             if (conf.MethodMap.ContainsValue(symHandle))
@@ -1023,9 +1033,7 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             if (parentSym is ExtensionSymbol ext)
                 return ext.Accessibility;
             if (parentSym is TypeSymbol ts)
-                return GetTypeAccessibility(ts.Flags, isTopLevel: true);
-            if (parentSym is NestedTypeSymbol nts)
-                return GetTypeAccessibility(nts.Flags, isTopLevel: false);
+                return GetTypeAccessibility(ts.Flags, isTopLevel: !ts.IsNested);
         }
 
         return Accessibility.Public;
@@ -1052,12 +1060,6 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
     /// <summary>
     /// Returns the child scope owned by <paramref name="symbol"/>, falling back to its enclosing scope.
     /// </summary>
-    private static Scope GetOwnedScope(Symbol symbol) => symbol switch
-    {
-        TypeSymbol t => t.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(t)) ?? t.EnclosingScope,
-        NestedTypeSymbol nt => nt.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(nt)) ?? nt.EnclosingScope,
-        FunctionSymbol f => f.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(f)) ?? f.EnclosingScope,
-        MethodSymbol m => m.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(m)) ?? m.EnclosingScope,
-        _ => symbol.EnclosingScope
-    };
+    private static Scope GetOwnedScope(SymbolHandle handle, Symbol symbol) =>
+        symbol.EnclosingScope.GetChildScope(handle) ?? symbol.EnclosingScope;
 }

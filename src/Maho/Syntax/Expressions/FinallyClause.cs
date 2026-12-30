@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Represents a finally clause in a try expression: <c>finally { ... }</c>. </summary>
-internal sealed class FinallyClause : SyntaxNode
+internal sealed class FinallyClause : CompositeSyntaxNode
 {
     public Token FinallyKeyword { get; }
     public BlockExpression Block { get; internal set; }

@@ -18,15 +18,15 @@ public sealed class CollectionExpressionTests
         public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64<v: int>; }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
         [IntrinsicType("Bool")]
         public struct bool;
 
@@ -48,7 +48,7 @@ public sealed class CollectionExpressionTests
         {
             data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(v: str) -> Str&'static;
+            public literal s<v: str> -> Str&'static;
         }
 
         [IntrinsicType("Pointer")]
@@ -369,5 +369,114 @@ public sealed class CollectionExpressionTests
         Assert.Equal(TypeRefKind.Slice, cubeRef.ElementType.Kind);
         var cubeSlice = Assert.IsType<SliceSemanticType>(cubeRef.ElementType.SpecialType);
         Assert.Equal(3, cubeSlice.Dimension);
+    }
+
+    [Fact]
+    public void CollectionExpression_GenericTargetTyped_SubstitutesTypeArgsAndCollapsesLiterals()
+    {
+        var compilation = Compilation.FromSource(Prelude + """
+            public trait CollectionAdd<TArgs...>
+            {
+                [OperatorFunction("CollectionAdd")]
+                func Add(this mut&, args: TArgs...) -> ();
+            }
+
+            public struct MyMap<K, V> : CollectionAdd<K, V>
+            {
+                func CollectionAdd.Add(this mut&, key: K, value: V) -> () {}
+            }
+
+            public func Test() -> ()
+            {
+                let m: MyMap<int32, int64> = [1 : 100, 2 : 200];
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void CollectionExpression_ExtensionConformance_CollectionAdd_Succeeds()
+    {
+        var compilation = Compilation.FromSource(Prelude + """
+            public trait CollectionAdd<TArgs...>
+            {
+                [OperatorFunction("CollectionAdd")]
+                func Add(this mut&, args: TArgs...) -> ();
+            }
+
+            public struct TripleBag;
+
+            public extension TripleBag : CollectionAdd<int32, int64, bool>
+            {
+                func CollectionAdd.Add(this mut&, a: int32, b: int64, c: bool) -> () {}
+            }
+
+            public func Test() -> ()
+            {
+                let bag: TripleBag = [1 : 10 : true, 2 : 20 : false];
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void CollectionExpression_ArrayOfTuples_MultiTerm_Succeeds()
+    {
+        var compilation = Compilation.FromSource(Prelude + """
+            [IntrinsicType("Tuple")]
+            public struct Tuple<TArgs...>;
+
+            public func Test() -> ()
+            {
+                let pairs: (int32, int64)[2] = [1 : 10, 2 : 20];
+                let _ = pairs;
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void CollectionExpression_Lowering_EmitsWithAddAndAggTuples()
+    {
+        var compilation = Compilation.FromSource(Prelude + """
+            public trait CollectionAdd<TArgs...>
+            {
+                [OperatorFunction("CollectionAdd")]
+                func Add(this mut&, args: TArgs...) -> ();
+            }
+
+            public trait CollectionWith<TCount>
+            {
+                [OperatorFunction("CollectionWith")]
+                func With(this mut&, capacity: TCount) -> ();
+            }
+
+            public struct MyTriples : CollectionAdd<int32, int32, int32>, CollectionWith<int32>
+            {
+                public count: int32;
+                func CollectionAdd.Add(this mut&, a: int32, b: int32, c: int32) -> () { let _ = a; let _ = b; let _ = c; }
+                func CollectionWith.With(this mut&, capacity: int32) -> () { let _ = capacity; }
+            }
+
+            public func Test() -> int32
+            {
+                let raw = [1 : 2, 3 : 4];
+                let _ = raw;
+                let t: MyTriples = [1 : 2 : 3, 4 : 5 : 6] with(10);
+                return t.count;
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var lowerResult = Maho.Lowering.Lowerer.Lower(compilation, EishoCodec.EishoEmitOptions.AotJit, emitIlText: true);
+        Assert.NotNull(lowerResult.IlText);
+        string eil = lowerResult.IlText!;
+        Assert.Contains("agg.tuple", eil);
+        Assert.Contains("agg.array", eil);
+        Assert.Contains("With (", eil);
+        Assert.Contains("Add (", eil);
     }
 }

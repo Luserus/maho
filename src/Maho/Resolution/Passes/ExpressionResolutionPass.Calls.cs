@@ -26,7 +26,17 @@ internal sealed partial class ExpressionResolutionPass
         MemberAccessExpression? preResolvedLiteralCheckAccess = null;
         if (call.Callee is MemberAccessExpression access)
         {
-            var recvType = ResolveExpression(access.Expression, scope, containingFunction);
+            bool addedRecv = memberAccessReceivers.Add(access.Expression);
+            TypeRef recvType;
+            try
+            {
+                recvType = ResolveExpression(access.Expression, scope, containingFunction);
+            }
+            finally
+            {
+                if (addedRecv)
+                    memberAccessReceivers.Remove(access.Expression);
+            }
             if (recvType.IsLiteral)
             {
                 if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
@@ -119,7 +129,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        bool hasExplicitReceiverParam = resolvedCalleeSym is MethodSymbol mRecv &&
+        bool hasExplicitReceiverParam = resolvedCalleeSym is FunctionSymbol mRecv &&
             !mRecv.Flags.HasFlag(FunctionFlags.Static) &&
             mRecv.Parameters.Count > 0 &&
             context.GetParameterSymbol(mRecv.Parameters[0])?.IsReceiver == true;
@@ -130,7 +140,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (isBoundMethodCall &&
             call.Callee is not MemberAccessExpression &&
-            resolvedCalleeSym is MethodSymbol unqualifiedMethod &&
+            resolvedCalleeSym is FunctionSymbol unqualifiedMethod &&
             context.GetParameterSymbol(unqualifiedMethod.Parameters[0]) is { IsReceiver: true } unqualifiedRecv &&
             IsMutableReceiverKind(unqualifiedRecv.ReceiverKind) &&
             !IsCurrentInstanceThisMutable(containingFunction))
@@ -160,19 +170,18 @@ internal sealed partial class ExpressionResolutionPass
             : resolvedCalleeSym switch
             {
                 FunctionSymbol fs => fs.GenericParameters,
-                MethodSymbol ms => ms.GenericParameters,
                 _ => []
             };
 
         TypeRef effectiveReturnType = TypeRef.Unresolved;
-        List<TypeRef> effectiveParamTypes = [];
+        IReadOnlyList<TypeRef> effectiveParamTypes = [];
         List<TypeRef> argTypes;
 
         if (TryAsFunctionSemanticType(calleeType, out var fnType))
         {
-            int recvSkip = (isBoundMethodCall || (fnType.IsDelegate && !isUnboundStaticTypeInstanceCall)) && fnType.ParameterTypes.Count > 0 ? 1 : 0;
+            int recvSkip = (isBoundMethodCall || (fnType.IsMethod && !isUnboundStaticTypeInstanceCall)) && fnType.ParameterTypes.Count > 0 ? 1 : 0;
             effectiveReturnType = fnType.ReturnType;
-            effectiveParamTypes = fnType.ParameterTypes.Skip(recvSkip).ToList();
+            effectiveParamTypes = SliceFrom(fnType.ParameterTypes, recvSkip);
 
             if (callableGenericParams.Count > 0 && resolvedCalleeSym is not null)
             {
@@ -190,8 +199,27 @@ internal sealed partial class ExpressionResolutionPass
             }
             else
             {
+                IReadOnlyList<SymbolHandle>? nonGenParams = resolvedCalleeSym switch
+                {
+                    FunctionSymbol fs => fs.Parameters,
+                    _ => null
+                };
                 for (int i = 0; i < call.Arguments.Count && i < effectiveParamTypes.Count; i++)
-                    expectedExpressionTypes[call.Arguments[i]] = effectiveParamTypes[i];
+                {
+                    var expArgType = effectiveParamTypes[i];
+                    var unwrappedExp = TypeRef.UnwrapDyn(expArgType);
+                    if (unwrappedExp.SpecialType is AliasSemanticType { IsUnsafe: false, IsRValue: true } rAliasExp)
+                    {
+                        expArgType = rAliasExp.TargetType;
+                    }
+                    else if (nonGenParams is not null && i + recvSkip < nonGenParams.Count &&
+                        context.GetParameterSymbol(nonGenParams[i + recvSkip]) is { IsRValueAlias: true } &&
+                        unwrappedExp.SpecialType is ReferenceSemanticType rRefExp)
+                    {
+                        expArgType = rRefExp.ElementType;
+                    }
+                    expectedExpressionTypes[call.Arguments[i]] = expArgType;
+                }
 
                 argTypes = new List<TypeRef>(call.Arguments.Count);
                 for (int i = 0; i < call.Arguments.Count; i++)
@@ -200,7 +228,7 @@ internal sealed partial class ExpressionResolutionPass
         }
         else
         {
-            if ((resolvedCalleeSym is null or not (FunctionSymbol or MethodSymbol)) &&
+            if ((resolvedCalleeSym is null or not (FunctionSymbol)) &&
                 TryGetCallableExpectedParameters(calleeType, out var callableExpParams))
             {
                 for (int i = 0; i < call.Arguments.Count && i < callableExpParams.Count; i++)
@@ -224,22 +252,22 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
-        // Function pointers, delegates, static functions, bound method calls, and unbound Type.Method(&self, ...) calls
+        // Function pointers, methods, static functions, bound method calls, and unbound Type.Method(&self, ...) calls
         if (TryAsFunctionSemanticType(calleeType, out var fnCallee))
         {
             bool isDirectMethodInvocation = isBoundMethodCall || isUnboundStaticTypeInstanceCall;
-            string reqCallableIntrinsic = fnCallee.IsDelegate && !isDirectMethodInvocation
-                ? KnownIntrinsics.Delegate
+            string reqCallableIntrinsic = fnCallee.IsMethod && !isDirectMethodInvocation
+                ? KnownIntrinsics.Method
                 : KnownIntrinsics.Function;
             if (!context.DiscoveredIntrinsics.Contains(reqCallableIntrinsic))
             {
-                context.Diagnostics.ReportMissingIntrinsicForSyntax(call.Callee.GetSpan() ?? default, fnCallee.IsDelegate && !isDirectMethodInvocation ? "delegate call" : "function call", reqCallableIntrinsic, call.GetSource());
+                context.Diagnostics.ReportMissingIntrinsicForSyntax(call.Callee.GetSpan() ?? default, fnCallee.IsMethod && !isDirectMethodInvocation ? "method call" : "function call", reqCallableIntrinsic, call.GetSource());
                 return TypeRef.Error;
             }
 
             if (isUnboundStaticTypeInstanceCall && hasExplicitReceiverParam && call.Arguments.Count == 0)
             {
-                var typeSymObj = resolvedCalleeSym is MethodSymbol msOwner && msOwner.Parent is { } parentH
+                var typeSymObj = resolvedCalleeSym is FunctionSymbol msOwner && msOwner.Parent is { } parentH
                     ? (Symbol?)context.GetTypeSymbol(parentH) ?? context.GetSymbol(parentH)
                     : null;
                 string typeDisplay = typeSymObj?.Name.Text ?? (call.Callee is MemberAccessExpression maRecv
@@ -253,11 +281,17 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.Error;
             }
 
-            string invokeIntrinsic = (fnCallee.IsDelegate || isBoundMethodCall) && !isUnboundStaticTypeInstanceCall
-                ? KnownIntrinsics.Delegate
+            string invokeIntrinsic = (fnCallee.IsMethod || isBoundMethodCall) && !isUnboundStaticTypeInstanceCall
+                ? KnownIntrinsics.Method
                 : KnownIntrinsics.Function;
             RecordCallableIntrinsicInvokeReference(call, invokeIntrinsic);
-            return TypeCheckFunctionTypeCall(call, effectiveParamTypes, effectiveReturnType, argTypes, scope, containingFunction);
+            IReadOnlyList<SymbolHandle>? calleeParamHandles = resolvedCalleeSym switch
+            {
+                FunctionSymbol fs => fs.Parameters,
+                _ => null
+            };
+            int callRecvSkip = (isBoundMethodCall || (fnCallee.IsMethod && !isUnboundStaticTypeInstanceCall)) && fnCallee.ParameterTypes.Count > 0 ? 1 : 0;
+            return TypeCheckFunctionTypeCall(call, effectiveParamTypes, effectiveReturnType, argTypes, scope, containingFunction, calleeParamHandles, callRecvSkip);
         }
 
         // Instances and closures invoking Callable / CallableMut / CallableOnce operators
@@ -289,7 +323,7 @@ internal sealed partial class ExpressionResolutionPass
         Scope scope,
         SymbolHandle containingFunction,
         ref TypeRef effectiveReturnType,
-        ref List<TypeRef> effectiveParamTypes)
+        ref IReadOnlyList<TypeRef> effectiveParamTypes)
     {
         var inferredSubs = new Dictionary<SymbolHandle, TypeRef>();
         FunctionSemanticType? rawFn = GetTypeFromSymbol(resolvedCalleeSym).SpecialType as FunctionSemanticType;
@@ -303,14 +337,14 @@ internal sealed partial class ExpressionResolutionPass
                 UnifyReceiverLifetimesForCallInference(rawFn.ParameterTypes[0], recvType, inferredSubs);
         }
 
-        var genericParamSet = new HashSet<SymbolHandle>(callableGenericParams);
         var argResults = new TypeRef[call.Arguments.Count];
         var isDeferred = new bool[call.Arguments.Count];
 
         for (int i = 0; i < call.Arguments.Count; i++)
             isDeferred[i] = IsDeferredCallableArgument(call.Arguments[i]);
 
-        // Pass 1: resolve non-lambda arguments so they drive type parameter inference before lambdas resolve.
+        // Pass 1a: resolve non-lambda arguments first (without prematurely defaulting uncollapsed literals
+        // that bind generic type parameters, so concrete arguments in later positions drive inference).
         for (int i = 0; i < call.Arguments.Count; i++)
         {
             if (isDeferred[i])
@@ -321,20 +355,41 @@ internal sealed partial class ExpressionResolutionPass
                 expectedExpressionTypes[arg] = expArg;
 
             argResults[i] = ResolveCallArgument(call, i, scope, containingFunction);
-            if (i < effectiveParamTypes.Count)
+            if (i < effectiveParamTypes.Count &&
+                !argResults[i].IsError &&
+                !argResults[i].IsUnresolved &&
+                !ContainsUncollapsedLiteral(argResults[i]))
             {
-                var curParam = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs);
-                if (ContainsUncollapsedLiteral(argResults[i]) &&
-                    curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
-                    genericParamSet.Contains(gpLit))
-                {
-                    argResults[i] = CollapseLiteralToDefault(argResults[i]);
-                    CollapseExpression(arg, argResults[i], scope, containingFunction, allowDefaultUnconstrained: true);
-                }
-
-                if (!argResults[i].IsError && !argResults[i].IsUnresolved)
-                    UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
+                UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
             }
+        }
+
+        // Pass 1b: use expected return type to infer any remaining unbound parameters before collapsing literals.
+        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
+            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
+
+        // Pass 1c: collapse any uncollapsed literal arguments against inferred types (or default if still unbound).
+        for (int i = 0; i < call.Arguments.Count; i++)
+        {
+            if (isDeferred[i] || i >= effectiveParamTypes.Count || !ContainsUncollapsedLiteral(argResults[i]))
+                continue;
+
+            var arg = call.Arguments[i];
+            var curParam = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs);
+            if (curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
+                ContainsHandle(callableGenericParams, gpLit))
+            {
+                argResults[i] = CollapseLiteralToDefault(argResults[i]);
+                CollapseExpression(arg, argResults[i], scope, containingFunction, allowDefaultUnconstrained: true);
+            }
+            else if (!curParam.IsError && !curParam.IsUnresolved && IsLiteralCompatibleWith(argResults[i], curParam))
+            {
+                argResults[i] = curParam;
+                CollapseExpression(arg, curParam, scope, containingFunction, allowDefaultUnconstrained: false);
+            }
+
+            if (!argResults[i].IsError && !argResults[i].IsUnresolved)
+                UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
         }
 
         // Pass 2: resolve lambdas and deferred arguments using expected callable signatures from Pass 1.
@@ -351,10 +406,6 @@ internal sealed partial class ExpressionResolutionPass
             if (i < effectiveParamTypes.Count && !argResults[i].IsError && !argResults[i].IsUnresolved)
                 UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
         }
-
-        // Use expected return type to infer any remaining unbound parameters (preferring receiver & argument bindings).
-        if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
-            UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
 
         var inferredArgs = new List<TypeRef>(callableGenericParams.Count);
         bool reportedMissingGeneric = false;
@@ -416,15 +467,40 @@ internal sealed partial class ExpressionResolutionPass
         if (instantiated.SpecialType is FunctionSemanticType instFn)
         {
             effectiveReturnType = instFn.ReturnType;
-            effectiveParamTypes = instFn.ParameterTypes.Skip(recvSkip).ToList();
+            effectiveParamTypes = SliceFrom(instFn.ParameterTypes, recvSkip);
         }
         else if (inferredSubs.Count > 0)
         {
             effectiveReturnType = SubstituteTypeRef(effectiveReturnType, inferredSubs, context);
-            effectiveParamTypes = effectiveParamTypes.Select(p => SubstituteTypeRef(p, inferredSubs, context)).ToList();
+            var substituted = new TypeRef[effectiveParamTypes.Count];
+            for (int i = 0; i < substituted.Length; i++)
+                substituted[i] = SubstituteTypeRef(effectiveParamTypes[i], inferredSubs, context);
+            effectiveParamTypes = substituted;
         }
 
         return [.. argResults];
+    }
+
+    private static IReadOnlyList<TypeRef> SliceFrom(IReadOnlyList<TypeRef> list, int skip)
+    {
+        if (skip == 0)
+            return list;
+        if (skip >= list.Count)
+            return [];
+        var sliced = new TypeRef[list.Count - skip];
+        for (int i = 0; i < sliced.Length; i++)
+            sliced[i] = list[i + skip];
+        return sliced;
+    }
+
+    private static bool ContainsHandle(IReadOnlyList<SymbolHandle> list, SymbolHandle target)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] == target)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Determines whether an argument expression is a lambda whose resolution should be deferred until Pass 2 of call inference.</summary>
@@ -547,10 +623,22 @@ internal sealed partial class ExpressionResolutionPass
             TryBindLifetimeForInference(pr.Lifetime, ar.Lifetime, subs);
             UnifyTypeForCallInference(pr.ElementType, ar.ElementType, subs);
         }
-        else if (pattern.SpecialType is AliasSemanticType pal && unwrappedActual.SpecialType is AliasSemanticType aal && !pal.IsUnsafe && !aal.IsUnsafe)
+        else if (pattern.SpecialType is AliasSemanticType pal && !pal.IsUnsafe)
         {
-            TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
-            UnifyTypeForCallInference(pal.TargetType, aal.TargetType, subs);
+            if (unwrappedActual.SpecialType is AliasSemanticType aal && !aal.IsUnsafe)
+            {
+                TryBindLifetimeForInference(pal.Lifetime, aal.Lifetime, subs);
+                UnifyTypeForCallInference(pal.TargetType, aal.TargetType, subs);
+            }
+            else if (unwrappedActual.SpecialType is ReferenceSemanticType arAsAlias)
+            {
+                TryBindLifetimeForInference(pal.Lifetime, arAsAlias.Lifetime, subs);
+                UnifyTypeForCallInference(pal.TargetType, arAsAlias.ElementType, subs);
+            }
+            else
+            {
+                UnifyTypeForCallInference(pal.TargetType, unwrappedActual, subs);
+            }
         }
         else if (pattern.SpecialType is PointerSemanticType pp && unwrappedActual.SpecialType is PointerSemanticType ap)
         {
@@ -579,13 +667,31 @@ internal sealed partial class ExpressionResolutionPass
             for (int i = 0; i < pf.ParameterTypes.Count; i++)
                 UnifyTypeForCallInference(pf.ParameterTypes[i], af.ParameterTypes[i], subs);
         }
-        else if (pattern.SpecialType is GenericSemanticType pg &&
-                 unwrappedActual.SpecialType is GenericSemanticType ag &&
-                 context.UnwrapAlias(pg.TargetHandle) == context.UnwrapAlias(ag.TargetHandle) &&
-                 pg.TypeArguments.Count == ag.TypeArguments.Count)
+        else if (pattern.SpecialType is GenericSemanticType pg)
         {
-            for (int i = 0; i < pg.TypeArguments.Count; i++)
-                UnifyTypeForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+            if (unwrappedActual.SpecialType is GenericSemanticType ag &&
+                context.UnwrapAlias(pg.TargetHandle) == context.UnwrapAlias(ag.TargetHandle) &&
+                pg.TypeArguments.Count == ag.TypeArguments.Count)
+            {
+                for (int i = 0; i < pg.TypeArguments.Count; i++)
+                    UnifyTypeForCallInference(pg.TypeArguments[i], ag.TypeArguments[i], subs);
+            }
+            else if (unwrappedActual.Handle is { } actH &&
+                     context.GetTypeSymbol(context.UnwrapAlias(actH)) is { } actType)
+            {
+                var targetH = context.UnwrapAlias(pg.TargetHandle);
+                foreach (var bt in actType.BaseTypes)
+                {
+                    if (bt.SpecialType is GenericSemanticType bg &&
+                        context.UnwrapAlias(bg.TargetHandle) == targetH &&
+                        bg.TypeArguments.Count == pg.TypeArguments.Count)
+                    {
+                        for (int i = 0; i < pg.TypeArguments.Count; i++)
+                            UnifyTypeForCallInference(pg.TypeArguments[i], bg.TypeArguments[i], subs);
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -617,7 +723,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (call.Callee is NamedExpression &&
-            context.GetMethodSymbol(containingFunction) is { Parameters.Count: > 0 } enclosingMethod &&
+            context.GetFunctionSymbol(containingFunction) is { Parameters.Count: > 0 } enclosingMethod &&
             context.GetParameterSymbol(enclosingMethod.Parameters[0]) is { IsReceiver: true } recvParam)
         {
             return recvParam.Type;
@@ -743,7 +849,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         // 2. Direct trait / dyn callable (e.g., dyn Callable<int32, int32>& or CallableMut<int32> mut&)
-        if (typeSym is TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait })
+        if (typeSym is TypeSymbol { TypeKind: TypeKind.Trait })
         {
             foreach (var kind in allowedKinds)
             {
@@ -789,7 +895,6 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<TypeRef> baseTypes = typeSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
 
@@ -807,7 +912,7 @@ internal sealed partial class ExpressionResolutionPass
 
                 foreach (var sym in typeScope.Symbols.Values)
                 {
-                    if (sym is not MethodSymbol method)
+                    if (sym is not FunctionSymbol method)
                         continue;
 
                     bool isCandidate = false;
@@ -818,7 +923,7 @@ internal sealed partial class ExpressionResolutionPass
                     }
                     else if (baseTypes.Any(b => b.Handle is { } bh && context.UnwrapAlias(bh) == ifaceHandle))
                     {
-                        if (context.GetMethodSymbol(candidate.MethodHandle) is { } opMethod &&
+                        if (context.GetFunctionSymbol(candidate.MethodHandle) is { } opMethod &&
                             (method.Name.MatchesName(opMethod.Name) || method.Name.MatchesText("Invoke") || method.Name.MatchesText("Call")))
                         {
                             isCandidate = true;
@@ -847,7 +952,7 @@ internal sealed partial class ExpressionResolutionPass
 
                     if (TryMatchCallableArguments(call, paramTypes, typeArgs, argTypes, scope, containingFunction))
                     {
-                        context.ResolvedTree.AddReference(call, ResolutionContext.GetHandle(method));
+                        context.ResolvedTree.AddReference(call, FindHandle(method));
                         var rawRet = method.ReturnType;
                         result = typeArgs is not null ? SubstituteTypeRef(rawRet, typeArgs) : rawRet;
                         return true;
@@ -874,7 +979,7 @@ internal sealed partial class ExpressionResolutionPass
         if (expectedParamTypes.Count != argTypes.Count)
             return false;
 
-        List<(Expression Arg, MethodSymbol CastMethod)>? pendingCasts = null;
+        List<(Expression Arg, FunctionSymbol CastMethod)>? pendingCasts = null;
 
         for (int i = 0; i < argTypes.Count; i++)
         {
@@ -916,7 +1021,7 @@ internal sealed partial class ExpressionResolutionPass
         if (pendingCasts is not null)
         {
             foreach (var (argExpr, castMethod) in pendingCasts)
-                context.ResolvedTree.AddSecondaryReference(argExpr, ResolutionContext.GetHandle(castMethod));
+                context.ResolvedTree.AddSecondaryReference(argExpr, FindHandle(castMethod));
         }
 
         return true;
@@ -979,18 +1084,64 @@ internal sealed partial class ExpressionResolutionPass
         for (int i = 0; i < argTypes.Count && i < expectedParams.Count; i++)
         {
             var param = expectedParams[i];
+            var targetParamType = param.Type;
+            var unwrappedParam = TypeRef.UnwrapDyn(param.Type);
+            if (unwrappedParam.SpecialType is AliasSemanticType { IsUnsafe: false } aliasParam)
+            {
+                if (aliasParam.IsRValue)
+                {
+                    if (!IsRValueExpression(call.Arguments[i]))
+                    {
+                        context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                            call.Arguments[i].GetSpan() ?? default,
+                            aliasParam.ToDisplayString(context),
+                            call.GetSource());
+                        continue;
+                    }
+                    targetParamType = aliasParam.TargetType;
+                }
+                else if (aliasParam.IsMutable &&
+                         TypeRef.UnwrapDyn(argTypes[i]).SpecialType is not (ReferenceSemanticType or AliasSemanticType or ManagedReferenceSemanticType or PointerSemanticType) &&
+                         !EvaluatePlaceWritability(call.Arguments[i], argTypes[i], scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false))
+                {
+                    context.Diagnostics.ReportCannotMutateImmutable(
+                        call.Arguments[i].GetSpan() ?? default,
+                        "alias target",
+                        "mutable alias requires a 'mut' target",
+                        call.GetSource());
+                    continue;
+                }
+            }
+            else if (param.IsRValueAlias && unwrappedParam.SpecialType is ReferenceSemanticType rRef)
+            {
+                if (!IsRValueExpression(call.Arguments[i]))
+                {
+                    context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                        call.Arguments[i].GetSpan() ?? default,
+                        $"&&{rRef.ElementType.ToDisplayString(context)}",
+                        call.GetSource());
+                    continue;
+                }
+                targetParamType = rRef.ElementType;
+            }
             if (ContainsUncollapsedLiteral(argTypes[i]))
             {
-                var collapsed = CollapseExpression(call.Arguments[i], param.Type, scope, containingFunction);
-                if (collapsed.IsError || !IsAssignableOrImplicitCast(param.Type, collapsed, call.Arguments[i]))
+                var collapsed = CollapseExpression(call.Arguments[i], targetParamType, scope, containingFunction);
+                if (collapsed.IsError || !IsAssignableOrImplicitCast(targetParamType, collapsed, call.Arguments[i]))
                 {
+                    var displayArg = CollapseLiteralToDefault(argTypes[i]);
+                    if (!displayArg.IsInferred && !displayArg.IsUnresolved && !displayArg.IsError)
+                    {
+                        argTypes[i] = displayArg;
+                        CollapseExpression(call.Arguments[i], displayArg, scope, containingFunction, allowDefaultUnconstrained: true);
+                    }
                     context.Diagnostics.ReportArgumentTypeMismatch(
                         call.Arguments[i].GetSpan() ?? default,
                         i + 1,
                         argTypes[i].ToQualifiedString(context),
-                        param.Type.ToQualifiedString(context),
+                        targetParamType.ToQualifiedString(context),
                         argLabel: argTypes[i].ToLabelString(context, scope),
-                        paramLabel: param.Type.ToLabelString(context, scope),
+                        paramLabel: targetParamType.ToLabelString(context, scope),
                         source: call.GetSource());
                 }
                 else
@@ -998,11 +1149,11 @@ internal sealed partial class ExpressionResolutionPass
                     argTypes[i] = collapsed;
                 }
             }
-            else if (!IsAssignableOrImplicitCast(param.Type, argTypes[i], call.Arguments[i]) &&
+            else if (!IsAssignableOrImplicitCast(targetParamType, argTypes[i], call.Arguments[i]) &&
                 !argTypes[i].IsError && !argTypes[i].IsUnresolved && !argTypes[i].IsInferred &&
-                !param.Type.IsError && !param.Type.IsUnresolved && !param.Type.IsInferred)
+                !targetParamType.IsError && !targetParamType.IsUnresolved && !targetParamType.IsInferred)
             {
-                if (TypeRef.IsNonContiguousSplitBase(param.Type, argTypes[i], context, out var splitBaseName))
+                if (TypeRef.IsNonContiguousSplitBase(targetParamType, argTypes[i], context, out var splitBaseName))
                 {
                     context.Diagnostics.ReportNonContiguousBaseConversion(
                         call.Arguments[i].GetSpan() ?? default,
@@ -1015,23 +1166,23 @@ internal sealed partial class ExpressionResolutionPass
                         call.Arguments[i].GetSpan() ?? default,
                         i + 1,
                         argTypes[i].ToQualifiedString(context),
-                        param.Type.ToQualifiedString(context),
+                        targetParamType.ToQualifiedString(context),
                         argLabel: argTypes[i].ToLabelString(context, scope),
-                        paramLabel: param.Type.ToLabelString(context, scope),
+                        paramLabel: targetParamType.ToLabelString(context, scope),
                         source: call.GetSource());
                 }
             }
             else if (!argTypes[i].IsError && !argTypes[i].IsUnresolved && !argTypes[i].IsInferred &&
-                     !param.Type.IsError && !param.Type.IsUnresolved && !param.Type.IsInferred)
+                     !targetParamType.IsError && !targetParamType.IsUnresolved && !targetParamType.IsInferred)
             {
-                ValidateConformanceConversion(argTypes[i], param.Type, call.Arguments[i], scope, containingFunction);
+                ValidateConformanceConversion(argTypes[i], targetParamType, call.Arguments[i], scope, containingFunction);
             }
         }
 
         return returnType;
     }
 
-    /// <summary>Records a secondary reference on <paramref name="call"/> to the invocation method of the <c>Function</c> or <c>Delegate</c> intrinsic.</summary>
+    /// <summary>Records a secondary reference on <paramref name="call"/> to the invocation method of the <c>Function</c> or <c>Method</c> intrinsic.</summary>
     private void RecordCallableIntrinsicInvokeReference(CallExpression call, string intrinsicTypeName)
     {
         if (!context.DiscoveredIntrinsics.TryGet(intrinsicTypeName, out var rawH))
@@ -1042,12 +1193,12 @@ internal sealed partial class ExpressionResolutionPass
             return;
 
         var scope = GetOwnedScope(typeSym);
-        MethodSymbol? chosen = null;
+        FunctionSymbol? chosen = null;
         int bestPriority = int.MaxValue;
 
         foreach (var sym in scope.Symbols.Values)
         {
-            if (sym is not MethodSymbol method)
+            if (sym is not FunctionSymbol method)
                 continue;
 
             int priority = method.Flags.HasFlag(FunctionFlags.TraitScoped)
@@ -1070,10 +1221,10 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (chosen is not null)
-            context.ResolvedTree.AddSecondaryReference(call, ResolutionContext.GetHandle(chosen));
+            context.ResolvedTree.AddSecondaryReference(call, FindHandle(chosen));
     }
 
-    /// <summary>Extracts a <see cref="FunctionSemanticType"/> from a function/delegate semantic type or a <c>Function</c> intrinsic instantiation.</summary>
+    /// <summary>Extracts a <see cref="FunctionSemanticType"/> from a function/method semantic type or a <c>Function</c> intrinsic instantiation.</summary>
     private bool TryAsFunctionSemanticType(TypeRef calleeType, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out FunctionSemanticType? fnType)
     {
         calleeType = UnwrapAliasAndDyn(calleeType);
@@ -1097,10 +1248,10 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Type-checks a call against resolved function or delegate parameter types, verifying argument count,
+    /// Type-checks a call against resolved function or method parameter types, verifying argument count,
     /// collapsing literal arguments, and validating assignability, implicit casts, and conformance conversions.
     /// </summary>
-    private TypeRef TypeCheckFunctionTypeCall(CallExpression call, IReadOnlyList<TypeRef> expectedParamTypes, TypeRef returnType, List<TypeRef> argTypes, Scope scope, SymbolHandle containingFunction)
+    private TypeRef TypeCheckFunctionTypeCall(CallExpression call, IReadOnlyList<TypeRef> expectedParamTypes, TypeRef returnType, List<TypeRef> argTypes, Scope scope, SymbolHandle containingFunction, IReadOnlyList<SymbolHandle>? paramHandles = null, int recvSkip = 0)
     {
         if (argTypes.Count != expectedParamTypes.Count)
         {
@@ -1114,11 +1265,58 @@ internal sealed partial class ExpressionResolutionPass
         for (int i = 0; i < argTypes.Count && i < expectedParamTypes.Count; i++)
         {
             var expectedType = expectedParamTypes[i];
+            var unwrappedExpected = TypeRef.UnwrapDyn(expectedType);
+            if (unwrappedExpected.SpecialType is AliasSemanticType { IsUnsafe: false } aliasParam)
+            {
+                if (aliasParam.IsRValue)
+                {
+                    if (!IsRValueExpression(call.Arguments[i]))
+                    {
+                        context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                            call.Arguments[i].GetSpan() ?? default,
+                            aliasParam.ToDisplayString(context),
+                            call.GetSource());
+                        continue;
+                    }
+                    expectedType = aliasParam.TargetType;
+                }
+                else if (aliasParam.IsMutable &&
+                         TypeRef.UnwrapDyn(argTypes[i]).SpecialType is not (ReferenceSemanticType or AliasSemanticType or ManagedReferenceSemanticType or PointerSemanticType) &&
+                         !EvaluatePlaceWritability(call.Arguments[i], argTypes[i], scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false))
+                {
+                    context.Diagnostics.ReportCannotMutateImmutable(
+                        call.Arguments[i].GetSpan() ?? default,
+                        "alias target",
+                        "mutable alias requires a 'mut' target",
+                        call.GetSource());
+                    continue;
+                }
+            }
+            else if (paramHandles is not null && i + recvSkip < paramHandles.Count &&
+                context.GetParameterSymbol(paramHandles[i + recvSkip]) is { IsRValueAlias: true } &&
+                unwrappedExpected.SpecialType is ReferenceSemanticType rRefParam)
+            {
+                if (!IsRValueExpression(call.Arguments[i]))
+                {
+                    context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                        call.Arguments[i].GetSpan() ?? default,
+                        $"&&{rRefParam.ElementType.ToDisplayString(context)}",
+                        call.GetSource());
+                    continue;
+                }
+                expectedType = rRefParam.ElementType;
+            }
             if (ContainsUncollapsedLiteral(argTypes[i]))
             {
                 var collapsed = CollapseExpression(call.Arguments[i], expectedType, scope, containingFunction);
                 if (collapsed.IsError || !IsAssignableOrImplicitCast(expectedType, collapsed, call.Arguments[i]))
                 {
+                    var displayArg = CollapseLiteralToDefault(argTypes[i]);
+                    if (!displayArg.IsInferred && !displayArg.IsUnresolved && !displayArg.IsError)
+                    {
+                        argTypes[i] = displayArg;
+                        CollapseExpression(call.Arguments[i], displayArg, scope, containingFunction, allowDefaultUnconstrained: true);
+                    }
                     context.Diagnostics.ReportArgumentTypeMismatch(
                         call.Arguments[i].GetSpan() ?? default,
                         i + 1,

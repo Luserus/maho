@@ -33,7 +33,7 @@ internal sealed partial class ExpressionResolutionPass
     }
 
     /// <summary>
-    /// Extracts expected parameter and return types from a function/delegate type or from a
+    /// Extracts expected parameter and return types from a function/method type or from a
     /// <c>Callable</c>, <c>CallableMut</c>, or <c>CallableOnce</c> trait instantiation.
     /// </summary>
     private bool TryExtractCallableExpectation(
@@ -92,7 +92,7 @@ internal sealed partial class ExpressionResolutionPass
 
     /// <summary>
     /// Finalizes a method member access by checking literal generic arguments, handling static or type-qualified
-    /// access, validating receiver mutability, and marking direct calls or creating a bound-method delegate.
+    /// access, validating receiver mutability, and marking direct calls or creating a method callable.
     /// </summary>
     private TypeRef FinalizeMethodMemberAccess(
         MemberAccessExpression access,
@@ -124,7 +124,7 @@ internal sealed partial class ExpressionResolutionPass
             return resolvedType;
         }
 
-        if (member is not MethodSymbol method)
+        if (member is not FunctionSymbol method)
             return resolvedType;
 
         if (HasFlagLiteral(method) &&
@@ -140,7 +140,7 @@ internal sealed partial class ExpressionResolutionPass
 
         if (isTypeAccess)
         {
-            return resolvedType.SpecialType is FunctionSemanticType fn && fn.IsDelegate
+            return resolvedType.SpecialType is FunctionSemanticType fn && fn.IsMethod
                 ? TypeRef.Function(fn.ReturnType, fn.ParameterTypes)
                 : resolvedType;
         }
@@ -164,7 +164,7 @@ internal sealed partial class ExpressionResolutionPass
             return resolvedType;
         }
 
-        return CreateBoundMethodDelegate(access, method, receiverType, resolvedType);
+        return CreateMethodCallable(access, method, receiverType, resolvedType);
     }
 
     /// <summary>Formats a mutable <see cref="ReceiverKind"/> into its source syntax representation for diagnostics.</summary>
@@ -208,10 +208,10 @@ internal sealed partial class ExpressionResolutionPass
             isAssignmentTarget: false);
     }
 
-    /// <summary>Records bound-method closure metadata on <paramref name="access"/> and returns its delegate <see cref="TypeRef"/>.</summary>
-    private TypeRef CreateBoundMethodDelegate(
+    /// <summary>Records method-reference closure metadata on <paramref name="access"/> and returns its <c>Method&lt;...&gt;</c> <see cref="TypeRef"/>.</summary>
+    private TypeRef CreateMethodCallable(
         MemberAccessExpression access,
-        MethodSymbol method,
+        FunctionSymbol method,
         TypeRef receiverType,
         TypeRef resolvedMethodType)
     {
@@ -226,7 +226,7 @@ internal sealed partial class ExpressionResolutionPass
         var fnType = resolvedMethodType.SpecialType as FunctionSemanticType;
         var returnType = fnType?.ReturnType ?? method.ReturnType;
         var paramTypes = fnType?.ParameterTypes ?? [];
-        return TypeRef.Delegate(returnType, paramTypes);
+        return TypeRef.Method(returnType, paramTypes);
     }
 
     /// <summary>
@@ -276,8 +276,8 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        var closureSym = SynthesizeClosureStructSymbol(lambdaScope, returnType, parameterTypes, capability, fields);
-        var closureType = TypeRef.Resolved(ResolutionContext.GetHandle(closureSym));
+        var closureHandle = SynthesizeClosureStructSymbol(lambdaScope, returnType, parameterTypes, capability, fields);
+        var closureType = TypeRef.Resolved(closureHandle);
         context.ResolvedTree.SetLambdaClosureType(lambda, closureType);
         return closureType;
     }
@@ -293,7 +293,7 @@ internal sealed partial class ExpressionResolutionPass
     /// Synthesizes a sealed closure struct symbol with capture fields, base/ownership conformances,
     /// <c>Callable*</c> operator implementations, and an optional destructor.
     /// </summary>
-    private TypeSymbol SynthesizeClosureStructSymbol(
+    private SymbolHandle SynthesizeClosureStructSymbol(
         Scope parentScope,
         TypeRef returnType,
         IReadOnlyList<TypeRef> parameterTypes,
@@ -305,14 +305,14 @@ internal sealed partial class ExpressionResolutionPass
             new SymbolPart($"__Closure_{++nextClosureId}"),
             TypeKind.Struct,
             containingNamespace: null,
-            syntax: null);
+            syntax: null,
+            out var closureHandle);
 
         closureSym.Flags = TypeFlags.Public | TypeFlags.Sealed;
         closureSym.SynthesizedClosureSignature = (returnType, parameterTypes.ToList());
-        var closureHandle = ResolutionContext.GetHandle(closureSym);
         var closureSelf = TypeRef.Resolved(closureHandle);
         var closureScope = context.CreateScope(parentScope);
-        ResolutionContext.BindChildScope(context.GlobalScope, closureSym, closureScope);
+        ResolutionContext.BindChildScope(context.GlobalScope, closureHandle, closureScope);
 
         var baseTypes = new List<TypeRef>();
         var linearizedBases = new List<SymbolHandle> { closureHandle };
@@ -338,10 +338,11 @@ internal sealed partial class ExpressionResolutionPass
                     closureScope,
                     new SymbolPart($"_cap_{i}_{capName}"),
                     closureHandle,
-                    syntax: null);
+                    syntax: null,
+                    out var fieldHandle);
                 fieldSym.Flags = VariableFlags.Private;
                 fieldSym.Type = capType;
-                product.Fields.Add(ResolutionContext.GetHandle(fieldSym));
+                product.Fields.Add(fieldHandle);
             }
         }
 
@@ -368,15 +369,14 @@ internal sealed partial class ExpressionResolutionPass
                 baseTypes.Add(dtorType);
                 linearizedBases.Add(dtorOp.TraitHandle);
 
-                var dropMethod = context.CreateMemberMethodSymbol(closureScope, new SymbolPart(context.GetMethodSymbol(dtorOp.MethodHandle)?.Name.Text ?? "Drop"), closureHandle, syntax: null);
+                var dropMethod = context.CreateMemberMethodSymbol(closureScope, new SymbolPart(context.GetFunctionSymbol(dtorOp.MethodHandle)?.Name.Text ?? "Drop"), closureHandle, syntax: null, out var dropMethodH);
                 dropMethod.Flags = FunctionFlags.Public | FunctionFlags.TraitScoped;
                 dropMethod.ExplicitTraitName = new SymbolName(dtorIfaceSym.Name);
                 dropMethod.ReturnType = TypeRef.EmptyTuple;
-                var dropMethodH = ResolutionContext.GetHandle(dropMethod);
-                var dropRecv = context.CreateParameterSymbol(closureScope, new SymbolPart("this"), dropMethodH, syntax: null);
+                var dropRecv = context.CreateParameterSymbol(closureScope, new SymbolPart("this"), dropMethodH, syntax: null, out var dropRecvH);
                 dropRecv.SynthesizedReceiverKind = ReceiverKind.MutReference;
                 dropRecv.Type = TypeRef.Reference(closureSelf, isMutable: true);
-                dropMethod.Parameters.Add(ResolutionContext.GetHandle(dropRecv));
+                dropMethod.Parameters.Add(dropRecvH);
 
                 var dtorConf = context.RegisterConformance(closureSelf, dtorType, dtorOp.TraitHandle, Accessibility.Public, closureHandle, isExtension: false, syntax: null);
                 dtorConf.MethodMap[dtorOp.MethodHandle] = dropMethodH;
@@ -385,7 +385,7 @@ internal sealed partial class ExpressionResolutionPass
 
         closureSym.BaseTypes = baseTypes;
         closureSym.LinearizedBases = linearizedBases;
-        return closureSym;
+        return closureHandle;
     }
 
     /// <summary>Propagates <c>derived</c>-templated trait conformances from a synthesized closure's base type to the closure itself.</summary>
@@ -431,7 +431,7 @@ internal sealed partial class ExpressionResolutionPass
 
         var op = opList[0];
         var ifaceSym = context.GetTypeSymbol(op.TraitHandle);
-        var opMethod = context.GetMethodSymbol(op.MethodHandle);
+        var opMethod = context.GetFunctionSymbol(op.MethodHandle);
         if (ifaceSym is null || opMethod is null)
             return;
 
@@ -444,13 +444,12 @@ internal sealed partial class ExpressionResolutionPass
         baseTypes.Add(ifaceType);
         linearizedBases.Add(op.TraitHandle);
 
-        var invokeMethod = context.CreateMemberMethodSymbol(closureScope, new SymbolPart(opMethod.Name.Text), closureHandle, syntax: null);
+        var invokeMethod = context.CreateMemberMethodSymbol(closureScope, new SymbolPart(opMethod.Name.Text), closureHandle, syntax: null, out var invokeHandle);
         invokeMethod.Flags = FunctionFlags.Public | FunctionFlags.TraitScoped;
         invokeMethod.ExplicitTraitName = new SymbolName(ifaceSym.Name);
         invokeMethod.ReturnType = returnType;
 
-        var invokeHandle = ResolutionContext.GetHandle(invokeMethod);
-        var recvParam = context.CreateParameterSymbol(closureScope, new SymbolPart("this"), invokeHandle, syntax: null);
+        var recvParam = context.CreateParameterSymbol(closureScope, new SymbolPart("this"), invokeHandle, syntax: null, out var recvHandle);
         recvParam.SynthesizedReceiverKind = recvKind;
         recvParam.Type = recvKind switch
         {
@@ -458,13 +457,13 @@ internal sealed partial class ExpressionResolutionPass
             ReceiverKind.MutReference => TypeRef.Reference(closureSelf, isMutable: true),
             _ => closureSelf
         };
-        invokeMethod.Parameters.Add(ResolutionContext.GetHandle(recvParam));
+        invokeMethod.Parameters.Add(recvHandle);
 
         for (int i = 0; i < parameterTypes.Count; i++)
         {
-            var argParam = context.CreateParameterSymbol(closureScope, new SymbolPart($"_arg{i}"), invokeHandle, syntax: null);
+            var argParam = context.CreateParameterSymbol(closureScope, new SymbolPart($"_arg{i}"), invokeHandle, syntax: null, out var argHandle);
             argParam.Type = parameterTypes[i];
-            invokeMethod.Parameters.Add(ResolutionContext.GetHandle(argParam));
+            invokeMethod.Parameters.Add(argHandle);
         }
 
         var fnParams = new List<TypeRef>(1 + parameterTypes.Count) { recvParam.Type };
@@ -488,7 +487,7 @@ internal sealed partial class ExpressionResolutionPass
         if (new OwnershipTypeClassifier(context).Classify(targetType) != OwnershipKind.Move)
             return false;
 
-        var targetH = ResolutionContext.GetHandle(targetSym);
+        var targetH = FindHandle(targetSym);
         bool moved = false;
 
         bool IsDirectTargetId(Expression expr)
@@ -560,7 +559,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (parent is CallExpression call && ReferenceEquals(call.Callee, member))
                 {
                     if (context.ResolvedTree.TryGetReference(member, out var mH) &&
-                        context.GetSymbol(mH) is MethodSymbol mSym &&
+                        context.GetSymbol(mH) is FunctionSymbol mSym &&
                         mSym.Parameters.Count > 0 &&
                         context.GetParameterSymbol(mSym.Parameters[0]) is { } p0 &&
                         p0.ReceiverKind == ReceiverKind.Value)
@@ -599,10 +598,9 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<SymbolHandle> paramHandles = context.GetSymbol(h) switch
         {
             FunctionSymbol f => f.Parameters,
-            MethodSymbol m => m.Parameters,
             _ => []
         };
-        int offset = context.GetSymbol(h) is MethodSymbol ms &&
+        int offset = context.GetSymbol(h) is FunctionSymbol ms &&
                      !ms.Flags.HasFlag(FunctionFlags.Static) &&
                      call.Callee is MemberAccessExpression ma &&
                      context.ResolvedTree.IsBoundMethodCall(ma)

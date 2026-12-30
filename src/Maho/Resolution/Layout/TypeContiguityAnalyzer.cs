@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace Maho.Resolution.Layout;
 
@@ -12,10 +14,10 @@ namespace Maho.Resolution.Layout;
 /// </summary>
 internal static class TypeContiguityAnalyzer
 {
-    private static readonly Dictionary<SymbolHandle, List<SymbolHandle>> fieldSequenceCache = [];
+    private static readonly ConditionalWeakTable<ResolutionContext, ConcurrentDictionary<SymbolHandle, List<SymbolHandle>>> fieldSequenceCaches = [];
 
     /// <summary>Clears the cached linearized field sequences across compilation runs.</summary>
-    public static void ClearCache() => fieldSequenceCache.Clear();
+    public static void ClearCache() => fieldSequenceCaches.Clear();
 
     /// <summary>
     /// Computes the complete topological field sequence for the specified type in C3 linearization DAG order.
@@ -24,7 +26,8 @@ internal static class TypeContiguityAnalyzer
     public static IReadOnlyList<SymbolHandle> GetFieldSequence(SymbolHandle typeHandle, ResolutionContext context)
     {
         typeHandle = context.UnwrapAlias(typeHandle);
-        if (fieldSequenceCache.TryGetValue(typeHandle, out var cached))
+        var cache = fieldSequenceCaches.GetOrCreateValue(context);
+        if (cache.TryGetValue(typeHandle, out var cached))
             return cached;
 
         var placedBases = new HashSet<SymbolHandle>();
@@ -40,7 +43,6 @@ internal static class TypeContiguityAnalyzer
             IReadOnlyList<TypeRef>? directBases = sym switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => null
             };
 
@@ -64,7 +66,6 @@ internal static class TypeContiguityAnalyzer
         IReadOnlyList<TypeRef>? rootDirectBases = rootSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => null
         };
 
@@ -80,7 +81,7 @@ internal static class TypeContiguityAnalyzer
         var ownRootFields = GetOwnInstanceFields(typeHandle, context);
         sequence.AddRange(ownRootFields);
 
-        fieldSequenceCache[typeHandle] = sequence;
+        cache[typeHandle] = sequence;
         return sequence;
     }
 
@@ -150,12 +151,12 @@ internal static class TypeContiguityAnalyzer
         if (sym is null)
             return result;
 
-        var scope = sym.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(sym)) ?? sym.EnclosingScope;
-        foreach (var s in scope.Symbols.Values)
+        var scope = sym.EnclosingScope.GetChildScope(typeHandle) ?? sym.EnclosingScope;
+        foreach (var (fh, s) in scope.Symbols)
         {
             if (s is FieldSymbol fs && !fs.Flags.HasFlag(VariableFlags.Static))
             {
-                result.Add(ResolutionContext.GetHandle(fs));
+                result.Add(fh);
             }
         }
 

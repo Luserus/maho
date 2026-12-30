@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Object-style <c>with</c> initializer clause for creation expressions. </summary>
-internal sealed class ObjectWithClause : SyntaxNode
+internal sealed class ObjectWithClause : CompositeSyntaxNode
 {
     /// <summary> With keyword token. </summary>
     public Token WithKeyword { get; }

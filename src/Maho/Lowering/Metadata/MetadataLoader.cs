@@ -7,13 +7,6 @@ using EishoCodec.Heaps;
 using EishoCodec.Tables;
 using Maho.Diagnostics;
 using Maho.Resolution;
-using EishoAccessibility = EishoCodec.Accessibility;
-using EishoConstKind = EishoCodec.ConstantValueKind;
-using EishoGenericKind = EishoCodec.GenericParameterKind;
-using EishoTypeKind = EishoCodec.TypeKind;
-using MahoAccessibility = Maho.Resolution.Accessibility;
-using MahoGenericKind = Maho.Syntax.GenericParameterKind;
-using MahoTypeKind = Maho.Resolution.TypeKind;
 
 namespace Maho.Lowering.Metadata;
 
@@ -109,32 +102,32 @@ internal static class MetadataLoader
             var gps = reader.GetGenericParamsOfType(i);
             string name = strings.GetString(tr.NameStr);
             var part = new SymbolPart(name, gps.Length);
-            var tKind = MapTypeKind(tr.TypeKind);
+            var tKind = tr.TypeKind;
 
             Symbol sym;
+            SymbolHandle handle;
             Scope ownerScope;
             if (tr.Owner.Table == TableId.Namespace)
             {
-                var ts = context.CreateTypeSymbol(context.GlobalScope, part, tKind, GetNs(tr.Owner), syntax: null);
+                var ts = context.CreateTypeSymbol(context.GlobalScope, part, tKind, GetNs(tr.Owner), syntax: null, out handle);
                 ts.Flags = MapTypeFlags(tr.Flags);
                 sym = ts;
                 ownerScope = context.CreateScope(context.GlobalScope);
-                ownerScope.OwnerSymbol = ResolutionContext.GetHandle(ts);
-                context.GlobalScope.ChildScopes[ownerScope.OwnerSymbol.Value] = ownerScope;
+                ownerScope.OwnerSymbol = handle;
+                context.GlobalScope.ChildScopes[handle] = ownerScope;
             }
             else
             {
                 var parentHandle = tokenToHandle.TryGetValue(tr.Owner, out var ph) ? ph : (SymbolHandle?)null;
                 var parentScope = tokenToScope.TryGetValue(tr.Owner, out var ps) ? ps : context.GlobalScope;
-                var ms = context.CreateMemberTypeSymbol(parentScope, part, tKind, parentHandle, syntax: null);
+                var ms = context.CreateMemberTypeSymbol(parentScope, part, tKind, parentHandle, syntax: null, out handle);
                 ms.Flags = MapTypeFlags(tr.Flags);
                 sym = ms;
                 ownerScope = context.CreateScope(parentScope);
-                ownerScope.OwnerSymbol = ResolutionContext.GetHandle(ms);
-                parentScope.ChildScopes[ownerScope.OwnerSymbol.Value] = ownerScope;
+                ownerScope.OwnerSymbol = handle;
+                parentScope.ChildScopes[handle] = ownerScope;
             }
 
-            var handle = ResolutionContext.GetHandle(sym);
             tokenToHandle[tok] = handle;
             tokenToScope[tok] = ownerScope;
 
@@ -148,8 +141,9 @@ internal static class MetadataLoader
                         ownerScope,
                         new SymbolPart(strings.GetString(gpRow.NameStr)),
                         sym,
-                        MapGenericKind(gpRow.ParamKind),
-                        gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.IsVariadic));
+                        gpRow.ParamKind,
+                        gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.IsVariadic),
+                        out var gpHandle);
                     gpSym.HasExplicitLayout = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitLayout);
                     gpSym.HasExplicitSized = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitSized);
                     gpSym.HasExplicitUnsized = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitUnsized);
@@ -158,10 +152,14 @@ internal static class MetadataLoader
                     gpSym.HasExplicitManaged = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitManaged);
                     gpSym.HasExplicitUnmanaged = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitUnmanaged);
                     gpSym.HasExplicitStruct = gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.HasExplicitStruct);
-                    gpHandles.Add(ResolutionContext.GetHandle(gpSym));
+                    gpSym.Variance = gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.Covariant)
+                        ? Maho.Syntax.GenericParameterVariance.Covariant
+                        : gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.Contravariant)
+                            ? Maho.Syntax.GenericParameterVariance.Contravariant
+                            : Maho.Syntax.GenericParameterVariance.Invariant;
+                    gpHandles.Add(gpHandle);
                 }
                 if (sym is TypeSymbol ts2) ts2.GenericParameters = gpHandles;
-                else if (sym is NestedTypeSymbol nts2) nts2.GenericParameters = gpHandles;
             }
         }
 
@@ -178,19 +176,17 @@ internal static class MetadataLoader
             for (int f = 0; f < fields.Length; f++)
             {
                 var fr = fields[f];
-                var fSym = context.CreateFieldSymbol(typeScope, new SymbolPart(strings.GetString(fr.NameStr)), typeHandle, syntax: null);
+                var fSym = context.CreateFieldSymbol(typeScope, new SymbolPart(strings.GetString(fr.NameStr)), typeHandle, syntax: null, out var fieldHandle);
                 fSym.Flags = MapVarFlags(fr.Flags);
-                fSym.DirectAccessibility = MapAccessibility(FlagHelpers.GetAccessibility((uint)fr.Flags));
-                fSym.ExtensionAccessibility = MapAccessibility(FlagHelpers.GetExtAccessibility(fr.Flags));
+                fSym.DirectAccessibility = FlagHelpers.GetAccessibility((uint)fr.Flags);
+                fSym.ExtensionAccessibility = FlagHelpers.GetExtAccessibility(fr.Flags);
                 fSym.IsVariadicPack = fr.Flags.HasFlag(VarFlags.IsVariadicPack);
                 fSym.Type = DecodeTypeBlob(reader, context, tokenToHandle, fr.TypeBlob, typeScope);
-                fieldHandles.Add(ResolutionContext.GetHandle(fSym));
+                fieldHandles.Add(fieldHandle);
             }
 
             if (typeSym is ProductTypeSymbol pts)
                 pts.Fields.AddRange(fieldHandles);
-            else if (typeSym is MemberProductTypeSymbol mpts)
-                mpts.Fields.AddRange(fieldHandles);
         }
 
         // 3. Hydrate FuncDefs (free & member)
@@ -204,36 +200,35 @@ internal static class MetadataLoader
             var part = new SymbolPart(strings.GetString(fr.NameStr), gps.Length);
 
             Symbol fnSym;
+            SymbolHandle fnHandle;
             Scope fnScope;
             if (fr.Owner.Table == TableId.Namespace)
             {
-                var fs = context.CreateFunctionSymbol(context.GlobalScope, part, GetNs(fr.Owner), syntax: null);
+                var fs = context.CreateFunctionSymbol(context.GlobalScope, part, GetNs(fr.Owner), syntax: null, out fnHandle);
                 fs.Flags = MapFuncFlags(fr.Flags);
                 fnSym = fs;
                 fnScope = context.CreateScope(context.GlobalScope);
-                fnScope.OwnerSymbol = ResolutionContext.GetHandle(fs);
-                context.GlobalScope.ChildScopes[fnScope.OwnerSymbol.Value] = fnScope;
+                fnScope.OwnerSymbol = fnHandle;
+                context.GlobalScope.ChildScopes[fnHandle] = fnScope;
             }
             else if (fr.Owner.Table == TableId.TypeDef && tokenToHandle.TryGetValue(fr.Owner, out var ownerH))
             {
                 var ownerScope = tokenToScope[fr.Owner];
-                var ms = context.CreateMemberMethodSymbol(ownerScope, part, ownerH, syntax: null);
+                var ms = context.CreateMemberMethodSymbol(ownerScope, part, ownerH, syntax: null, out fnHandle);
                 ms.Flags = MapFuncFlags(fr.Flags);
                 fnSym = ms;
                 fnScope = context.CreateScope(ownerScope);
-                fnScope.OwnerSymbol = ResolutionContext.GetHandle(ms);
-                ownerScope.ChildScopes[fnScope.OwnerSymbol.Value] = fnScope;
+                fnScope.OwnerSymbol = fnHandle;
+                ownerScope.ChildScopes[fnHandle] = fnScope;
 
-                if (context.GetSymbol(ownerH) is ProductTypeSymbol pts) pts.Methods.Add(ResolutionContext.GetHandle(ms));
-                else if (context.GetSymbol(ownerH) is SumTypeSymbol sts) sts.Methods.Add(ResolutionContext.GetHandle(ms));
-                else if (context.GetSymbol(ownerH) is MemberProductTypeSymbol mpts) mpts.Methods.Add(ResolutionContext.GetHandle(ms));
+                if (context.GetSymbol(ownerH) is ProductTypeSymbol pts) pts.Methods.Add(fnHandle);
+                else if (context.GetSymbol(ownerH) is SumTypeSymbol sts) sts.Methods.Add(fnHandle);
             }
             else
             {
                 continue;
             }
 
-            var fnHandle = ResolutionContext.GetHandle(fnSym);
             tokenToHandle[funcTok] = fnHandle;
             tokenToScope[funcTok] = fnScope;
 
@@ -243,7 +238,6 @@ internal static class MetadataLoader
                 string? cSig = intr.ConstSignatureStr != 0 ? strings.GetString(intr.ConstSignatureStr) : null;
                 string? lit = intr.LiteralSuffixStr != 0 ? strings.GetString(intr.LiteralSuffixStr) : null;
                 if (fnSym is FunctionSymbol fs1) { fs1.IntrinsicSignature = sig; fs1.IntrinsicConstSignature = cSig; fs1.LiteralSuffix = lit; }
-                else if (fnSym is MethodSymbol ms1) { ms1.IntrinsicSignature = sig; ms1.IntrinsicConstSignature = cSig; ms1.LiteralSuffix = lit; }
             }
 
             if (gps.Length > 0)
@@ -252,27 +246,28 @@ internal static class MetadataLoader
                 for (int g = 0; g < gps.Length; g++)
                 {
                     var gpRow = gps[g];
-                    var gpSym = context.CreateGenericParameterSymbol(
+                    context.CreateGenericParameterSymbol(
                         fnScope,
                         new SymbolPart(strings.GetString(gpRow.NameStr)),
                         fnSym,
-                        MapGenericKind(gpRow.ParamKind),
-                        gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.IsVariadic));
-                    gpHandles.Add(ResolutionContext.GetHandle(gpSym));
+                        gpRow.ParamKind,
+                        gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.IsVariadic),
+                        out var gpHandle);
+                    gpHandles.Add(gpHandle);
                 }
                 if (fnSym is FunctionSymbol fs2) fs2.GenericParameters = gpHandles;
-                else if (fnSym is MethodSymbol ms2) ms2.GenericParameters = gpHandles;
             }
 
             var paramHandles = new List<SymbolHandle>(ps.Length);
             for (int p = 0; p < ps.Length; p++)
             {
                 var pr = ps[p];
-                var pSym = context.CreateParameterSymbol(fnScope, new SymbolPart(strings.GetString(pr.NameStr)), fnHandle, syntax: null);
+                var pSym = context.CreateParameterSymbol(fnScope, new SymbolPart(strings.GetString(pr.NameStr)), fnHandle, syntax: null, out var pHandle);
                 pSym.Flags = MapVarFlags(pr.Flags);
                 pSym.IsAlias = pr.Flags.HasFlag(VarFlags.IsAlias);
+                pSym.IsRValueAlias = pr.Flags.HasFlag(VarFlags.IsRValueAlias);
                 pSym.Type = DecodeTypeBlob(reader, context, tokenToHandle, pr.TypeBlob, fnScope);
-                paramHandles.Add(ResolutionContext.GetHandle(pSym));
+                paramHandles.Add(pHandle);
             }
             if (fnSym is FunctionSymbol fs3)
             {
@@ -280,20 +275,17 @@ internal static class MetadataLoader
                 fs3.Type = DecodeTypeBlob(reader, context, tokenToHandle, fr.SignatureBlob, fnScope);
                 if (fs3.Type.SpecialType is FunctionSemanticType ft) fs3.ReturnType = ft.ReturnType;
             }
-            else if (fnSym is MethodSymbol ms3)
-            {
-                ms3.Parameters.AddRange(paramHandles);
-                ms3.Type = DecodeTypeBlob(reader, context, tokenToHandle, fr.SignatureBlob, fnScope);
-                if (ms3.Type.SpecialType is FunctionSemanticType ft) ms3.ReturnType = ft.ReturnType;
-            }
         }
 
         // 4. Hydrate Constants
         for (int i = 0; i < reader.ConstDefs.Length; i++)
         {
             var cr = reader.ConstDefs[i];
-            var cSym = context.CreateConstantSymbol(context.GlobalScope, new SymbolPart(strings.GetString(cr.NameStr)), GetNs(cr.Owner), syntax: null);
+            var cSym = context.CreateConstantSymbol(context.GlobalScope, new SymbolPart(strings.GetString(cr.NameStr)), GetNs(cr.Owner), syntax: null, out _);
+            if (cr.Owner.Table == TableId.TypeDef && tokenToHandle.TryGetValue(cr.Owner, out var cOwnerH))
+                cSym.Parent = cOwnerH;
             cSym.Flags = MapVarFlags(cr.Flags) | VariableFlags.Const;
+            cSym.IsAbstract = cr.Flags.HasFlag(VarFlags.IsAbstract);
             cSym.Type = DecodeTypeBlob(reader, context, tokenToHandle, cr.TypeBlob, null);
             cSym.Value = DecodeConstValue(reader, cr);
         }
@@ -303,7 +295,7 @@ internal static class MetadataLoader
 
     private static ConstantValue DecodeConstValue(EishoReader reader, ConstDefRow cr)
     {
-        var kind = (EishoConstKind)FlagHelpers.GetSubKind(cr.Flags);
+        var kind = (ConstantValueKind)FlagHelpers.GetSubKind(cr.Flags);
         if (cr.InlineOrConstRow == EishoFormat.NoneIndex)
             return ConstantValue.None;
 
@@ -311,9 +303,9 @@ internal static class MetadataLoader
         {
             return kind switch
             {
-                EishoConstKind.Bool => ConstantValue.FromBool(cr.InlineOrConstRow != 0),
-                EishoConstKind.Char => ConstantValue.FromChar(cr.InlineOrConstRow),
-                EishoConstKind.Int => ConstantValue.FromInt(unchecked((int)cr.InlineOrConstRow)),
+                ConstantValueKind.Bool => ConstantValue.FromBool(cr.InlineOrConstRow != 0),
+                ConstantValueKind.Char => ConstantValue.FromChar(cr.InlineOrConstRow),
+                ConstantValueKind.Int => ConstantValue.FromInt(unchecked((int)cr.InlineOrConstRow)),
                 _ => ConstantValue.None
             };
         }
@@ -323,9 +315,10 @@ internal static class MetadataLoader
             var cv = reader.ConstValues[(int)cr.InlineOrConstRow];
             return cv.Kind switch
             {
-                EishoConstKind.Str => ConstantValue.FromStr(reader.UserStrings.GetString(cv.PayloadBlobOrDataOff)),
-                EishoConstKind.Int => ConstantValue.FromInt(new BigInteger(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff), isUnsigned: false, isBigEndian: false)),
-                EishoConstKind.Float => ConstantValue.FromFloat(BinaryPrimitives.ReadDoubleLittleEndian(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff))),
+                ConstantValueKind.Str => ConstantValue.FromStr(reader.UserStrings.GetString(cv.PayloadBlobOrDataOff)),
+                ConstantValueKind.Int => ConstantValue.FromInt(new BigInteger(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff), isUnsigned: false, isBigEndian: false)),
+                ConstantValueKind.Float => ConstantValue.FromFloat(BinaryPrimitives.ReadDoubleLittleEndian(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff))),
+                ConstantValueKind.Float128 => ConstantValue.FromFloat128Bits(BinaryPrimitives.ReadUInt128LittleEndian(reader.Blobs.GetBlob(cv.PayloadBlobOrDataOff))),
                 _ => ConstantValue.None
             };
         }
@@ -367,6 +360,38 @@ internal static class MetadataLoader
                     if ((flags & 2) != 0)
                         DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope);
                     return TypeRef.Reference(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), (flags & 1) != 0);
+                }
+            case TypeSigTag.StorageAlias:
+                {
+                    byte flags = sig[pos++];
+                    bool isMut = (flags & 1) != 0;
+                    bool hasLt = (flags & 2) != 0;
+                    bool isUnsafe = (flags & 4) != 0;
+                    bool isRValue = (flags & 8) != 0;
+                    var lt = LifetimeRef.None;
+                    if (hasLt)
+                    {
+                        if ((uint)pos < (uint)sig.Length && (TypeSigTag)sig[pos] == TypeSigTag.LifetimeVar)
+                        {
+                            pos++;
+                            var lk = (EishoCodec.LifetimeKind)sig[pos++];
+                            uint slot = 0;
+                            if (lk is EishoCodec.LifetimeKind.Param or EishoCodec.LifetimeKind.Elided)
+                                slot = VarInt.ReadUInt32(sig, ref pos);
+                            lt = lk switch
+                            {
+                                EishoCodec.LifetimeKind.Static => LifetimeRef.Static,
+                                EishoCodec.LifetimeKind.Elided => LifetimeRef.Elided((int)slot),
+                                EishoCodec.LifetimeKind.Inferred => LifetimeRef.Inferred,
+                                _ => LifetimeRef.None
+                            };
+                        }
+                        else
+                        {
+                            DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope);
+                        }
+                    }
+                    return TypeRef.Alias(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), isMutable: isMut, isUnsafe: isUnsafe, lifetime: lt, isRValue: isRValue);
                 }
             case TypeSigTag.ManagedReference:
                 {
@@ -420,12 +445,12 @@ internal static class MetadataLoader
                     if (scope is not null)
                     {
                         int seen = 0;
-                        foreach (var s in scope.Symbols.Values)
+                        foreach (var (h, s) in scope.Symbols)
                         {
                             if (s is GenericParameterSymbol)
                             {
                                 if (seen == (int)idx)
-                                    return TypeRef.Resolved(ResolutionContext.GetHandle(s));
+                                    return TypeRef.Resolved(h);
                                 seen++;
                             }
                         }
@@ -463,51 +488,21 @@ internal static class MetadataLoader
             {
                 foreach (var m in matches)
                 {
-                    if (ResolutionContext.IsTypeSymbol(m))
-                        return TypeRef.Resolved(ResolutionContext.GetHandle(m));
+                    if (ResolutionContext.IsTypeSymbol(m.Symbol))
+                        return TypeRef.Resolved(m.Handle);
                 }
             }
         }
         return TypeRef.Unresolved;
     }
 
-    private static MahoTypeKind MapTypeKind(EishoTypeKind kind) => kind switch
-    {
-        EishoTypeKind.Class => MahoTypeKind.Class,
-        EishoTypeKind.Trait => MahoTypeKind.Trait,
-        EishoTypeKind.Attribute => MahoTypeKind.Attribute,
-        EishoTypeKind.Union => MahoTypeKind.Union,
-        EishoTypeKind.Enum => MahoTypeKind.Enum,
-        _ => MahoTypeKind.Struct
-    };
-
-    private static MahoGenericKind MapGenericKind(EishoGenericKind kind) => kind switch
-    {
-        EishoGenericKind.Integer => MahoGenericKind.Integer,
-        EishoGenericKind.Float => MahoGenericKind.Float,
-        EishoGenericKind.Str => MahoGenericKind.Str,
-        EishoGenericKind.Char => MahoGenericKind.Char,
-        EishoGenericKind.Constant => MahoGenericKind.Constant,
-        EishoGenericKind.Lifetime => MahoGenericKind.Lifetime,
-        EishoGenericKind.Any => MahoGenericKind.Any,
-        _ => MahoGenericKind.Type
-    };
-
-    private static MahoAccessibility MapAccessibility(EishoAccessibility acc) => acc switch
-    {
-        EishoAccessibility.Protected => MahoAccessibility.Protected,
-        EishoAccessibility.Internal => MahoAccessibility.Internal,
-        EishoAccessibility.Public => MahoAccessibility.Public,
-        _ => MahoAccessibility.Private
-    };
-
     private static Maho.Resolution.TypeFlags MapTypeFlags(EishoCodec.TypeFlags f)
     {
         var r = FlagHelpers.GetAccessibility((uint)f) switch
         {
-            EishoAccessibility.Public => Maho.Resolution.TypeFlags.Public,
-            EishoAccessibility.Internal => Maho.Resolution.TypeFlags.Internal,
-            EishoAccessibility.Protected => Maho.Resolution.TypeFlags.Protected,
+            Accessibility.Public => Maho.Resolution.TypeFlags.Public,
+            Accessibility.Internal => Maho.Resolution.TypeFlags.Internal,
+            Accessibility.Protected => Maho.Resolution.TypeFlags.Protected,
             _ => Maho.Resolution.TypeFlags.Private
         };
         if (f.HasFlag(EishoCodec.TypeFlags.Static)) r |= Maho.Resolution.TypeFlags.Static;
@@ -528,9 +523,9 @@ internal static class MetadataLoader
     {
         var r = FlagHelpers.GetAccessibility((uint)f) switch
         {
-            EishoAccessibility.Public => FunctionFlags.Public,
-            EishoAccessibility.Internal => FunctionFlags.Internal,
-            EishoAccessibility.Protected => FunctionFlags.Protected,
+            Accessibility.Public => FunctionFlags.Public,
+            Accessibility.Internal => FunctionFlags.Internal,
+            Accessibility.Protected => FunctionFlags.Protected,
             _ => FunctionFlags.Private
         };
         if (f.HasFlag(FuncFlags.Static)) r |= FunctionFlags.Static;
@@ -548,6 +543,8 @@ internal static class MetadataLoader
         if (f.HasFlag(FuncFlags.Partial)) r |= FunctionFlags.Partial;
         if (f.HasFlag(FuncFlags.Untagged)) r |= FunctionFlags.Untagged;
         if (f.HasFlag(FuncFlags.Literal)) r |= FunctionFlags.Literal;
+        if (f.HasFlag(FuncFlags.ReflectsReadOnly)) r |= FunctionFlags.ReflectsReadOnly;
+        if (f.HasFlag(FuncFlags.ReflectsEmit)) r |= FunctionFlags.ReflectsEmit;
         return r;
     }
 
@@ -555,9 +552,9 @@ internal static class MetadataLoader
     {
         var r = FlagHelpers.GetAccessibility((uint)f) switch
         {
-            EishoAccessibility.Public => VariableFlags.Public,
-            EishoAccessibility.Internal => VariableFlags.Internal,
-            EishoAccessibility.Protected => VariableFlags.Protected,
+            Accessibility.Public => VariableFlags.Public,
+            Accessibility.Internal => VariableFlags.Internal,
+            Accessibility.Protected => VariableFlags.Protected,
             _ => VariableFlags.Private
         };
         if (f.HasFlag(VarFlags.Static)) r |= VariableFlags.Static;

@@ -1,0 +1,20 @@
+namespace Std.Runtime.Reflection;
+
+/// Read-only field descriptor borrowing string/type views for module lifetime 'm.
+public struct FieldInfo<'m>
+{
+    public name: Str&'m;
+    public offset: NUInt;
+    public flags: UInt32;
+    public typeId: UInt64;
+
+    public Name: Str&'m => name;
+    public Offset: NUInt => offset;
+    public IsPublic: Bool => (flags & 3) == 3;
+    public IsStatic: Bool => (flags & (1 << 4)) != 0;
+    public IsReadonly: Bool => (flags & (1 << 5)) != 0;
+    public IsMut: Bool => (flags & (1 << 7)) != 0;
+
+    [ReflectsReadOnly]
+    public Type: Optional<TypeInfo&'m> => ReflectionLookupTypeById::<'m>(typeId);
+}

@@ -83,7 +83,7 @@ internal sealed class MacroExpander
         GenericName g => g.Name,
         ScopeQualifiedName sq => GetTrailingNameToken(sq.MemberName),
         QualifiedName q when q.Parts.Count > 0 => GetTrailingNameToken(q.Parts[^1]),
-        _ => new Token(name.GetSource() ?? new SourceText(string.Empty), name.GetSpan() ?? default, TokenKind.Identifier, [], [], MatchingKeywordKind.None, name.ToString() ?? "")
+        _ => Token.Create(name.GetSource() ?? new SourceText(string.Empty), name.GetSpan() ?? default, TokenKind.Identifier, [], [], MatchingKeywordKind.None, name.ToString() ?? "")
     };
 
     /// <summary>Constructs an <see cref="ExpansionOrigin"/> for a declarative macro invocation and records the call site in the context.</summary>
@@ -774,12 +774,12 @@ internal sealed class MacroExpander
                         string targetName = targetToken.Value;
                         string quoted = $"\"{targetName}\"";
                         var stringToken = CloneTemplateToken(
-                            new Token(
+                            Token.CreateMerged(
                                 new SourceText(quoted),
                                 new TextSpan(0, quoted.Length),
                                 TokenKind.String,
-                                templateTokens[i].LeadingTrivia,
-                                templateTokens[closeParenIdx].TrailingTrivia),
+                                templateTokens[i],
+                                templateTokens[closeParenIdx]),
                             expansionId,
                             templateContext,
                             templateTokensSet);
@@ -934,15 +934,7 @@ internal sealed class MacroExpander
     /// <summary>Clones a template token, stamps it with hygienic macro-expansion syntax context, and records it in <paramref name="templateTokensSet"/>.</summary>
     private Token CloneTemplateToken(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> templateTokensSet)
     {
-        var cloned = new Token(
-            token.Source,
-            token.Span,
-            token.Kind,
-            token.LeadingTrivia,
-            token.TrailingTrivia,
-            token.MatchingKind,
-            token.CustomValue,
-            token.IsEscapedIdentifier);
+        var cloned = token.Clone();
 
         if (context is not null && expansionId != 0)
         {
@@ -1399,7 +1391,7 @@ internal sealed class MacroExpander
             lexedTokens[0].Kind != TokenKind.BadToken &&
             lexedTokens[1].Kind == TokenKind.EndToken)
         {
-            mergedToken = new Token(
+            mergedToken = Token.Create(
                 lexedTokens[0].Source,
                 lexedTokens[0].Span,
                 lexedTokens[0].Kind,
@@ -1458,6 +1450,9 @@ internal sealed class MacroExpander
                 break;
             case TopLevelFunctionDeclaration f when !HasPrivateModifier(f.Function.Signature.Modifiers):
                 ExposeNamedSyntaxToken(f.Function.Signature.Identifier);
+                break;
+            case TopLevelPropertyDeclaration p when !HasPrivateModifier(p.Property.Modifiers):
+                ExposeNamedSyntaxToken(p.Property.Identifier);
                 break;
             case TopLevelVariableDeclaration v when !HasPrivateModifier(v.Declaration.Modifiers):
                 ExposeNamedSyntaxToken(v.Declaration.Declarator.Identifier);
@@ -1563,11 +1558,11 @@ internal sealed class MacroExpander
             tokens[index + 1].Kind is TokenKind.Dot &&
             tokens[index + 2].Kind is TokenKind.Dot &&
             tokens[index].Span.End == tokens[index + 1].Span.Start &&
-            tokens[index].TrailingTrivia.Length == 0 &&
-            tokens[index + 1].LeadingTrivia.Length == 0 &&
+            !tokens[index].HasTrailingTrivia &&
+            !tokens[index + 1].HasLeadingTrivia &&
             tokens[index + 1].Span.End == tokens[index + 2].Span.Start &&
-            tokens[index + 1].TrailingTrivia.Length == 0 &&
-            tokens[index + 2].LeadingTrivia.Length == 0)
+            !tokens[index + 1].HasTrailingTrivia &&
+            !tokens[index + 2].HasLeadingTrivia)
         {
             length = 3;
             return true;

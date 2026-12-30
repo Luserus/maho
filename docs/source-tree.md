@@ -20,7 +20,7 @@ The repository is organized into ten focused projects under `src/` plus test sui
 - `tests/Maho.Tests`: xUnit test suite covering syntax, semantics, types, intrinsics, macros, diagnostics, lowering, tooling, and LSP behavior.
 - `tests/EishoCodec.Tests`: unit tests for Eisho container format, metadata tables/heaps, token/mask helpers, EIL encoding/decoding, and verification.
 - `tests/Eil2LlvmIr.Tests`: unit tests for `eil2llvmir` generic specialization, target layouts, intrinsics, vtables/RTTI, and LLVM IR emission.
-- `Samples/TestStd`: multi-project standard library workspace (`TestStd.mrws`) containing `Std.Core`, `Std.Meta`, `Std.Runtime`, `Std.Macros`, `Std.Memory`, `Std.Collections`, `Std.Text`, and `Std.IO`.
+- `Samples/TestStd`: multi-project standard library workspace (`TestStd.mrws`) with projects under `src/`: `Core`, `Meta`, `Runtime` (and nested `Runtime/Platform`), `Memory`, `Collections`, `Text`, and `IO`.
 - `Samples/TestApp`: standalone sample executable project referencing the `Samples/TestStd` library projects.
 
 ## Distribution & Build Scripts

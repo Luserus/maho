@@ -1,0 +1,43 @@
+using Std.Runtime;
+using Std.Memory;
+
+namespace Std.Text;
+
+public func FormatUInt64(value: UInt64, out: FormatBuffer mut&) -> ()
+{
+    if (value == 0)
+    {
+        out->WriteByte(48);
+        return;
+    }
+
+    let mut raw: StackBuf32 = StackBuf32.Zero();
+    let mut n: UInt64 = value;
+    let mut pos: NUInt = 32;
+    unsafe
+    {
+        let basePtr: UInt8 mut* = raw as UInt8 mut*;
+        let slice: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut(basePtr, 32);
+        while (n > 0 && pos > 0)
+        {
+            pos = pos - 1;
+            let digit: UInt8 = (n % 10) as UInt8;
+            SliceWriteUninit::<UInt8>(slice, pos, 48 + digit);
+            n = n / 10;
+        }
+        let digitSlice: UInt8[]& = Slice<UInt8>.FromRawParts(PtrFromAddress::<UInt8>(basePtr.address + pos), 32 - pos);
+        out->WriteBytes(digitSlice);
+    }
+}
+
+public func FormatInt64(value: Int64, out: FormatBuffer mut&) -> ()
+{
+    if (value < 0)
+    {
+        out->WriteByte(45);
+        let mag: UInt64 = (0 as UInt64) - (value as UInt64);
+        FormatUInt64(mag, out);
+        return;
+    }
+    FormatUInt64(value as UInt64, out);
+}

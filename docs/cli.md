@@ -21,7 +21,7 @@ build-maho
 
 Flags:
 - Default: Release build into `bin/` (`miryo/`, `maho/`, `shims/`, and `eisho/`).
-- `-s` / `--single-file`: Self-contained NativeAOT executables.
+- `-n` / `--native`: Self-contained NativeAOT executables.
 - `-d` / `--debug`: Debug build with `.pdb` symbols and `.deps.json`.
 - `--all`: Cross-platform builds (`linux-x64`, `linux-arm64`, `win-x64`, `osx-x64`, `osx-arm64`).
 - `--install` / `-i`: Install into `~/.miryo/` and `~/.eisho/`.
@@ -92,7 +92,7 @@ All value-taking long options require `--flag=<value>` syntax (short flags like 
 `TerminalDiagnosticRenderer` emits Rust-style diagnostics with gutters, primary carets (`^^^^`), secondary labels (`----`), notes, help messages, and macro tracebacks.
 
 - **Text & Pretty modes**: `Error`, `Warning`, and `Info` diagnostics are rendered. **`Hint` diagnostics (`MH4001`, `MH4002`) are intentionally omitted** so terminal builds stay clean while editors still receive faded hints via LSP.
-- **JSON mode (`--diagnostics json`)**: All severities including `"hint"` are included.
+- **JSON mode (`--diagnostics=json`)**: All severities including `"hint"` are included.
 - **Result pipe (`--result-pipe`)**: Reports `errorCount`, `warningCount`, and `infoCount` (`Hint` is excluded from `infoCount`).
 
 ### Exit Behavior

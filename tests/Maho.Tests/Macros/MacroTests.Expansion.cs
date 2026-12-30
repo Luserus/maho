@@ -714,11 +714,11 @@ public sealed partial class MacroTests
         Assert.Single(constants, c => c.IsMacroGenerated);
         Assert.Single(constants, c => !c.IsMacroGenerated);
 
-        var localFns = compilation.Context.MethodSymbols.Where(f => f.Name.Text == "localFn").ToList();
+        var localFns = compilation.Context.FunctionSymbols.Where(f => f.Name.Text == "localFn").ToList();
         Assert.Equal(2, localFns.Count);
         Assert.Single(localFns, f => f.IsMacroGenerated);
 
-        var localTypes = compilation.Context.NestedTypeSymbols.Where(t => t.Name.Text == "LocalBox").ToList();
+        var localTypes = compilation.Context.TypeSymbols.Where(t => t.IsNested && t.Name.Text == "LocalBox").ToList();
         Assert.Equal(2, localTypes.Count);
         Assert.Single(localTypes, t => t.IsMacroGenerated);
 

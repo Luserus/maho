@@ -1,0 +1,77 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Reader-writer spin lock allowing concurrent readers or one exclusive writer.
+// State: 0 = unlocked, >0 = active reader count, -1 = exclusive writer held.
+public struct RwLock<T> where T : Struct, Sized
+{
+    internal state: AtomicInt32;
+    internal value: T;
+
+    public func New(initial: T) -> RwLock<T>
+    {
+        return new RwLock<T>
+        {
+            state = AtomicInt32.New(0),
+            value = initial
+        };
+    }
+
+    public func AcquireRead(this mut&) -> ()
+    {
+        let mut acquired: Bool = false;
+        while (!acquired)
+        {
+            let cur: Int32 = this->state.Load(MemoryOrder.Relaxed);
+            if (cur >= 0)
+            {
+                let mut exp: Int32 = cur;
+                unsafe
+                {
+                    if (this->state.CompareExchange(&mut exp, cur + 1, MemoryOrder.Acquire, MemoryOrder.Relaxed))
+                    {
+                        acquired = true;
+                    }
+                }
+            }
+            else
+            {
+                Thread.Yield();
+            }
+        }
+    }
+
+    public func ReleaseRead(this mut&) -> ()
+    {
+        let _prev: Int32 = this->state.FetchSub(1, MemoryOrder.Release);
+    }
+
+    public func AcquireWrite(this mut&) -> ()
+    {
+        let mut acquired: Bool = false;
+        while (!acquired)
+        {
+            let mut exp: Int32 = 0;
+            unsafe
+            {
+                if (this->state.CompareExchange(&mut exp, -1, MemoryOrder.Acquire, MemoryOrder.Relaxed))
+                {
+                    acquired = true;
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
+        }
+    }
+
+    public func ReleaseWrite(this mut&) -> ()
+    {
+        this->state.Store(0, MemoryOrder.Release);
+    }
+
+    public func DataRef(this&) -> T& => &this->value;
+    public func DataMut(this mut&) -> T mut& => &mut this->value;
+}

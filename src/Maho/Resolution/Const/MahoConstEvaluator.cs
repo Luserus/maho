@@ -80,6 +80,7 @@ internal enum ConstValKind : byte
     Bool,
     Int,
     Float,
+    Float128,
     Char,
     Str,
     Struct,
@@ -220,6 +221,7 @@ internal sealed class ConstVal
     public bool BoolVal { get; }
     public BigInteger IntVal { get; }
     public double FloatVal { get; }
+    public UInt128 FloatBits128 { get; }
     public uint CharVal { get; }
     public string StrVal { get; } = string.Empty;
     public Dictionary<string, ConstCell>? StructFields { get; }
@@ -237,7 +239,7 @@ internal sealed class ConstVal
     private ConstVal(ConstValKind kind) => Kind = kind;
 
     /// <summary> Initializes a <see cref="ConstVal"/> with the specified kind and typed payload. </summary>
-    private ConstVal(ConstValKind kind, bool b = false, BigInteger? i = null, double f = 0.0, uint c = 0, string? s = null,
+    private ConstVal(ConstValKind kind, bool b = false, BigInteger? i = null, double f = 0.0, UInt128 f128 = default, uint c = 0, string? s = null,
         Dictionary<string, ConstCell>? fields = null, string? typeName = null, List<ConstCell>? elements = null,
         TokenStream tokens = default, ConstTokenTreeValue? tree = null, ConstSpanValue? span = null,
         Token? identToken = null, TokenKind delim = TokenKind.NullToken, ConstDiagBuilderValue? diag = null, ConstCell? cellRef = null)
@@ -246,6 +248,7 @@ internal sealed class ConstVal
         BoolVal = b;
         IntVal = i ?? BigInteger.Zero;
         FloatVal = f;
+        FloatBits128 = f128;
         CharVal = c;
         StrVal = s ?? string.Empty;
         StructFields = fields;
@@ -266,6 +269,8 @@ internal sealed class ConstVal
     public static ConstVal Int(BigInteger v) => new(ConstValKind.Int, i: v);
     /// <summary> Creates a floating-point compile-time value. </summary>
     public static ConstVal Float(double v) => new(ConstValKind.Float, f: v);
+    /// <summary> Creates a 128-bit IEEE-754 floating-point compile-time value preserving exact bit pattern. </summary>
+    public static ConstVal Float128Bits(UInt128 bits) => new(ConstValKind.Float128, f128: bits);
     /// <summary> Creates a Unicode scalar character compile-time value. </summary>
     public static ConstVal Char(uint v) => new(ConstValKind.Char, c: v);
     /// <summary> Creates a string compile-time value. </summary>
@@ -314,6 +319,7 @@ internal sealed class ConstVal
             case ConstValKind.Bool: return ConstantValue.FromBool(v.BoolVal);
             case ConstValKind.Int: return ConstantValue.FromInt(v.IntVal);
             case ConstValKind.Float: return ConstantValue.FromFloat(v.FloatVal);
+            case ConstValKind.Float128: return ConstantValue.FromFloat128Bits(v.FloatBits128);
             case ConstValKind.Char: return ConstantValue.FromChar(v.CharVal);
             case ConstValKind.Str: return ConstantValue.FromStr(v.StrVal);
             case ConstValKind.Struct when v.StructFields is not null:
@@ -352,6 +358,7 @@ internal sealed class ConstVal
         ConstantValueKind.Bool => Bool(cv.AsBool),
         ConstantValueKind.Int => Int(cv.AsInt),
         ConstantValueKind.Float => Float(cv.AsFloat),
+        ConstantValueKind.Float128 => Float128Bits(cv.AsFloat128Bits),
         ConstantValueKind.Char => Char(cv.AsChar),
         ConstantValueKind.Str => Str(cv.AsStr),
         ConstantValueKind.Aggregate when cv.AsAggregate.Fields is { } fields =>
@@ -676,7 +683,9 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 
             case LocalConstantDeclaration constDecl:
                 {
-                    var initVal = EvalExpr(constDecl.Declaration.Value, env, out flow).Deref();
+                    if (constDecl.Declaration.Value is not { } constValExpr)
+                        return ConstVal.UnitVal;
+                    var initVal = EvalExpr(constValExpr, env, out flow).Deref();
                     if (aborted || flow != FlowControl.None)
                         return initVal;
 
@@ -1025,6 +1034,11 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             TokenKind.AsteriskEquals => TokenKind.Asterisk,
             TokenKind.ForwardSlashEquals => TokenKind.ForwardSlash,
             TokenKind.PercentageEquals => TokenKind.Percentage,
+            TokenKind.AmpersandEquals => TokenKind.Ampersand,
+            TokenKind.VerticalBarEquals => TokenKind.VerticalBar,
+            TokenKind.CaretEquals => TokenKind.Caret,
+            TokenKind.LessThanLessThanEquals => TokenKind.LessThanLessThanSigns,
+            TokenKind.GreaterThanGreaterThanEquals => TokenKind.GreaterThanGreaterThanSigns,
             _ => null
         };
 
@@ -1032,10 +1046,17 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return ConstVal.NoneVal;
 
         var updated = ApplyBinaryOp(binOp.Value, cell.Value.Deref(), rhs, assign, context.GetExpressionType(assign.LhsExpression));
-        if (updated.Kind == ConstValKind.None && !aborted &&
-            TryInvokeResolvedOperator(assign, cell, cell.Value.Deref(), rhs, out var overloadedUpdated, out flow))
+        if (updated.Kind == ConstValKind.None && !aborted)
         {
-            updated = overloadedUpdated;
+            if (TryInvokeResolvedOperator(assign, cell, cell.Value.Deref(), rhs, out var overloadedUpdated, out flow))
+            {
+                if (aborted || flow != FlowControl.None)
+                    return ConstVal.NoneVal;
+                // Explicit *Assignment operator methods mutate `cell` in-place via `this mut&` and return Unit.
+                if (overloadedUpdated.Kind == ConstValKind.Unit)
+                    return ConstVal.UnitVal;
+                updated = overloadedUpdated;
+            }
         }
 
         if (aborted || flow != FlowControl.None || updated.Kind == ConstValKind.None)
@@ -1063,20 +1084,6 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (op == TokenKind.Asterisk)
         {
             return EvalExpr(unary.Operand, env, out flow).Deref();
-        }
-
-        if (op is TokenKind.PlusPlus or TokenKind.MinusMinus)
-        {
-            var cell = EvalLValueCell(unary.Operand, env);
-            if (cell is null) return ConstVal.NoneVal;
-            var cur = cell.Value.Deref();
-            if (cur.Kind != ConstValKind.Int) return ConstVal.NoneVal;
-            BigInteger delta = op == TokenKind.PlusPlus ? 1 : -1;
-            var next = cur.IntVal + delta;
-            if (!CheckFixedWidthIntRange(next, context.GetExpressionType(unary), unary.OperatorToken.Span, unary.GetSource()))
-                return ConstVal.NoneVal;
-            cell.Value = ConstVal.Int(next);
-            return unary.Position == UnaryPosition.Prefix ? cell.Value : cur;
         }
 
         var operand = EvalExpr(unary.Operand, env, out flow).Deref();
@@ -1543,7 +1550,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     private ConstVal EvalConstructorCall(ConstructorCallExpression ctorCall, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
-        if (context.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && context.GetSymbol(ctorHandle) is MethodSymbol ctorMethod)
+        if (context.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && context.GetSymbol(ctorHandle) is FunctionSymbol ctorMethod)
         {
             var args = new List<ConstVal>(ctorCall.Arguments.Count);
             foreach (var a in ctorCall.Arguments)
@@ -1596,6 +1603,14 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (activeContext.ResolvedTree.TryGetReference(access, out var memHandle))
         {
             var memSym = activeContext.GetSymbol(memHandle);
+            if (memSym is ConstantSymbol cs)
+            {
+                if (cs.Value.Kind != ConstantValueKind.None)
+                    return ConstVal.FromConstantValue(cs.Value);
+                if (cs.Syntax?.Value is { } cVal)
+                    return EvalExpr(cVal, new EvalEnv(), out flow).Deref();
+                return ConstVal.NoneVal;
+            }
             if (memSym is FieldSymbol fs && fs.Flags.HasFlag(VariableFlags.Const) && fs.Syntax?.Declarator.Initializer?.Initializer is { } fi)
                 return EvalExpr(fi, new EvalEnv(), out flow).Deref();
             if (memSym is PropertySymbol ps && (ps.IntrinsicConstSignature is not null || ps.IntrinsicSignature is not null || ps.Syntax is not null))
@@ -1640,7 +1655,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
 
         foreach (var hop in hops)
         {
-            if (context.GetMethodSymbol(hop.OperatorHandle) is { } arrowMethod)
+            if (context.GetFunctionSymbol(hop.OperatorHandle) is { } arrowMethod)
             {
                 if (context.DiscoveredOperators.TryGetIntrinsicFunctionKind(hop.OperatorHandle, out var arrowKind) &&
                     arrowKind is IntrinsicFunctionKind.ReferenceArrow or IntrinsicFunctionKind.MutableReferenceArrow)
@@ -1759,7 +1774,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (!context.ResolvedTree.TryGetReference(site, out var opHandle))
             return false;
 
-        if (context.GetSymbol(opHandle) is not MethodSymbol opMethod)
+        if (context.GetSymbol(opHandle) is not FunctionSymbol opMethod)
             return false;
 
         bool isConstOrHook = opMethod.Flags.HasFlag(FunctionFlags.Const) || opMethod.IntrinsicConstSignature is not null;
@@ -1807,7 +1822,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return EvalBuiltInConstLiteralMethod(fallbackBuiltinAccess, env, out flow);
         }
 
-        if (call.Callee is MemberAccessExpression memAccess && calleeSym is MethodSymbol methodSym && !methodSym.Flags.HasFlag(FunctionFlags.Static))
+        if (call.Callee is MemberAccessExpression memAccess && calleeSym is FunctionSymbol methodSym && !methodSym.Flags.HasFlag(FunctionFlags.Static))
         {
             receiverCell = EvalLValueCell(memAccess.Expression, env)
                 ?? new ConstCell(EvalExpr(memAccess.Expression, env, out flow).Deref());
@@ -1860,11 +1875,18 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         if (calleeSym is null)
             return ConstVal.NoneVal;
 
-        var symHandle = ResolutionContext.GetHandle(calleeSym);
+        var symHandle = ResolutionContext.FindHandleInScope(calleeSym);
         if (symHandle != default &&
             context.DiscoveredOperators.TryGetBoundConstContract(symHandle, out var boundContract))
         {
             return boundContract.Handler(this, receiverCell, args, callSite);
+        }
+
+        if (symHandle != default &&
+            context.DiscoveredOperators.TryGetIntrinsicFunctionKind(symHandle, out var intrFnKind) &&
+            intrFnKind == IntrinsicFunctionKind.Transmute)
+        {
+            return EvalTransmute(args, callSite);
         }
 
         if (calleeSym is FunctionSymbol fnSym)
@@ -1872,18 +1894,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             if (!fnSym.Flags.HasFlag(FunctionFlags.Const) || fnSym.Syntax?.Body is not { } fnBody)
                 return ConstVal.NoneVal;
 
-            return InvokeFunctionBody(fnSym.Parameters, fnSym.GenericParameters, fnBody, null, args, callSite, callerEnv);
-        }
-
-        if (calleeSym is MethodSymbol methodSym)
-        {
-            if (methodSym.Syntax?.Body is not { } mBody)
-                return ConstVal.NoneVal;
-
-            if (!methodSym.Flags.HasFlag(FunctionFlags.Const))
-                return ConstVal.NoneVal;
-
-            return InvokeFunctionBody(methodSym.Parameters, methodSym.GenericParameters, mBody, receiverCell, args, callSite, callerEnv);
+            return InvokeFunctionBody(fnSym.Parameters, fnSym.GenericParameters, fnBody, fnSym.IsFreeFunction ? null : receiverCell, args, callSite, callerEnv);
         }
 
         if (calleeSym is ProcMacroSymbol pmSym && pmSym.Syntax.Body is { } pmBody)
@@ -2075,17 +2086,19 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             return default;
 
         var span = nameToken.AsSpan();
-        foreach (var m in context.MacroSymbols)
+        for (int mi = 0; mi < context.MacroSymbols.Count; mi++)
         {
-            var mh = ResolutionContext.GetHandle(m);
+            var m = context.MacroSymbols[mi];
+            var mh = context.MakeHandle(SymbolKind.Macro, mi);
             if (m.Name.MatchesText(span) && context.DiscoveredOperators.TryGetIntrinsicMacroKind(mh, out _))
                 return mh;
         }
         foreach (var proj in context.ReferencedProjects)
         {
-            foreach (var m in proj.MacroSymbols)
+            for (int mi = 0; mi < proj.MacroSymbols.Count; mi++)
             {
-                var mh = ResolutionContext.GetHandle(m);
+                var m = proj.MacroSymbols[mi];
+                var mh = proj.MakeHandle(SymbolKind.Macro, mi);
                 if (m.Name.MatchesText(span) && context.DiscoveredOperators.TryGetIntrinsicMacroKind(mh, out _))
                     return mh;
             }
@@ -2131,7 +2144,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
     /// <summary> Clones a quote template token and attaches an opaque hygiene expansion context when <paramref name="expansionId"/> is non-zero. </summary>
     private Token CloneTokenSimple(Token token, int expansionId, SyntaxContextId templateContext, HashSet<Token> set)
     {
-        var cloned = new Token(token.Source, token.Span, token.Kind, token.LeadingTrivia, token.TrailingTrivia, token.MatchingKind, token.CustomValue, token.IsEscapedIdentifier);
+        var cloned = token.Clone();
         if (expansionId != 0)
         {
             var baseCtx = context.GetSyntaxContext(token);
@@ -2179,14 +2192,6 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             case ProductTypeSymbol pts:
                 name = pts.Name.Text;
                 fields = pts.Fields;
-                return true;
-            case MemberProductTypeSymbol mpts:
-                name = mpts.Name.Text;
-                fields = mpts.Fields;
-                return true;
-            case LocalProductTypeSymbol lpts:
-                name = lpts.Name.Text;
-                fields = lpts.Fields;
                 return true;
             default:
                 name = sym.Name.Text;

@@ -72,8 +72,8 @@ public sealed class GenericSpecializationTests
 
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
             Assert.Empty(LlvmIrVerifier.Verify(modIr, "ExtMod"));
-            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "UInt64", "ToString"])}(ptr %arg_0)", modIr);
-            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "Int32", "ToString"])}(ptr %arg_0)", modIr);
+            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "UInt64", "ToString"])}(ptr noundef nonnull align 8 dereferenceable(8) %arg_0) nounwind", modIr);
+            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "Int32", "ToString"])}(ptr noundef nonnull align 4 dereferenceable(4) %arg_0) nounwind", modIr);
         }
         finally
         {
@@ -379,6 +379,99 @@ public sealed class GenericSpecializationTests
             Assert.NotEqual(g3.Root.GetFullFuncLlvmName(0), g5.Root.GetFullFuncLlvmName(0));
             // Stable ABI: editing only the body does NOT change the mangled symbol
             Assert.Equal(g3.Root.GetFullFuncLlvmName(0), g6.Root.GetFullFuncLlvmName(0));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TryResolveTraitMethod_DisambiguatesMixedRangeAndConstBoolExtensions()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("RangeMod");
+        b.Namespaces.Add(new NamespaceRow { NameStr = b.Strings.Add("Std"), ParentNs = EishoFormat.NoneIndex });
+        b.Namespaces.SetSentinel(default);
+
+        var nuintTok = MetaToken.Make(TableId.TypeDef, 0);
+        var indexTok = MetaToken.Make(TableId.TypeDef, 1);
+        var traitTok = MetaToken.Make(TableId.TypeDef, 2);
+
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("NUInt"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Index"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("ResolveIndex"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Trait) });
+        b.TypeDefs.SetSentinel(default);
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = nuintTok, SignatureStr = b.Strings.Add("NUInt"), OpOrSysId = EilIntrinsicOps.TypeUSize });
+
+        uint extNuintBlob = b.Blobs.Add(new TypeSignatureEncoder().Nominal(nuintTok).ToBytes());
+        uint extIdxFalseBlob = b.Blobs.Add(new TypeSignatureEncoder()
+            .Generic(indexTok, [e => e.Nominal(nuintTok), e => e.Literal(4, "false"u8)])
+            .ToBytes());
+        uint extIdxTrueBlob = b.Blobs.Add(new TypeSignatureEncoder()
+            .Generic(indexTok, [e => e.Nominal(nuintTok), e => e.Literal(4, "true"u8)])
+            .ToBytes());
+
+        var extNuintTok = MetaToken.Make(TableId.ExtensionDef, 0);
+        var extIdxFalseTok = MetaToken.Make(TableId.ExtensionDef, 1);
+        var extIdxTrueTok = MetaToken.Make(TableId.ExtensionDef, 2);
+
+        b.ExtensionDefs.Add(new ExtensionDefRow { Owner = MetaToken.Make(TableId.Namespace, 0), TargetTypeBlob = extNuintBlob, TargetTypeToken = nuintTok, FirstMethod = 1, FirstProperty = 0 });
+        b.ExtensionDefs.Add(new ExtensionDefRow { Owner = MetaToken.Make(TableId.Namespace, 0), TargetTypeBlob = extIdxFalseBlob, TargetTypeToken = indexTok, FirstMethod = 2, FirstProperty = 0 });
+        b.ExtensionDefs.Add(new ExtensionDefRow { Owner = MetaToken.Make(TableId.Namespace, 0), TargetTypeBlob = extIdxTrueBlob, TargetTypeToken = indexTok, FirstMethod = 3, FirstProperty = 0 });
+        b.ExtensionDefs.SetSentinel(new ExtensionDefRow { FirstMethod = 4, FirstProperty = 0 });
+
+        uint resolveName = b.Strings.Add("Resolve");
+        var emptyBody = new EilBodyBuilder(paramCount: 0);
+        uint bb = emptyBody.DefineBlock();
+        emptyBody.EmitRet(bb, EilOperand.Constant(EilConst.Int(nuintTok, 0)));
+        var (off0, len0) = b.Il.AppendConcrete(emptyBody.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off0, IlLength = len0, MaxStackOrRegs = emptyBody.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+
+        // Row 0: trait method ResolveIndex.Resolve
+        b.FuncDefs.Add(new FuncDefRow { NameStr = resolveName, Owner = traitTok, PackedFlags = FuncDefRow.Pack(FuncFlags.None), BodyRow = EishoFormat.NoneIndex });
+        // Row 1: NUInt.Resolve
+        b.FuncDefs.Add(new FuncDefRow { NameStr = resolveName, Owner = extNuintTok, PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), BodyRow = 0 });
+        // Row 2: Index<NUInt, false>.Resolve
+        b.FuncDefs.Add(new FuncDefRow { NameStr = resolveName, Owner = extIdxFalseTok, PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), BodyRow = 0 });
+        // Row 3: Index<NUInt, true>.Resolve
+        b.FuncDefs.Add(new FuncDefRow { NameStr = resolveName, Owner = extIdxTrueTok, PackedFlags = FuncDefRow.Pack(FuncFlags.HasBody), BodyRow = 0 });
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_range_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string eimPath = Path.Combine(tempDir, "RangeMod.eim");
+            File.WriteAllBytes(eimPath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(eimPath, []);
+
+            var nuintArg = Eil2LlvmIr.Mono.ResolvedTypeArg.Nominal(new ResolvedType(graph.Root, 0));
+            var idxFalseArg = Eil2LlvmIr.Mono.ResolvedTypeArg.Generic(
+                new ResolvedType(graph.Root, 1),
+                [nuintArg, Eil2LlvmIr.Mono.ResolvedTypeArg.Literal(4, "false")]);
+            var idxTrueArg = Eil2LlvmIr.Mono.ResolvedTypeArg.Generic(
+                new ResolvedType(graph.Root, 1),
+                [nuintArg, Eil2LlvmIr.Mono.ResolvedTypeArg.Literal(4, "true")]);
+
+            // Distinct mangling for false vs true literal generic args.
+            Assert.NotEqual(
+                new Eil2LlvmIr.Mono.GenericEnv([idxFalseArg]).LlvmSuffix,
+                new Eil2LlvmIr.Mono.GenericEnv([idxTrueArg]).LlvmSuffix);
+
+            var env = new Eil2LlvmIr.Mono.GenericEnv([nuintArg, idxTrueArg]);
+            var traitMethod = new ResolvedFunc(graph.Root, 0);
+
+            Assert.True(env.TryResolveTraitMethod(traitMethod, graph, nuintArg, out var startImpl, out _));
+            Assert.Equal(1, startImpl.FuncRow);
+
+            Assert.True(env.TryResolveTraitMethod(traitMethod, graph, idxFalseArg, out var falseImpl, out _));
+            Assert.Equal(2, falseImpl.FuncRow);
+
+            Assert.True(env.TryResolveTraitMethod(traitMethod, graph, idxTrueArg, out var endImpl, out _));
+            Assert.Equal(3, endImpl.FuncRow);
         }
         finally
         {

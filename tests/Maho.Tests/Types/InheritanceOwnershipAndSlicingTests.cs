@@ -210,17 +210,17 @@ public sealed class InheritanceOwnershipAndSlicingTests
 
         Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics));
         var ctx = comp.Context!;
-        var childH = ResolutionContext.GetHandle(Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child"));
+        var childH = ResolutionContext.FindHandleInScope(Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child"));
         var dBoundSym = Assert.Single(ctx.LocalVariableSymbols, l => l.Name.Text == "dBound");
         var fUnboundSym = Assert.Single(ctx.LocalVariableSymbols, l => l.Name.Text == "fUnbound");
         var fValSym = Assert.Single(ctx.LocalVariableSymbols, l => l.Name.Text == "fVal");
 
         var dBoundFn = Assert.IsType<FunctionSemanticType>(dBoundSym.Type.SpecialType);
-        Assert.True(dBoundFn.IsDelegate);
+        Assert.True(dBoundFn.IsMethod);
         Assert.Equal(TypeRef.Reference(TypeRef.Resolved(childH)), dBoundFn.ParameterTypes[0]);
 
         var fUnboundFn = Assert.IsType<FunctionSemanticType>(fUnboundSym.Type.SpecialType);
-        Assert.False(fUnboundFn.IsDelegate);
+        Assert.False(fUnboundFn.IsMethod);
         Assert.Equal(TypeRef.Reference(TypeRef.Resolved(childH)), fUnboundFn.ParameterTypes[0]);
 
         var fValFn = Assert.IsType<FunctionSemanticType>(fValSym.Type.SpecialType);
@@ -339,12 +339,12 @@ public sealed class InheritanceOwnershipAndSlicingTests
         var ctx = comp.Context!;
         var classifier = new OwnershipTypeClassifier(ctx);
         var derivedTagSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "DerivedTag");
-        var derivedTagRef = TypeRef.Resolved(ResolutionContext.GetHandle(derivedTagSym));
+        var derivedTagRef = TypeRef.Resolved(ResolutionContext.FindHandleInScope(derivedTagSym));
         Assert.Equal(OwnershipKind.Move, classifier.Classify(derivedTagRef));
         Assert.True(classifier.RequiresDrop(derivedTagRef));
 
         var testDropFn = Assert.Single(ctx.FunctionSymbols, f => f.Name.Text == "TestDrop");
-        Assert.True(ctx.TryGetOwnershipFacts(ResolutionContext.GetHandle(testDropFn), out var facts));
+        Assert.True(ctx.TryGetOwnershipFacts(ResolutionContext.FindHandleInScope(testDropFn), out var facts));
         var dropFields = facts!.Body.Blocks.SelectMany(b => b.Statements)
             .Where(s => s.Kind == OwnershipStatementKind.Drop)
             .SelectMany(s => s.Place.Projections)

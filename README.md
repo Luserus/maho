@@ -37,7 +37,7 @@ build-maho
 
 Build script flags:
 - Default: Release build into `bin/`.
-- `-s` / `--single-file`: Self-contained NativeAOT executables (fast startup, no JIT overhead).
+- `-n` / `--native`: Self-contained NativeAOT executables (fast startup, no JIT overhead).
 - `-d` / `--debug`: Debug build with `.pdb` symbols and `.deps.json`.
 - `--all`: Cross-platform release builds (`linux-x64`, `linux-arm64`, `win-x64`, `osx-x64`, `osx-arm64`).
 

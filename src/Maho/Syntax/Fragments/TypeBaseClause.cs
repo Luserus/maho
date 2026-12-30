@@ -1,6 +1,6 @@
 namespace Maho.Syntax;
 
-internal sealed class TypeBaseClause : SyntaxNode
+internal sealed class TypeBaseClause : CompositeSyntaxNode
 {
     public Token Colon { get; }
     public SeparatedSyntaxList<BaseTypeItemSyntax> BaseTypes { get; }

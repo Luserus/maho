@@ -30,9 +30,9 @@ public enum CallingAbi with UInt32 {
     VectorCall = 6
 }
 
-public attribute Import(library: Str&);
+public intrinsic attribute Import(library: Str&, symbol: Str&);
 
-public intrinsic attribute Export();
+public intrinsic attribute Export(symbol: Str&);
 
 public intrinsic attribute CallingConvention(abi: CallingAbi);
 
@@ -68,7 +68,7 @@ unsealed noninherit trait Copy : Transfer
     func Copy(this mut&, src: self&) -> ();
 }
 
-unsealed noninherit trait Destructor : Move
+unsealed noninherit trait Destructor
 {
     [OperatorFunction("Destructor")]
     func Drop(this mut&) -> ();
@@ -166,7 +166,19 @@ struct Enum;
 struct Never;
 
 [IntrinsicType("Bool")]
-struct Bool;
+struct Bool : BitwiseAndAssignment<Bool>,
+              BitwiseOrAssignment<Bool>,
+              BitwiseXorAssignment<Bool>
+{
+    [IntrinsicFunction("Bool.BitAndAssign(Bool, Bool)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Bool) -> ();
+
+    [IntrinsicFunction("Bool.BitOrAssign(Bool, Bool)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Bool) -> ();
+
+    [IntrinsicFunction("Bool.BitXorAssign(Bool, Bool)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Bool) -> ();
+}
 
 public trait Hashable
 {
@@ -209,7 +221,7 @@ struct Char : Equality<Bool, Char>,
     func ExplicitCast.Cast(this&) -> UInt32;
 
     [IntrinsicFunction("Char.<c>")]
-    public literal c(v: char);
+    public literal c<v: char>;
 }
 
 [IntrinsicType("Int8")]
@@ -218,6 +230,16 @@ struct Int8 : Addition<Int8, Int8>,
               Multiplication<Int8, Int8>,
               Division<Int8, Int8>,
               Remainder<Int8, Int8>,
+               AdditionAssignment<Int8>,
+               SubtractionAssignment<Int8>,
+               MultiplicationAssignment<Int8>,
+               DivisionAssignment<Int8>,
+               RemainderAssignment<Int8>,
+               BitwiseAndAssignment<Int8>,
+               BitwiseOrAssignment<Int8>,
+               BitwiseXorAssignment<Int8>,
+               LeftShiftAssignment<Int8>,
+               RightShiftAssignment<Int8>,
               BitwiseAnd<Int8, Int8>,
               BitwiseOr<Int8, Int8>,
               BitwiseXor<Int8, Int8>,
@@ -243,6 +265,36 @@ struct Int8 : Addition<Int8, Int8>,
     func Division.Divide(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.Remainder(Int8, Int8)")]
     func Remainder.Remainder(this, rhs: Int8) -> Int8;
+
+    [IntrinsicFunction("Int8.AddAssign(Int8, Int8)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.SubAssign(Int8, Int8)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.MulAssign(Int8, Int8)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.DivAssign(Int8, Int8)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.RemAssign(Int8, Int8)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.BitAndAssign(Int8, Int8)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.BitOrAssign(Int8, Int8)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.BitXorAssign(Int8, Int8)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.ShlAssign(Int8, Int8)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: Int8) -> ();
+
+    [IntrinsicFunction("Int8.ShrAssign(Int8, Int8)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: Int8) -> ();
     [IntrinsicFunction("Int8.BitwiseAnd(Int8, Int8)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: Int8) -> Int8;
     [IntrinsicFunction("Int8.BitwiseOr(Int8, Int8)")]
@@ -273,7 +325,7 @@ struct Int8 : Addition<Int8, Int8>,
     func BitwiseNot.BitwiseNot(this) -> Int8;
 
     [IntrinsicFunction("Int8.<i8>")]
-    public literal i8(v: int);
+    public literal i8<v: int>;
 }
 
 [IntrinsicType("Int16")]
@@ -282,6 +334,16 @@ struct Int16 : Addition<Int16, Int16>,
                Multiplication<Int16, Int16>,
                Division<Int16, Int16>,
                Remainder<Int16, Int16>,
+               AdditionAssignment<Int16>,
+               SubtractionAssignment<Int16>,
+               MultiplicationAssignment<Int16>,
+               DivisionAssignment<Int16>,
+               RemainderAssignment<Int16>,
+               BitwiseAndAssignment<Int16>,
+               BitwiseOrAssignment<Int16>,
+               BitwiseXorAssignment<Int16>,
+               LeftShiftAssignment<Int16>,
+               RightShiftAssignment<Int16>,
                BitwiseAnd<Int16, Int16>,
                BitwiseOr<Int16, Int16>,
                BitwiseXor<Int16, Int16>,
@@ -307,6 +369,36 @@ struct Int16 : Addition<Int16, Int16>,
     func Division.Divide(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.Remainder(Int16, Int16)")]
     func Remainder.Remainder(this, rhs: Int16) -> Int16;
+
+    [IntrinsicFunction("Int16.AddAssign(Int16, Int16)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.SubAssign(Int16, Int16)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.MulAssign(Int16, Int16)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.DivAssign(Int16, Int16)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.RemAssign(Int16, Int16)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.BitAndAssign(Int16, Int16)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.BitOrAssign(Int16, Int16)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.BitXorAssign(Int16, Int16)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.ShlAssign(Int16, Int16)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: Int16) -> ();
+
+    [IntrinsicFunction("Int16.ShrAssign(Int16, Int16)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: Int16) -> ();
     [IntrinsicFunction("Int16.BitwiseAnd(Int16, Int16)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: Int16) -> Int16;
     [IntrinsicFunction("Int16.BitwiseOr(Int16, Int16)")]
@@ -337,7 +429,7 @@ struct Int16 : Addition<Int16, Int16>,
     func BitwiseNot.BitwiseNot(this) -> Int16;
 
     [IntrinsicFunction("Int16.<i16>")]
-    public literal i16(v: int);
+    public literal i16<v: int>;
 }
 
 [IntrinsicType("Int64")]
@@ -346,6 +438,16 @@ struct Int64 : Addition<Int64, Int64>,
                Multiplication<Int64, Int64>,
                Division<Int64, Int64>,
                Remainder<Int64, Int64>,
+               AdditionAssignment<Int64>,
+               SubtractionAssignment<Int64>,
+               MultiplicationAssignment<Int64>,
+               DivisionAssignment<Int64>,
+               RemainderAssignment<Int64>,
+               BitwiseAndAssignment<Int64>,
+               BitwiseOrAssignment<Int64>,
+               BitwiseXorAssignment<Int64>,
+               LeftShiftAssignment<Int64>,
+               RightShiftAssignment<Int64>,
                BitwiseAnd<Int64, Int64>,
                BitwiseOr<Int64, Int64>,
                BitwiseXor<Int64, Int64>,
@@ -376,6 +478,36 @@ struct Int64 : Addition<Int64, Int64>,
     func Division.Divide(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.Remainder(Int64, Int64)")]
     func Remainder.Remainder(this, rhs: Int64) -> Int64;
+
+    [IntrinsicFunction("Int64.AddAssign(Int64, Int64)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.SubAssign(Int64, Int64)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.MulAssign(Int64, Int64)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.DivAssign(Int64, Int64)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.RemAssign(Int64, Int64)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.BitAndAssign(Int64, Int64)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.BitOrAssign(Int64, Int64)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.BitXorAssign(Int64, Int64)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.ShlAssign(Int64, Int64)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: Int64) -> ();
+
+    [IntrinsicFunction("Int64.ShrAssign(Int64, Int64)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: Int64) -> ();
     [IntrinsicFunction("Int64.BitwiseAnd(Int64, Int64)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: Int64) -> Int64;
     [IntrinsicFunction("Int64.BitwiseOr(Int64, Int64)")]
@@ -422,7 +554,7 @@ struct Int64 : Addition<Int64, Int64>,
     }
 
     [IntrinsicFunction("Int64.<i64>")]
-    public literal i64(v: int);
+    public literal i64<v: int>;
 }
 
 [IntrinsicType("Int128")]
@@ -431,6 +563,16 @@ struct Int128 : Addition<Int128, Int128>,
                 Multiplication<Int128, Int128>,
                 Division<Int128, Int128>,
                 Remainder<Int128, Int128>,
+               AdditionAssignment<Int128>,
+               SubtractionAssignment<Int128>,
+               MultiplicationAssignment<Int128>,
+               DivisionAssignment<Int128>,
+               RemainderAssignment<Int128>,
+               BitwiseAndAssignment<Int128>,
+               BitwiseOrAssignment<Int128>,
+               BitwiseXorAssignment<Int128>,
+               LeftShiftAssignment<Int128>,
+               RightShiftAssignment<Int128>,
                 BitwiseAnd<Int128, Int128>,
                 BitwiseOr<Int128, Int128>,
                 BitwiseXor<Int128, Int128>,
@@ -456,6 +598,36 @@ struct Int128 : Addition<Int128, Int128>,
     func Division.Divide(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.Remainder(Int128, Int128)")]
     func Remainder.Remainder(this, rhs: Int128) -> Int128;
+
+    [IntrinsicFunction("Int128.AddAssign(Int128, Int128)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.SubAssign(Int128, Int128)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.MulAssign(Int128, Int128)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.DivAssign(Int128, Int128)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.RemAssign(Int128, Int128)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.BitAndAssign(Int128, Int128)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.BitOrAssign(Int128, Int128)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.BitXorAssign(Int128, Int128)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.ShlAssign(Int128, Int128)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: Int128) -> ();
+
+    [IntrinsicFunction("Int128.ShrAssign(Int128, Int128)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: Int128) -> ();
     [IntrinsicFunction("Int128.BitwiseAnd(Int128, Int128)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: Int128) -> Int128;
     [IntrinsicFunction("Int128.BitwiseOr(Int128, Int128)")]
@@ -486,7 +658,7 @@ struct Int128 : Addition<Int128, Int128>,
     func BitwiseNot.BitwiseNot(this) -> Int128;
 
     [IntrinsicFunction("Int128.<i128>")]
-    public literal i128(v: int);
+    public literal i128<v: int>;
 }
 
 [IntrinsicType("NInt")]
@@ -495,6 +667,16 @@ struct NInt : Addition<NInt, NInt>,
               Multiplication<NInt, NInt>,
               Division<NInt, NInt>,
               Remainder<NInt, NInt>,
+               AdditionAssignment<NInt>,
+               SubtractionAssignment<NInt>,
+               MultiplicationAssignment<NInt>,
+               DivisionAssignment<NInt>,
+               RemainderAssignment<NInt>,
+               BitwiseAndAssignment<NInt>,
+               BitwiseOrAssignment<NInt>,
+               BitwiseXorAssignment<NInt>,
+               LeftShiftAssignment<NInt>,
+               RightShiftAssignment<NInt>,
               BitwiseAnd<NInt, NInt>,
               BitwiseOr<NInt, NInt>,
               BitwiseXor<NInt, NInt>,
@@ -520,6 +702,36 @@ struct NInt : Addition<NInt, NInt>,
     func Division.Divide(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.Remainder(NInt, NInt)")]
     func Remainder.Remainder(this, rhs: NInt) -> NInt;
+
+    [IntrinsicFunction("NInt.AddAssign(NInt, NInt)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.SubAssign(NInt, NInt)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.MulAssign(NInt, NInt)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.DivAssign(NInt, NInt)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.RemAssign(NInt, NInt)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.BitAndAssign(NInt, NInt)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.BitOrAssign(NInt, NInt)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.BitXorAssign(NInt, NInt)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.ShlAssign(NInt, NInt)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: NInt) -> ();
+
+    [IntrinsicFunction("NInt.ShrAssign(NInt, NInt)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: NInt) -> ();
     [IntrinsicFunction("NInt.BitwiseAnd(NInt, NInt)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: NInt) -> NInt;
     [IntrinsicFunction("NInt.BitwiseOr(NInt, NInt)")]
@@ -550,7 +762,7 @@ struct NInt : Addition<NInt, NInt>,
     func BitwiseNot.BitwiseNot(this) -> NInt;
 
     [IntrinsicFunction("NInt.<ni>")]
-    public literal ni(v: int);
+    public literal ni<v: int>;
 }
 
 [IntrinsicType("UInt8")]
@@ -559,6 +771,16 @@ struct UInt8 : Addition<UInt8, UInt8>,
                Multiplication<UInt8, UInt8>,
                Division<UInt8, UInt8>,
                Remainder<UInt8, UInt8>,
+               AdditionAssignment<UInt8>,
+               SubtractionAssignment<UInt8>,
+               MultiplicationAssignment<UInt8>,
+               DivisionAssignment<UInt8>,
+               RemainderAssignment<UInt8>,
+               BitwiseAndAssignment<UInt8>,
+               BitwiseOrAssignment<UInt8>,
+               BitwiseXorAssignment<UInt8>,
+               LeftShiftAssignment<UInt8>,
+               RightShiftAssignment<UInt8>,
                BitwiseAnd<UInt8, UInt8>,
                BitwiseOr<UInt8, UInt8>,
                BitwiseXor<UInt8, UInt8>,
@@ -588,6 +810,36 @@ struct UInt8 : Addition<UInt8, UInt8>,
     func Division.Divide(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.Remainder(UInt8, UInt8)")]
     func Remainder.Remainder(this, rhs: UInt8) -> UInt8;
+
+    [IntrinsicFunction("UInt8.AddAssign(UInt8, UInt8)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.SubAssign(UInt8, UInt8)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.MulAssign(UInt8, UInt8)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.DivAssign(UInt8, UInt8)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.RemAssign(UInt8, UInt8)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.BitAndAssign(UInt8, UInt8)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.BitOrAssign(UInt8, UInt8)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.BitXorAssign(UInt8, UInt8)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.ShlAssign(UInt8, UInt8)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt8) -> ();
+
+    [IntrinsicFunction("UInt8.ShrAssign(UInt8, UInt8)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt8) -> ();
     [IntrinsicFunction("UInt8.BitwiseAnd(UInt8, UInt8)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt8) -> UInt8;
     [IntrinsicFunction("UInt8.BitwiseOr(UInt8, UInt8)")]
@@ -632,7 +884,7 @@ struct UInt8 : Addition<UInt8, UInt8>,
     }
 
     [IntrinsicFunction("UInt8.<u8>")]
-    public literal u8(v: int);
+    public literal u8<v: int>;
 }
 
 [IntrinsicType("UInt16")]
@@ -641,6 +893,16 @@ struct UInt16 : Addition<UInt16, UInt16>,
                 Multiplication<UInt16, UInt16>,
                 Division<UInt16, UInt16>,
                 Remainder<UInt16, UInt16>,
+               AdditionAssignment<UInt16>,
+               SubtractionAssignment<UInt16>,
+               MultiplicationAssignment<UInt16>,
+               DivisionAssignment<UInt16>,
+               RemainderAssignment<UInt16>,
+               BitwiseAndAssignment<UInt16>,
+               BitwiseOrAssignment<UInt16>,
+               BitwiseXorAssignment<UInt16>,
+               LeftShiftAssignment<UInt16>,
+               RightShiftAssignment<UInt16>,
                 BitwiseAnd<UInt16, UInt16>,
                 BitwiseOr<UInt16, UInt16>,
                 BitwiseXor<UInt16, UInt16>,
@@ -664,6 +926,36 @@ struct UInt16 : Addition<UInt16, UInt16>,
     func Division.Divide(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.Remainder(UInt16, UInt16)")]
     func Remainder.Remainder(this, rhs: UInt16) -> UInt16;
+
+    [IntrinsicFunction("UInt16.AddAssign(UInt16, UInt16)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.SubAssign(UInt16, UInt16)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.MulAssign(UInt16, UInt16)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.DivAssign(UInt16, UInt16)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.RemAssign(UInt16, UInt16)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.BitAndAssign(UInt16, UInt16)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.BitOrAssign(UInt16, UInt16)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.BitXorAssign(UInt16, UInt16)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.ShlAssign(UInt16, UInt16)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt16) -> ();
+
+    [IntrinsicFunction("UInt16.ShrAssign(UInt16, UInt16)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt16) -> ();
     [IntrinsicFunction("UInt16.BitwiseAnd(UInt16, UInt16)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt16) -> UInt16;
     [IntrinsicFunction("UInt16.BitwiseOr(UInt16, UInt16)")]
@@ -690,7 +982,7 @@ struct UInt16 : Addition<UInt16, UInt16>,
     func BitwiseNot.BitwiseNot(this) -> UInt16;
 
     [IntrinsicFunction("UInt16.<u16>")]
-    public literal u16(v: int);
+    public literal u16<v: int>;
 }
 
 [IntrinsicType("UInt32")]
@@ -699,6 +991,16 @@ struct UInt32 : Addition<UInt32, UInt32>,
                 Multiplication<UInt32, UInt32>,
                 Division<UInt32, UInt32>,
                 Remainder<UInt32, UInt32>,
+               AdditionAssignment<UInt32>,
+               SubtractionAssignment<UInt32>,
+               MultiplicationAssignment<UInt32>,
+               DivisionAssignment<UInt32>,
+               RemainderAssignment<UInt32>,
+               BitwiseAndAssignment<UInt32>,
+               BitwiseOrAssignment<UInt32>,
+               BitwiseXorAssignment<UInt32>,
+               LeftShiftAssignment<UInt32>,
+               RightShiftAssignment<UInt32>,
                 BitwiseAnd<UInt32, UInt32>,
                 BitwiseOr<UInt32, UInt32>,
                 BitwiseXor<UInt32, UInt32>,
@@ -728,6 +1030,36 @@ struct UInt32 : Addition<UInt32, UInt32>,
     func Division.Divide(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.Remainder(UInt32, UInt32)")]
     func Remainder.Remainder(this, rhs: UInt32) -> UInt32;
+
+    [IntrinsicFunction("UInt32.AddAssign(UInt32, UInt32)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.SubAssign(UInt32, UInt32)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.MulAssign(UInt32, UInt32)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.DivAssign(UInt32, UInt32)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.RemAssign(UInt32, UInt32)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.BitAndAssign(UInt32, UInt32)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.BitOrAssign(UInt32, UInt32)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.BitXorAssign(UInt32, UInt32)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.ShlAssign(UInt32, UInt32)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt32) -> ();
+
+    [IntrinsicFunction("UInt32.ShrAssign(UInt32, UInt32)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt32) -> ();
     [IntrinsicFunction("UInt32.BitwiseAnd(UInt32, UInt32)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt32) -> UInt32;
     [IntrinsicFunction("UInt32.BitwiseOr(UInt32, UInt32)")]
@@ -772,7 +1104,7 @@ struct UInt32 : Addition<UInt32, UInt32>,
     }
 
     [IntrinsicFunction("UInt32.<u32>")]
-    public literal u32(v: int);
+    public literal u32<v: int>;
 }
 
 [IntrinsicType("UInt64")]
@@ -781,6 +1113,16 @@ struct UInt64 : Addition<UInt64, UInt64>,
                 Multiplication<UInt64, UInt64>,
                 Division<UInt64, UInt64>,
                 Remainder<UInt64, UInt64>,
+               AdditionAssignment<UInt64>,
+               SubtractionAssignment<UInt64>,
+               MultiplicationAssignment<UInt64>,
+               DivisionAssignment<UInt64>,
+               RemainderAssignment<UInt64>,
+               BitwiseAndAssignment<UInt64>,
+               BitwiseOrAssignment<UInt64>,
+               BitwiseXorAssignment<UInt64>,
+               LeftShiftAssignment<UInt64>,
+               RightShiftAssignment<UInt64>,
                 BitwiseAnd<UInt64, UInt64>,
                 BitwiseOr<UInt64, UInt64>,
                 BitwiseXor<UInt64, UInt64>,
@@ -810,6 +1152,36 @@ struct UInt64 : Addition<UInt64, UInt64>,
     func Division.Divide(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.Remainder(UInt64, UInt64)")]
     func Remainder.Remainder(this, rhs: UInt64) -> UInt64;
+
+    [IntrinsicFunction("UInt64.AddAssign(UInt64, UInt64)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.SubAssign(UInt64, UInt64)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.MulAssign(UInt64, UInt64)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.DivAssign(UInt64, UInt64)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.RemAssign(UInt64, UInt64)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.BitAndAssign(UInt64, UInt64)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.BitOrAssign(UInt64, UInt64)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.BitXorAssign(UInt64, UInt64)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.ShlAssign(UInt64, UInt64)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt64) -> ();
+
+    [IntrinsicFunction("UInt64.ShrAssign(UInt64, UInt64)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt64) -> ();
     [IntrinsicFunction("UInt64.BitwiseAnd(UInt64, UInt64)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt64) -> UInt64;
     [IntrinsicFunction("UInt64.BitwiseOr(UInt64, UInt64)")]
@@ -854,7 +1226,7 @@ struct UInt64 : Addition<UInt64, UInt64>,
     }
 
     [IntrinsicFunction("UInt64.<u64>")]
-    public literal u64(v: int);
+    public literal u64<v: int>;
 }
 
 [IntrinsicType("UInt128")]
@@ -863,6 +1235,16 @@ struct UInt128 : Addition<UInt128, UInt128>,
                  Multiplication<UInt128, UInt128>,
                  Division<UInt128, UInt128>,
                  Remainder<UInt128, UInt128>,
+               AdditionAssignment<UInt128>,
+               SubtractionAssignment<UInt128>,
+               MultiplicationAssignment<UInt128>,
+               DivisionAssignment<UInt128>,
+               RemainderAssignment<UInt128>,
+               BitwiseAndAssignment<UInt128>,
+               BitwiseOrAssignment<UInt128>,
+               BitwiseXorAssignment<UInt128>,
+               LeftShiftAssignment<UInt128>,
+               RightShiftAssignment<UInt128>,
                  BitwiseAnd<UInt128, UInt128>,
                  BitwiseOr<UInt128, UInt128>,
                  BitwiseXor<UInt128, UInt128>,
@@ -886,6 +1268,36 @@ struct UInt128 : Addition<UInt128, UInt128>,
     func Division.Divide(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.Remainder(UInt128, UInt128)")]
     func Remainder.Remainder(this, rhs: UInt128) -> UInt128;
+
+    [IntrinsicFunction("UInt128.AddAssign(UInt128, UInt128)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.SubAssign(UInt128, UInt128)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.MulAssign(UInt128, UInt128)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.DivAssign(UInt128, UInt128)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.RemAssign(UInt128, UInt128)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.BitAndAssign(UInt128, UInt128)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.BitOrAssign(UInt128, UInt128)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.BitXorAssign(UInt128, UInt128)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.ShlAssign(UInt128, UInt128)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: UInt128) -> ();
+
+    [IntrinsicFunction("UInt128.ShrAssign(UInt128, UInt128)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: UInt128) -> ();
     [IntrinsicFunction("UInt128.BitwiseAnd(UInt128, UInt128)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: UInt128) -> UInt128;
     [IntrinsicFunction("UInt128.BitwiseOr(UInt128, UInt128)")]
@@ -912,7 +1324,7 @@ struct UInt128 : Addition<UInt128, UInt128>,
     func BitwiseNot.BitwiseNot(this) -> UInt128;
 
     [IntrinsicFunction("UInt128.<u128>")]
-    public literal u128(v: int);
+    public literal u128<v: int>;
 }
 
 [IntrinsicType("NUInt")]
@@ -921,6 +1333,16 @@ struct NUInt : Addition<NUInt, NUInt>,
                Multiplication<NUInt, NUInt>,
                Division<NUInt, NUInt>,
                Remainder<NUInt, NUInt>,
+               AdditionAssignment<NUInt>,
+               SubtractionAssignment<NUInt>,
+               MultiplicationAssignment<NUInt>,
+               DivisionAssignment<NUInt>,
+               RemainderAssignment<NUInt>,
+               BitwiseAndAssignment<NUInt>,
+               BitwiseOrAssignment<NUInt>,
+               BitwiseXorAssignment<NUInt>,
+               LeftShiftAssignment<NUInt>,
+               RightShiftAssignment<NUInt>,
                BitwiseAnd<NUInt, NUInt>,
                BitwiseOr<NUInt, NUInt>,
                BitwiseXor<NUInt, NUInt>,
@@ -954,6 +1376,36 @@ struct NUInt : Addition<NUInt, NUInt>,
 
     [IntrinsicFunction("NUInt.Remainder(NUInt, NUInt)")]
     func Remainder.Remainder(this, rhs: NUInt) -> NUInt;
+
+    [IntrinsicFunction("NUInt.AddAssign(NUInt, NUInt)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.SubAssign(NUInt, NUInt)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.MulAssign(NUInt, NUInt)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.DivAssign(NUInt, NUInt)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.RemAssign(NUInt, NUInt)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.BitAndAssign(NUInt, NUInt)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.BitOrAssign(NUInt, NUInt)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.BitXorAssign(NUInt, NUInt)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.ShlAssign(NUInt, NUInt)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: NUInt) -> ();
+
+    [IntrinsicFunction("NUInt.ShrAssign(NUInt, NUInt)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: NUInt) -> ();
 
     [IntrinsicFunction("NUInt.BitwiseAnd(NUInt, NUInt)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: NUInt) -> NUInt;
@@ -1014,7 +1466,7 @@ struct NUInt : Addition<NUInt, NUInt>,
     }
 
     [IntrinsicFunction("NUInt.<nu>")]
-    public literal nu(v: int);
+    public literal nu<v: int>;
 }
 
 [IntrinsicType("Float16")]
@@ -1023,6 +1475,11 @@ struct Float16 : Addition<Float16, Float16>,
                  Multiplication<Float16, Float16>,
                  Division<Float16, Float16>,
                  Remainder<Float16, Float16>,
+               AdditionAssignment<Float16>,
+               SubtractionAssignment<Float16>,
+               MultiplicationAssignment<Float16>,
+               DivisionAssignment<Float16>,
+               RemainderAssignment<Float16>,
                  Equality<Bool, Float16>,
                  Inequality<Bool, Float16>,
                  LessThan<Bool, Float16>,
@@ -1042,6 +1499,21 @@ struct Float16 : Addition<Float16, Float16>,
     func Division.Divide(this, rhs: Float16) -> Float16;
     [IntrinsicFunction("Float16.Remainder(Float16, Float16)")]
     func Remainder.Remainder(this, rhs: Float16) -> Float16;
+
+    [IntrinsicFunction("Float16.AddAssign(Float16, Float16)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Float16) -> ();
+
+    [IntrinsicFunction("Float16.SubAssign(Float16, Float16)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Float16) -> ();
+
+    [IntrinsicFunction("Float16.MulAssign(Float16, Float16)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Float16) -> ();
+
+    [IntrinsicFunction("Float16.DivAssign(Float16, Float16)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Float16) -> ();
+
+    [IntrinsicFunction("Float16.RemAssign(Float16, Float16)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Float16) -> ();
     [IntrinsicFunction("Float16.Equality(Float16, Float16)")]
     func Equality.Equality(this, rhs: Float16) -> Bool;
     [IntrinsicFunction("Float16.Inequality(Float16, Float16)")]
@@ -1060,7 +1532,7 @@ struct Float16 : Addition<Float16, Float16>,
     func UnaryPositive.Positive(this) -> Float16;
 
     [IntrinsicFunction("Float16.<f16>")]
-    public literal f16(v: float);
+    public literal f16<v: float>;
 }
 
 [IntrinsicType("Float32")]
@@ -1069,6 +1541,11 @@ struct Float32 : Addition<Float32, Float32>,
                  Multiplication<Float32, Float32>,
                  Division<Float32, Float32>,
                  Remainder<Float32, Float32>,
+               AdditionAssignment<Float32>,
+               SubtractionAssignment<Float32>,
+               MultiplicationAssignment<Float32>,
+               DivisionAssignment<Float32>,
+               RemainderAssignment<Float32>,
                  Equality<Bool, Float32>,
                  Inequality<Bool, Float32>,
                  LessThan<Bool, Float32>,
@@ -1088,6 +1565,21 @@ struct Float32 : Addition<Float32, Float32>,
     func Division.Divide(this, rhs: Float32) -> Float32;
     [IntrinsicFunction("Float32.Remainder(Float32, Float32)")]
     func Remainder.Remainder(this, rhs: Float32) -> Float32;
+
+    [IntrinsicFunction("Float32.AddAssign(Float32, Float32)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.SubAssign(Float32, Float32)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.MulAssign(Float32, Float32)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.DivAssign(Float32, Float32)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Float32) -> ();
+
+    [IntrinsicFunction("Float32.RemAssign(Float32, Float32)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Float32) -> ();
     [IntrinsicFunction("Float32.Equality(Float32, Float32)")]
     func Equality.Equality(this, rhs: Float32) -> Bool;
     [IntrinsicFunction("Float32.Inequality(Float32, Float32)")]
@@ -1106,7 +1598,7 @@ struct Float32 : Addition<Float32, Float32>,
     func UnaryPositive.Positive(this) -> Float32;
 
     [IntrinsicFunction("Float32.<f32>")]
-    public literal f32(v: float);
+    public literal f32<v: float>;
 }
 
 [IntrinsicType("Float64")]
@@ -1115,6 +1607,11 @@ struct Float64 : Addition<Float64, Float64>,
                  Multiplication<Float64, Float64>,
                  Division<Float64, Float64>,
                  Remainder<Float64, Float64>,
+               AdditionAssignment<Float64>,
+               SubtractionAssignment<Float64>,
+               MultiplicationAssignment<Float64>,
+               DivisionAssignment<Float64>,
+               RemainderAssignment<Float64>,
                  Equality<Bool, Float64>,
                  Inequality<Bool, Float64>,
                  LessThan<Bool, Float64>,
@@ -1134,6 +1631,21 @@ struct Float64 : Addition<Float64, Float64>,
     func Division.Divide(this, rhs: Float64) -> Float64;
     [IntrinsicFunction("Float64.Remainder(Float64, Float64)")]
     func Remainder.Remainder(this, rhs: Float64) -> Float64;
+
+    [IntrinsicFunction("Float64.AddAssign(Float64, Float64)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Float64) -> ();
+
+    [IntrinsicFunction("Float64.SubAssign(Float64, Float64)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Float64) -> ();
+
+    [IntrinsicFunction("Float64.MulAssign(Float64, Float64)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Float64) -> ();
+
+    [IntrinsicFunction("Float64.DivAssign(Float64, Float64)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Float64) -> ();
+
+    [IntrinsicFunction("Float64.RemAssign(Float64, Float64)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Float64) -> ();
     [IntrinsicFunction("Float64.Equality(Float64, Float64)")]
     func Equality.Equality(this, rhs: Float64) -> Bool;
     [IntrinsicFunction("Float64.Inequality(Float64, Float64)")]
@@ -1152,7 +1664,7 @@ struct Float64 : Addition<Float64, Float64>,
     func UnaryPositive.Positive(this) -> Float64;
 
     [IntrinsicFunction("Float64.<f64>")]
-    public literal f64(v: float);
+    public literal f64<v: float>;
 }
 
 [IntrinsicType("Float128")]
@@ -1161,6 +1673,11 @@ struct Float128 : Addition<Float128, Float128>,
                   Multiplication<Float128, Float128>,
                   Division<Float128, Float128>,
                   Remainder<Float128, Float128>,
+               AdditionAssignment<Float128>,
+               SubtractionAssignment<Float128>,
+               MultiplicationAssignment<Float128>,
+               DivisionAssignment<Float128>,
+               RemainderAssignment<Float128>,
                   Equality<Bool, Float128>,
                   Inequality<Bool, Float128>,
                   LessThan<Bool, Float128>,
@@ -1180,6 +1697,21 @@ struct Float128 : Addition<Float128, Float128>,
     func Division.Divide(this, rhs: Float128) -> Float128;
     [IntrinsicFunction("Float128.Remainder(Float128, Float128)")]
     func Remainder.Remainder(this, rhs: Float128) -> Float128;
+
+    [IntrinsicFunction("Float128.AddAssign(Float128, Float128)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Float128) -> ();
+
+    [IntrinsicFunction("Float128.SubAssign(Float128, Float128)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Float128) -> ();
+
+    [IntrinsicFunction("Float128.MulAssign(Float128, Float128)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Float128) -> ();
+
+    [IntrinsicFunction("Float128.DivAssign(Float128, Float128)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Float128) -> ();
+
+    [IntrinsicFunction("Float128.RemAssign(Float128, Float128)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Float128) -> ();
     [IntrinsicFunction("Float128.Equality(Float128, Float128)")]
     func Equality.Equality(this, rhs: Float128) -> Bool;
     [IntrinsicFunction("Float128.Inequality(Float128, Float128)")]
@@ -1198,7 +1730,7 @@ struct Float128 : Addition<Float128, Float128>,
     func UnaryPositive.Positive(this) -> Float128;
 
     [IntrinsicFunction("Float128.<f128>")]
-    public literal f128(v: float);
+    public literal f128<v: float>;
 }
 
 [IntrinsicType("Metadata")]
@@ -1255,7 +1787,7 @@ struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<
 }
 
 [IntrinsicType("MutableReference")]
-struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
+struct MutReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Layout, Unmanaged
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
@@ -1286,7 +1818,7 @@ managed struct ManagedReference<T> where T : Object
 }
 
 [IntrinsicType("MutableManagedReference")]
-managed struct MutableManagedReference<T> where T : Object
+managed struct MutManagedReference<T> where T : Object
 {
     internal address: NUInt;
 }
@@ -1314,7 +1846,7 @@ public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
 }
 
 [IntrinsicType("MutablePointer")]
-struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
+struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
 {
     internal address: NUInt;
     internal metadata: Metadata<T>;
@@ -1332,7 +1864,7 @@ struct MutablePointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, 
     func ExplicitCast.Cast(this&) -> Struct mut*;
 }
 
-public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
 {
     [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
@@ -1464,7 +1996,7 @@ struct Str : IndexerGetter<NUInt, UInt8>, ExplicitCast<UInt8[]&>, Hashable, Equa
     internal data: UInt8[];
 
     [IntrinsicFunction("Str.<s>")]
-    public literal s(v: str) -> Str&'static;
+    public literal s<v: str> -> Str&'static;
 
     [IntrinsicFunction("Str.Cast<UInt8[]&>()")]
     func ExplicitCast.Cast(this&) -> UInt8[]&;
@@ -1555,18 +2087,18 @@ struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TR
     }
 }
 
-[IntrinsicType("Delegate")]
-struct Delegate<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+[IntrinsicType("Method")]
+struct Method<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
 {
     address: NUInt;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func Callable.Invoke(this&, args: TArgs...) -> TReturn;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func CallableMut.Invoke(this mut&, args: TArgs...) -> TReturn;
 
-    [IntrinsicFunction("Delegate.Invoke(TParams...)")]
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
     func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
 
     func GetAddress(this&) -> NUInt
@@ -1610,6 +2142,66 @@ unsealed trait Remainder<TResult, TRight>
 {
     [OperatorFunction("Remainder")]
     func Remainder(this, rhs: TRight) -> TResult;
+}
+
+unsealed trait AdditionAssignment<TRight>
+{
+    [OperatorFunction("AdditionAssignment")]
+    func AddAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait SubtractionAssignment<TRight>
+{
+    [OperatorFunction("SubtractionAssignment")]
+    func SubAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait MultiplicationAssignment<TRight>
+{
+    [OperatorFunction("MultiplicationAssignment")]
+    func MulAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait DivisionAssignment<TRight>
+{
+    [OperatorFunction("DivisionAssignment")]
+    func DivAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait RemainderAssignment<TRight>
+{
+    [OperatorFunction("RemainderAssignment")]
+    func RemAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait BitwiseAndAssignment<TRight>
+{
+    [OperatorFunction("BitwiseAndAssignment")]
+    func BitAndAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait BitwiseOrAssignment<TRight>
+{
+    [OperatorFunction("BitwiseOrAssignment")]
+    func BitOrAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait BitwiseXorAssignment<TRight>
+{
+    [OperatorFunction("BitwiseXorAssignment")]
+    func BitXorAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait LeftShiftAssignment<TRight>
+{
+    [OperatorFunction("LeftShiftAssignment")]
+    func ShlAssign(this mut&, rhs: TRight) -> ();
+}
+
+unsealed trait RightShiftAssignment<TRight>
+{
+    [OperatorFunction("RightShiftAssignment")]
+    func ShrAssign(this mut&, rhs: TRight) -> ();
 }
 
 unsealed trait BitwiseAnd<TResult, TRight>
@@ -1732,6 +2324,16 @@ struct Int32 : Addition<Int32, Int32>,
                Multiplication<Int32, Int32>,
                Division<Int32, Int32>,
                Remainder<Int32, Int32>,
+               AdditionAssignment<Int32>,
+               SubtractionAssignment<Int32>,
+               MultiplicationAssignment<Int32>,
+               DivisionAssignment<Int32>,
+               RemainderAssignment<Int32>,
+               BitwiseAndAssignment<Int32>,
+               BitwiseOrAssignment<Int32>,
+               BitwiseXorAssignment<Int32>,
+               LeftShiftAssignment<Int32>,
+               RightShiftAssignment<Int32>,
                BitwiseAnd<Int32, Int32>,
                BitwiseOr<Int32, Int32>,
                BitwiseXor<Int32, Int32>,
@@ -1768,6 +2370,36 @@ struct Int32 : Addition<Int32, Int32>,
 
     [IntrinsicFunction("Int32.Remainder(Int32, Int32)")]
     func Remainder.Remainder(this, rhs: Int32) -> Int32;
+
+    [IntrinsicFunction("Int32.AddAssign(Int32, Int32)")]
+    func AdditionAssignment.AddAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.SubAssign(Int32, Int32)")]
+    func SubtractionAssignment.SubAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.MulAssign(Int32, Int32)")]
+    func MultiplicationAssignment.MulAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.DivAssign(Int32, Int32)")]
+    func DivisionAssignment.DivAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.RemAssign(Int32, Int32)")]
+    func RemainderAssignment.RemAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.BitAndAssign(Int32, Int32)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.BitOrAssign(Int32, Int32)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.BitXorAssign(Int32, Int32)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.ShlAssign(Int32, Int32)")]
+    func LeftShiftAssignment.ShlAssign(this mut&, rhs: Int32) -> ();
+
+    [IntrinsicFunction("Int32.ShrAssign(Int32, Int32)")]
+    func RightShiftAssignment.ShrAssign(this mut&, rhs: Int32) -> ();
 
     [IntrinsicFunction("Int32.BitwiseAnd(Int32, Int32)")]
     func BitwiseAnd.BitwiseAnd(this, rhs: Int32) -> Int32;
@@ -1837,7 +2469,7 @@ struct Int32 : Addition<Int32, Int32>,
     }
 
     [IntrinsicFunction("Int32.<i32>")]
-    public literal i32(v: int);
+    public literal i32<v: int>;
 
 
     public func Abs(this) -> Int32
@@ -2017,7 +2649,7 @@ public unsafeonly func AllocSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mu
     let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
-    return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut<TVal>(raw.address), len);
+    return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(raw.address), len);
 }
 
 public unsafeonly func AllocSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : Sized
@@ -2590,7 +3222,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
     }
 }
 
-public struct Box<T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout, Unmanaged where A : Allocator, Struct
+public struct Box<out T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : Layout, Unmanaged where A : Allocator, Struct
 {
     internal pointer: T mut&;
     internal alloc: A;

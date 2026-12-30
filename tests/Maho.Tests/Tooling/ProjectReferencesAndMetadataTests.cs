@@ -9,6 +9,7 @@ using Miryo.Build;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class ProjectReferencesAndMetadataTests
 {
     private const string MinimalStdHeader = CompilerTestBed.FullPrelude;
@@ -49,7 +50,7 @@ public sealed class ProjectReferencesAndMetadataTests
                 }
 
                 public func MakeVec(x: int32, y: int32) -> Vec2 {
-                    return Vec2 { x = x, y = y };
+                    return new Vec2 { x = x, y = y };
                 }
 
                 internal func HiddenHelper() -> () {}
@@ -123,7 +124,7 @@ public sealed class ProjectReferencesAndMetadataTests
             File.WriteAllText(Path.Combine(libADir, "LibA.mhpr"), "Name: \"LibA\";\nOutputType: lib;\nReferences: [ \"../Core\" ];\n");
             File.WriteAllText(Path.Combine(libADir, "LibA.mh"), """
                 public func ProduceToken(id: int32) -> Token {
-                    return Token { id = id };
+                    return new Token { id = id };
                 }
                 """);
 
@@ -181,7 +182,7 @@ public sealed class ProjectReferencesAndMetadataTests
 
         var midComp = Compilation.FromSource("""
             public func MakeCore(x: int32) -> SecretCoreType {
-                return SecretCoreType { v = x };
+                return new SecretCoreType { v = x };
             }
             """,
             "Mid.mh",
@@ -216,7 +217,7 @@ public sealed class ProjectReferencesAndMetadataTests
         // When Mid marks Core with Export: true, App sees SecretCoreType directly.
         var midExported = Compilation.FromSource("""
             public func MakeCore(x: int32) -> SecretCoreType {
-                return SecretCoreType { v = x };
+                return new SecretCoreType { v = x };
             }
             """,
             "MidExported.mh",
@@ -451,7 +452,7 @@ public sealed class ProjectReferencesAndMetadataTests
                 unsafeonly func ExplicitCast.Cast(this&) -> T&;
             }
 
-            public extension<T> MutablePointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+            public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
             {
                 [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
                 unsafeonly func ExplicitCast.Cast(this&) -> T mut&;

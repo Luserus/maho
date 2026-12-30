@@ -71,7 +71,13 @@ public static class SemanticTokensEncoder
     /// Encodes JSON array of compiler <c>SemanticTokenInfo</c> items into the LSP 5-integer delta format.
     /// Optionally restricts output to tokens intersecting the 0-based inclusive-start / exclusive-end line range.
     /// </summary>
-    public static int[] Encode(JsonElement? resultElement, int? rangeStartLine0 = null, int? rangeStartChar0 = null, int? rangeEndLine0 = null, int? rangeEndChar0 = null)
+    public static int[] Encode(
+        JsonElement? resultElement,
+        int? rangeStartLine0 = null,
+        int? rangeStartChar0 = null,
+        int? rangeEndLine0 = null,
+        int? rangeEndChar0 = null,
+        Func<int, int, int, (int Col0, int Length)>? utf8ToClientSpan = null)
     {
         if (resultElement is not { ValueKind: JsonValueKind.Array } arr || arr.GetArrayLength() == 0)
             return [];
@@ -96,6 +102,13 @@ public static class SemanticTokensEncoder
                 if (line0 == rangeStartLine0.Value && rangeStartChar0.HasValue && col0 + len <= rangeStartChar0.Value)
                     continue;
                 if (line0 == rangeEndLine0.Value && rangeEndChar0.HasValue && col0 >= rangeEndChar0.Value)
+                    continue;
+            }
+
+            if (utf8ToClientSpan is not null)
+            {
+                (col0, len) = utf8ToClientSpan(line0, col0, len);
+                if (col0 < 0 || len <= 0)
                     continue;
             }
 

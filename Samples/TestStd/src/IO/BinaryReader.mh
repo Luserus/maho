@@ -1,0 +1,318 @@
+using Std.Runtime;
+
+namespace Std.IO;
+
+// Reads fixed-width integers, floats, LEB128 varints, and byte slices from a Reader.
+public struct BinaryReader<R> where R : Reader
+{
+    internal reader: R;
+    internal endian: Endian;
+
+    public func New(reader: R, endian: Endian) -> BinaryReader<R>
+    {
+        return new BinaryReader<R> { reader = reader, endian = endian };
+    }
+
+    public func ReadExact(this mut&, dst: UInt8[] mut&) -> Result<(), IoError>
+    {
+        let totalLen: NUInt = dst->Length;
+        let mut total: NUInt = 0;
+        let mut done: Bool = false;
+        let mut errKind: SysError = SysError.Ok;
+
+        while (total < totalLen && !done)
+        {
+            let res: Result<NUInt, IoError> = if (total == 0)
+            {
+                this->reader.Read(dst)
+            }
+            else
+            {
+                unsafe
+                {
+                    let basePtr: Struct mut* = (dst as UInt8 mut*) as Struct mut*;
+                    let remPtr: UInt8 mut* = PtrByteOffsetMut(basePtr, total) as UInt8 mut*;
+                    let rem: UInt8[] mut& = Slice<UInt8>.FromRawPartsMut(remPtr, totalLen - total);
+                    this->reader.Read(rem)
+                }
+            };
+            match (res)
+            {
+                Ok(n) =>
+                {
+                    if (n == 0)
+                    {
+                        errKind = SysError.IoError;
+                        done = true;
+                    }
+                    else
+                    {
+                        total = total + n;
+                    }
+                },
+                Err(e) =>
+                {
+                    errKind = e.kind;
+                    done = true;
+                }
+            };
+        }
+
+        return match (errKind)
+        {
+            Ok => Result<(), IoError>.Ok(()),
+            _ => Result<(), IoError>.Err(new IoError { kind = errKind })
+        };
+    }
+
+    public func ReadU8(this mut&) -> Result<UInt8, IoError>
+    {
+        let mut b: UInt8 = 0;
+        let r: Result<(), IoError> = unsafe { this->ReadExact(Slice<UInt8>.FromRawPartsMut((&b) as UInt8 mut*, 1)) };
+        return match (r)
+        {
+            Ok(_) => Result<UInt8, IoError>.Ok(b),
+            Err(e) => Result<UInt8, IoError>.Err(e)
+        };
+    }
+
+    public func ReadI8(this mut&) -> Result<Int8, IoError>
+    {
+        return match (this->ReadU8())
+        {
+            Ok(v) => Result<Int8, IoError>.Ok(v as Int8),
+            Err(e) => Result<Int8, IoError>.Err(e)
+        };
+    }
+
+    public func ReadU16(this mut&) -> Result<UInt16, IoError>
+    {
+        let mut buf: UInt16 = 0;
+        let r: Result<(), IoError> = unsafe { this->ReadExact(Slice<UInt8>.FromRawPartsMut(PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address), 2)) };
+        return match (r)
+        {
+            Ok(_) =>
+            {
+                let mut v: UInt16 = 0;
+                unsafe
+                {
+                    let p: UInt8* = PtrFromAddress::<UInt8>(((&buf) as Struct*).address);
+                    let b0: UInt16 = (*p) as UInt16;
+                    let b1: UInt16 = (*PtrFromAddress::<UInt8>((p as Struct*).address + 1)) as UInt16;
+                    v = match (this->endian)
+                    {
+                        Little => b0 | (b1 << 8),
+                        Big => (b0 << 8) | b1
+                    };
+                }
+                Result<UInt16, IoError>.Ok(v)
+            },
+            Err(e) => Result<UInt16, IoError>.Err(e)
+        };
+    }
+
+    public func ReadI16(this mut&) -> Result<Int16, IoError>
+    {
+        return match (this->ReadU16())
+        {
+            Ok(v) => Result<Int16, IoError>.Ok(v as Int16),
+            Err(e) => Result<Int16, IoError>.Err(e)
+        };
+    }
+
+    public func ReadU32(this mut&) -> Result<UInt32, IoError>
+    {
+        let mut buf: UInt32 = 0;
+        let r: Result<(), IoError> = unsafe { this->ReadExact(Slice<UInt8>.FromRawPartsMut(PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address), 4)) };
+        return match (r)
+        {
+            Ok(_) =>
+            {
+                let mut v: UInt32 = 0;
+                unsafe
+                {
+                    let baseAddr: NUInt = ((&buf) as Struct*).address;
+                    let b0: UInt32 = (*PtrFromAddress::<UInt8>(baseAddr)) as UInt32;
+                    let b1: UInt32 = (*PtrFromAddress::<UInt8>(baseAddr + 1)) as UInt32;
+                    let b2: UInt32 = (*PtrFromAddress::<UInt8>(baseAddr + 2)) as UInt32;
+                    let b3: UInt32 = (*PtrFromAddress::<UInt8>(baseAddr + 3)) as UInt32;
+                    v = match (this->endian)
+                    {
+                        Little => b0 | (b1 << 8) | (b2 << 16) | (b3 << 24),
+                        Big => (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+                    };
+                }
+                Result<UInt32, IoError>.Ok(v)
+            },
+            Err(e) => Result<UInt32, IoError>.Err(e)
+        };
+    }
+
+    public func ReadI32(this mut&) -> Result<Int32, IoError>
+    {
+        return match (this->ReadU32())
+        {
+            Ok(v) => Result<Int32, IoError>.Ok(v as Int32),
+            Err(e) => Result<Int32, IoError>.Err(e)
+        };
+    }
+
+    public func ReadU64(this mut&) -> Result<UInt64, IoError>
+    {
+        let mut buf: UInt64 = 0;
+        let r: Result<(), IoError> = unsafe { this->ReadExact(Slice<UInt8>.FromRawPartsMut(PtrFromAddressMut::<UInt8>(((&buf) as Struct*).address), 8)) };
+        return match (r)
+        {
+            Ok(_) =>
+            {
+                let mut v: UInt64 = 0;
+                unsafe
+                {
+                    let baseAddr: NUInt = ((&buf) as Struct*).address;
+                    let mut i: NUInt = 0;
+                    while (i < 8)
+                    {
+                        let byteVal: UInt64 = (*PtrFromAddress::<UInt8>(baseAddr + i)) as UInt64;
+                        let shift: UInt64 = match (this->endian)
+                        {
+                            Little => (i as UInt64) * 8,
+                            Big => (7 - (i as UInt64)) * 8
+                        };
+                        v = v | (byteVal << shift);
+                        i = i + 1;
+                    }
+                }
+                Result<UInt64, IoError>.Ok(v)
+            },
+            Err(e) => Result<UInt64, IoError>.Err(e)
+        };
+    }
+
+    public func ReadI64(this mut&) -> Result<Int64, IoError>
+    {
+        return match (this->ReadU64())
+        {
+            Ok(v) => Result<Int64, IoError>.Ok(v as Int64),
+            Err(e) => Result<Int64, IoError>.Err(e)
+        };
+    }
+
+    public func ReadF32(this mut&) -> Result<Float32, IoError>
+    {
+        return match (this->ReadU32())
+        {
+            Ok(bits) => Result<Float32, IoError>.Ok(Std.Memory.Transmute::<UInt32, Float32>(bits)),
+            Err(e) => Result<Float32, IoError>.Err(e)
+        };
+    }
+
+    public func ReadF64(this mut&) -> Result<Float64, IoError>
+    {
+        return match (this->ReadU64())
+        {
+            Ok(bits) => Result<Float64, IoError>.Ok(Std.Memory.Transmute::<UInt64, Float64>(bits)),
+            Err(e) => Result<Float64, IoError>.Err(e)
+        };
+    }
+
+    public func ReadLeb128U64(this mut&) -> Result<UInt64, IoError>
+    {
+        let mut result: UInt64 = 0;
+        let mut shift: UInt64 = 0;
+        let mut done: Bool = false;
+        let mut errKind: SysError = SysError.Ok;
+
+        while (!done)
+        {
+            let bRes: Result<UInt8, IoError> = this->ReadU8();
+            match (bRes)
+            {
+                Ok(b) =>
+                {
+                    if (shift >= 64)
+                    {
+                        errKind = SysError.InvalidArgument;
+                        done = true;
+                    }
+                    else
+                    {
+                        result = result | (((b & 127) as UInt64) << shift);
+                        if ((b & 128) == 0)
+                        {
+                            done = true;
+                        }
+                        else
+                        {
+                            shift = shift + 7;
+                        }
+                    }
+                },
+                Err(e) =>
+                {
+                    errKind = e.kind;
+                    done = true;
+                }
+            };
+        }
+
+        return match (errKind)
+        {
+            Ok => Result<UInt64, IoError>.Ok(result),
+            _ => Result<UInt64, IoError>.Err(new IoError { kind = errKind })
+        };
+    }
+
+    public func ReadLeb128I64(this mut&) -> Result<Int64, IoError>
+    {
+        let mut result: UInt64 = 0;
+        let mut shift: UInt64 = 0;
+        let mut lastByte: UInt8 = 0;
+        let mut done: Bool = false;
+        let mut errKind: SysError = SysError.Ok;
+
+        while (!done)
+        {
+            let bRes: Result<UInt8, IoError> = this->ReadU8();
+            match (bRes)
+            {
+                Ok(b) =>
+                {
+                    lastByte = b;
+                    if (shift >= 64)
+                    {
+                        errKind = SysError.InvalidArgument;
+                        done = true;
+                    }
+                    else
+                    {
+                        result = result | (((b & 127) as UInt64) << shift);
+                        shift = shift + 7;
+                        if ((b & 128) == 0)
+                        {
+                            done = true;
+                        }
+                    }
+                },
+                Err(e) =>
+                {
+                    errKind = e.kind;
+                    done = true;
+                }
+            };
+        }
+
+        return match (errKind)
+        {
+            Ok =>
+            {
+                if (shift < 64 && (lastByte & 64) != 0)
+                {
+                    result = result | (0xFFFFFFFFFFFFFFFFu64 << shift);
+                }
+                Result<Int64, IoError>.Ok(result as Int64)
+            },
+            _ => Result<Int64, IoError>.Err(new IoError { kind = errKind })
+        };
+    }
+}
+

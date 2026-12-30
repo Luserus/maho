@@ -226,14 +226,14 @@ public sealed class ThisGenericParameterAndDefaultsTests
         var loggerIface = Assert.Single(compilation.Context.TypeSymbols, t => t.Name.Text == "Logger");
         var defaultUser = Assert.Single(compilation.Context.TypeSymbols, t => t.Name.Text == "DefaultUser");
         var customUser = Assert.Single(compilation.Context.TypeSymbols, t => t.Name.Text == "CustomUser");
-        var ifaceMethod = Assert.Single(compilation.Context.MethodSymbols, m => m.Parent == ResolutionContext.GetHandle(loggerIface));
-        var customMethod = Assert.Single(compilation.Context.MethodSymbols, m => m.Parent == ResolutionContext.GetHandle(customUser));
+        var ifaceMethod = Assert.Single(compilation.Context.FunctionSymbols, m => m.Parent == ResolutionContext.FindHandleInScope(loggerIface));
+        var customMethod = Assert.Single(compilation.Context.FunctionSymbols, m => m.Parent == ResolutionContext.FindHandleInScope(customUser));
 
-        var defaultConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(defaultUser) && c.TraitHandle == ResolutionContext.GetHandle(loggerIface));
-        var customConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(customUser) && c.TraitHandle == ResolutionContext.GetHandle(loggerIface));
+        var defaultConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.FindHandleInScope(defaultUser) && c.TraitHandle == ResolutionContext.FindHandleInScope(loggerIface));
+        var customConf = Assert.Single(compilation.Context.Conformances, c => c.OwnerHandle == ResolutionContext.FindHandleInScope(customUser) && c.TraitHandle == ResolutionContext.FindHandleInScope(loggerIface));
 
-        Assert.Equal(ResolutionContext.GetHandle(ifaceMethod), defaultConf.MethodMap[ResolutionContext.GetHandle(ifaceMethod)]);
-        Assert.Equal(ResolutionContext.GetHandle(customMethod), customConf.MethodMap[ResolutionContext.GetHandle(ifaceMethod)]);
+        Assert.Equal(ResolutionContext.FindHandleInScope(ifaceMethod), defaultConf.MethodMap[ResolutionContext.FindHandleInScope(ifaceMethod)]);
+        Assert.Equal(ResolutionContext.FindHandleInScope(customMethod), customConf.MethodMap[ResolutionContext.FindHandleInScope(ifaceMethod)]);
     }
 
     [Fact]

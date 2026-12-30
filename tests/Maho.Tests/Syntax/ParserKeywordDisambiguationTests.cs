@@ -104,7 +104,7 @@ public sealed class ParserKeywordDisambiguationTests
             {
                 struct Local;
                 attribute LocalTag;
-                literal km(v: Int32) => v;
+                literal km<v: int> => v;
             }
             """);
 

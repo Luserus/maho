@@ -5,6 +5,7 @@ namespace Maho.Resolution;
 
 internal sealed class UnionVariantSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.UnionVariant;
     public int VariantIndex { get; }
     public SymbolHandle ContainingType { get; }
     public UnionVariantDeclaration? Syntax { get; }
@@ -15,15 +16,13 @@ internal sealed class UnionVariantSymbol : Symbol
     /// Initializes a new <see cref="UnionVariantSymbol"/> belonging to a nominal <c>union</c> type.
     /// </summary>
     public UnionVariantSymbol(
-        SymbolID id,
         Scope enclosingScope,
         SymbolPart name,
         int variantIndex,
         SymbolHandle containingType,
         UnionVariantDeclaration? syntax)
-        : base(id, name, enclosingScope)
+        : base(name, enclosingScope)
     {
-        Kind = SymbolKind.UnionVariant;
         VariantIndex = variantIndex;
         ContainingType = containingType;
         Syntax = syntax;

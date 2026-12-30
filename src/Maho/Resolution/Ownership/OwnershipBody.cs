@@ -17,7 +17,7 @@ internal sealed class OwnershipBody
     public OwnershipBlock Entry { get; }
     public OwnershipBlock Exit { get; }
     public List<OwnershipBlock> Blocks { get; } = [];
-    public IReadOnlyDictionary<Symbol, TypeRef> PlaceTypes => placeTypes;
+    public Dictionary<Symbol, TypeRef> PlaceTypes => placeTypes;
     public Dictionary<Symbol, List<(Place Referent, BorrowKind Kind)>> ReferentMap { get; } = [];
 
     private readonly Dictionary<Symbol, TypeRef> placeTypes = [];
@@ -63,7 +63,7 @@ internal sealed class OwnershipBlock
 }
 
 /// <summary>One ordered effect on a storage place.</summary>
-internal sealed record OwnershipStatement(
+internal readonly record struct OwnershipStatement(
     OwnershipStatementKind Kind,
     Place Place,
     TextSpan Span,

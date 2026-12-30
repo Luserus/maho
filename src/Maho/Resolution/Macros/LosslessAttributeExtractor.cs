@@ -83,6 +83,7 @@ internal static class LosslessAttributeExtractor
         {
             case TopLevelTypeDeclaration t: t.Type.Attributes = updated; break;
             case TopLevelFunctionDeclaration f: f.Function.Attributes = updated; break;
+            case TopLevelPropertyDeclaration p: p.Property.Attributes = updated; break;
             case TopLevelVariableDeclaration v: v.Declaration.Attributes = updated; break;
             case TopLevelConstantDeclaration c: c.Declaration.Attributes = updated; break;
             case TopLevelExtensionDeclaration e: e.Extension.Attributes = updated; break;
@@ -105,6 +106,7 @@ internal static class LosslessAttributeExtractor
         {
             TopLevelTypeDeclaration t => t.Type.Attributes,
             TopLevelFunctionDeclaration f => f.Function.Attributes,
+            TopLevelPropertyDeclaration p => p.Property.Attributes,
             TopLevelVariableDeclaration v => v.Declaration.Attributes,
             TopLevelConstantDeclaration c => c.Declaration.Attributes,
             TopLevelExtensionDeclaration e => e.Extension.Attributes,

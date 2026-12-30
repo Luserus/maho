@@ -183,6 +183,17 @@ public sealed class Compilation
         GetSemanticModel(filePath)?.GetSemanticTokens() ?? [];
 
     /// <summary>
+    /// LSP Hover with configurable parameter and return type qualification verbosity.
+    /// </summary>
+    public HoverInfo? GetHover(
+        string filePath,
+        int line,
+        int column,
+        HoverTypeVerbosity parameterTypeVerbosity,
+        HoverTypeVerbosity returnTypeVerbosity) =>
+        GetSemanticModel(filePath)?.GetHover(line, column, parameterTypeVerbosity, returnTypeVerbosity);
+
+    /// <summary>
     /// Creates a new compilation snapshot with modified options, preserving existing semantic models.
     /// </summary>
     /// <param name="newOptions">The new compilation options to apply.</param>
@@ -353,7 +364,7 @@ public sealed class Compilation
             !cachedCompilation.Options.RequiresReanalysis(options) &&
             cachedCompilation.SyntaxTrees.Count == 1 &&
             string.Equals(cachedCompilation.SyntaxTrees[0].FilePath, filePath, StringComparison.Ordinal) &&
-            string.Equals(cachedCompilation.SyntaxTrees[0].SourceText.ToString(), source, StringComparison.Ordinal))
+            SourceText.Utf8EqualsUtf16(cachedCompilation.SyntaxTrees[0].SourceText.AsBytes(), source))
         {
             if (cachedCompilation.Options.WarningsAsErrors != options.WarningsAsErrors ||
                 cachedCompilation.Options.ColorMode != options.ColorMode ||
@@ -527,12 +538,16 @@ public sealed class Compilation
                 // MacroExpansionPass always operates on an unexpanded AST without mutating cachedCompilation.
                 if (cachedTree.WasMacroExpanded || cachedTree.ContainsMacroSyntax)
                 {
+                    long rpAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long rpStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var tokens = cachedTree.Tokens;
                     roots[i] = ReparseUnexpandedRoot(cachedTree.SourceText, ref tokens, cachedTree.AllowImplicitTopLevel);
                     tokenLists[i] = tokens;
                     if (profiler is not null)
+                    {
                         profiler.AddReparseTicks(Stopwatch.GetTimestamp() - rpStart);
+                        profiler.AddReparseAlloc(GC.GetAllocatedBytesForCurrentThread() - rpAllocStart);
+                    }
                 }
                 else
                 {
@@ -545,12 +560,16 @@ public sealed class Compilation
                 lock (changedPaths) { changedPaths.Add(path); }
                 try
                 {
+                    long ioAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long ioStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var text = overrideText is not null
                         ? new SourceText(overrideText, path)
                         : new SourceText(new SourceFile(path));
                     if (profiler is not null)
+                    {
                         profiler.AddFileIOTicks(Stopwatch.GetTimestamp() - ioStart);
+                        profiler.AddFileIOAlloc(GC.GetAllocatedBytesForCurrentThread() - ioAllocStart);
+                    }
                     sourceTexts[i] = text;
                     isOverrides[i] = overrideText is not null;
 
@@ -560,18 +579,26 @@ public sealed class Compilation
                     var dm = new DiagnosticsManager(text);
                     syntaxDms[i] = dm;
 
+                    long lexAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long lexStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var lexer = new Lexer(text, dm);
                     lexer.Lex();
                     tokenLists[i] = lexer.Tokens;
                     if (profiler is not null)
+                    {
                         profiler.AddLexTicks(Stopwatch.GetTimestamp() - lexStart);
+                        profiler.AddLexAlloc(GC.GetAllocatedBytesForCurrentThread() - lexAllocStart);
+                    }
 
+                    long parseAllocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                     long parseStart = profiler is not null ? Stopwatch.GetTimestamp() : 0;
                     var parser = new Parser(text, dm, allowImplicit);
                     roots[i] = parser.Parse(lexer.Tokens);
                     if (profiler is not null)
+                    {
                         profiler.AddParseTicks(Stopwatch.GetTimestamp() - parseStart);
+                        profiler.AddParseAlloc(GC.GetAllocatedBytesForCurrentThread() - parseAllocStart);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -934,7 +961,7 @@ public sealed class Compilation
                 return false;
             case FunctionSymbol of when newSym is FunctionSymbol nf:
                 return ParametersAndReturnMatch(of.Parameters, of.ReturnType, oldCtx, nf.Parameters, nf.ReturnType, newCtx);
-            case MethodSymbol om when newSym is MethodSymbol nm:
+            case FunctionSymbol om when newSym is FunctionSymbol nm:
                 return ParametersAndReturnMatch(om.Parameters, om.ReturnType, oldCtx, nm.Parameters, nm.ReturnType, newCtx);
             case FieldSymbol ofld when newSym is FieldSymbol nfld:
                 return ofld.Type.ToDisplayString(oldCtx) == nfld.Type.ToDisplayString(newCtx);

@@ -1,0 +1,19 @@
+using Std.Collections;
+
+namespace Std;
+
+public extension<T, D : int> Slice<T, D>
+{
+    public func Enumerate(this&) -> Enumerator<T, SliceIterator<T, D>>
+    {
+        return Enumerator<T, SliceIterator<T, D>>.From(this.<Iterable<T, SliceIterator<T, D>>>.Iterate());
+    }
+}
+
+public extension<T, N : int, D : int> Array<T, N, D>
+{
+    public func Enumerate(this&) -> Enumerator<T, SliceIterator<T, D>>
+    {
+        return Enumerator<T, SliceIterator<T, D>>.From(this.<Iterable<T, SliceIterator<T, D>>>.Iterate());
+    }
+}

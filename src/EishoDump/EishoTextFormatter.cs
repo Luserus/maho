@@ -212,24 +212,6 @@ public static class EishoTextFormatter
         int errorCount = 0;
         sb.AppendLine("=== IL (#IL) ===");
         ulong concreteEnd = r.ModuleDefs.Length > 0 ? r.ModuleDefs[0].ConcreteIlEnd : (ulong)ilBytes.Length;
-        string ResolveToken(MetaToken tok)
-        {
-            if (tok.IsNull) return "Null";
-            if (tok.Table == TableId.TypeDef && tok.Row < r.TypeDefs.Length)
-                return r.Strings.GetString(r.TypeDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.FuncDef && tok.Row < r.FuncDefs.Length)
-                return r.Strings.GetString(r.FuncDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.FieldDef && tok.Row < r.FieldDefs.Length)
-                return r.Strings.GetString(r.FieldDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.VariantDef && tok.Row < r.VariantDefs.Length)
-                return r.Strings.GetString(r.VariantDefs[(int)tok.Row].NameStr);
-            if (tok.Table == TableId.FuncInst && tok.Row < r.FuncInsts.Length)
-                return r.Strings.GetString(r.FuncInsts[(int)tok.Row].MangledNameStr);
-            if (tok.Table == TableId.TypeInst && tok.Row < r.TypeInsts.Length)
-                return r.Strings.GetString(r.TypeInsts[(int)tok.Row].MangledNameStr);
-            return tok.ToNamedString();
-        }
-
         if (r.HasTable(TableId.FuncDef))
         {
             for (int i = 0; i < r.FuncDefs.Length; i++)
@@ -241,7 +223,9 @@ public static class EishoTextFormatter
                 if (fb.IlLength == 0 || fb.IlOffset + fb.IlLength > (ulong)ilBytes.Length)
                     continue;
                 var slice = ilBytes.Slice((int)fb.IlOffset, (int)fb.IlLength);
-                string fnName = r.Strings.GetString(fd.NameStr);
+                string fnName = rawTokens
+                    ? r.Strings.GetString(fd.NameStr)
+                    : r.ResolveDisplayToken(MetaToken.Make(TableId.FuncDef, (uint)i));
                 EilBody body;
                 try
                 {
@@ -253,7 +237,56 @@ public static class EishoTextFormatter
                     errorCount++;
                     continue;
                 }
-                sb.Append(EilTextFormatter.FormatBody(body, fnName, ResolveToken, off => r.UserStrings.GetString(off), rawTokens));
+
+                string?[]? varNames = null;
+                string?[]? varTypes = null;
+                string? returnType = null;
+                if (!rawTokens)
+                {
+                    var pSpan = r.HasTable(TableId.ParamDef) ? r.GetParamsOfFunc(i) : ReadOnlySpan<ParamDefRow>.Empty;
+                    var lvSpan = r.HasTable(TableId.LocalVarDef) ? r.LocalVarDefs : ReadOnlySpan<LocalVarDefRow>.Empty;
+                    if (!pSpan.IsEmpty)
+                    {
+                        varNames = new string?[body.Header.NamedVarCount];
+                        int pCount = Math.Min(pSpan.Length, Math.Min((int)body.Header.ParamCount, varNames.Length));
+                        for (int p = 0; p < pCount; p++)
+                        {
+                            if (pSpan[p].NameStr != 0)
+                                varNames[p] = r.Strings.GetString(pSpan[p].NameStr);
+                        }
+                    }
+                    if (!pSpan.IsEmpty || (!lvSpan.IsEmpty && fb.FirstLocalVar != EishoFormat.NoneIndex))
+                    {
+                        varTypes = new string?[body.Header.NamedVarCount];
+                        int pCount = Math.Min(pSpan.Length, Math.Min((int)body.Header.ParamCount, varTypes.Length));
+                        for (int p = 0; p < pCount; p++)
+                        {
+                            if (pSpan[p].TypeBlob != 0)
+                            {
+                                try { varTypes[p] = TypeSignatureFormatter.Format(r.Blobs.GetBlob(pSpan[p].TypeBlob), r.ResolveDisplayToken); }
+                                catch (InvalidDataException) { }
+                            }
+                        }
+                        if (!lvSpan.IsEmpty && fb.FirstLocalVar != EishoFormat.NoneIndex)
+                        {
+                            int localCount = body.Header.NamedVarCount - body.Header.ParamCount;
+                            for (int l = 0; l < localCount; l++)
+                            {
+                                int lvIdx = (int)fb.FirstLocalVar + l;
+                                if (lvIdx < 0 || lvIdx >= lvSpan.Length) break;
+                                if (lvSpan[lvIdx].TypeBlob != 0)
+                                {
+                                    try { varTypes[body.Header.ParamCount + l] = TypeSignatureFormatter.Format(r.Blobs.GetBlob(lvSpan[lvIdx].TypeBlob), r.ResolveDisplayToken); }
+                                    catch (InvalidDataException) { }
+                                }
+                            }
+                        }
+                    }
+                    if (fd.SignatureBlob != 0)
+                        returnType = TypeSignatureFormatter.FormatFunctionReturnType(r.Blobs.GetBlob(fd.SignatureBlob), r.ResolveDisplayToken);
+                }
+
+                sb.Append(EilTextFormatter.FormatBody(body, fnName, r.ResolveDisplayToken, off => r.UserStrings.GetString(off), rawTokens, varNames, varTypes, returnType));
                 if (verify)
                 {
                     bool isConcrete = fb.IlOffset < concreteEnd;

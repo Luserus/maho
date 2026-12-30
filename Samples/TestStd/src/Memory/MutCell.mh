@@ -1,0 +1,19 @@
+using Std.Runtime;
+
+namespace Std.Memory;
+
+
+public struct MutCell<T> : Constructor<T>, ExplicitCast<MutCell<T> mut*>
+{
+    internal value: T;
+
+    func Constructor.Init(this mut&, value: T) -> ()
+    {
+        this->value = value;
+    }
+
+    unsafeonly func ExplicitCast.Cast(this&) -> MutCell<T> mut*
+    {
+        return PtrFromAddressMut::<MutCell<T>>((this as MutCell<T>*).address);
+    }
+}

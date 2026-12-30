@@ -28,12 +28,13 @@ internal sealed class LoweringContext
     public Dictionary<uint, MetaToken> TypeSpecCache { get; } = [];
     public Dictionary<(uint MethodRaw, uint InstBlob), MetaToken> MethodSpecCache { get; } = [];
     public Dictionary<(uint OwnerRaw, uint FieldRaw, uint InstBlob), MetaToken> FieldSpecCache { get; } = [];
+    public Dictionary<(uint OwnerRaw, uint ConstRaw, uint InstBlob), MetaToken> ConstSpecCache { get; } = [];
     public Dictionary<string, MetaToken> IntrinsicTypesByOp { get; } = new(System.StringComparer.Ordinal);
     public Dictionary<uint, MetaToken> IntrinsicFuncsByOpId { get; } = [];
     public MetaToken ModuleInitFuncToken { get; set; } = MetaToken.Null;
     public FunctionSymbol? ModuleInitSymbol { get; set; }
     public MetaToken TupleTypeDefToken { get; set; } = MetaToken.Null;
-    public MetaToken EmptyTupleTypeInstToken { get; set; } = MetaToken.Null;
+    public MetaToken UnitTypeSpecToken { get; set; } = MetaToken.Null;
     public MetaToken NeverTypeToken { get; set; } = MetaToken.Null;
     public MetaToken BoolTypeToken { get; set; } = MetaToken.Null;
     public MetaToken I32TypeToken { get; set; } = MetaToken.Null;
@@ -43,6 +44,9 @@ internal sealed class LoweringContext
     public MetaToken StrTypeToken { get; set; } = MetaToken.Null;
     public MetaToken CharTypeToken { get; set; } = MetaToken.Null;
     public MetaToken USizeTypeToken { get; set; } = MetaToken.Null;
+    public MetaToken USizeAddFuncToken { get; set; } = MetaToken.Null;
+    public MetaToken USizeSubFuncToken { get; set; } = MetaToken.Null;
+    public Dictionary<MetaToken, IL.GeneratorLoweringInfo> Generators { get; } = [];
 
     public LoweringContext(
         ResolutionContext resolution,

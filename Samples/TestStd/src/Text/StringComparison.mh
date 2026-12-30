@@ -1,0 +1,20 @@
+namespace Std.Text;
+
+// Deterministic, locale-independent string comparison modes.
+// UTF-8 byte ordering is mathematically identical to Unicode scalar value ordering.
+// Culture/locale-aware collation belongs in a separate opt-in globalization package.
+public enum StringComparison
+{
+    Ordinal,
+    OrdinalIgnoreCase
+}
+
+// Options controlling String/Str splitting behavior.
+public enum StringSplitOptions
+{
+    None,
+    RemoveEmptyEntries,
+    TrimEntries,
+    RemoveEmptyAndTrim
+}
+

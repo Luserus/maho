@@ -55,6 +55,8 @@ internal enum MatchingKeywordKind : byte
     Token,
     Nameof,
     As,
+    Is,
+    Out,
     Ref,
     Operator,
     Prefix,
@@ -67,7 +69,6 @@ internal enum MatchingKeywordKind : byte
     Char,
     True,
     False,
-    Null,
     Default,
     This,
     Self,
@@ -85,5 +86,8 @@ internal enum MatchingKeywordKind : byte
     Derive,
     Override,
     NonInherit,
-    Any
+    Any,
+    Some,
+    Field,
+    Value
 }

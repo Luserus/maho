@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using EishoCodec;
 using Maho.Lowering.IL;
 using Maho.Lowering.Metadata;
@@ -14,6 +15,17 @@ public sealed class LoweringResult
     public string? IlText { get; init; }
     public byte[]? DebugBytes { get; init; }
     public required EishoEmitOptions Options { get; init; }
+    public long MetadataLowerTicks { get; init; }
+    public long IlLowerTicks { get; init; }
+    public long BuildMetadataTicks { get; init; }
+    public long FormatIlTextTicks { get; init; }
+    public long BuildDebugTicks { get; init; }
+    public long MetadataLowerAllocBytes { get; init; }
+    public long IlLowerAllocBytes { get; init; }
+    public long BuildMetadataAllocBytes { get; init; }
+    public long FormatIlTextAllocBytes { get; init; }
+    public long BuildDebugAllocBytes { get; init; }
+    public long TotalTicks => MetadataLowerTicks + IlLowerTicks + BuildMetadataTicks + FormatIlTextTicks + BuildDebugTicks;
 }
 
 /// <summary>
@@ -35,25 +47,68 @@ public sealed class Lowerer
         var loweringContext = new LoweringContext(resolution, effectiveOptions);
 
         // Stage 1: Metadata tables & heaps
+        long a0 = System.GC.GetAllocatedBytesForCurrentThread();
+        long t0 = Stopwatch.GetTimestamp();
         new MetadataLowerer().Lower(loweringContext);
+        long metaLowerTicks = Stopwatch.GetElapsedTime(t0).Ticks;
+        long metaLowerAlloc = System.GC.GetAllocatedBytesForCurrentThread() - a0;
 
         // Stage 2: Unified EIL bytecode (concrete + open generic tail)
+        long a1 = System.GC.GetAllocatedBytesForCurrentThread();
+        long t1 = Stopwatch.GetTimestamp();
         IlLowerer.Lower(loweringContext);
+        long ilLowerTicks = Stopwatch.GetElapsedTime(t1).Ticks;
+        long ilLowerAlloc = System.GC.GetAllocatedBytesForCurrentThread() - a1;
 
+        long a2 = System.GC.GetAllocatedBytesForCurrentThread();
+        long t2 = Stopwatch.GetTimestamp();
         byte[] eim = loweringContext.Builder.BuildMetadata(effectiveOptions);
-        string? ilText = emitIlText
-            ? EishoBuilder.FormatIlText(new EishoReader(eim, verifyCrc: false))
-            : null;
-        byte[]? debug = effectiveOptions.DebugLevel != EishoDebugLevel.None
-            ? loweringContext.Builder.BuildDebug(effectiveOptions.DebugLevel)
-            : null;
+        long buildMetaTicks = Stopwatch.GetElapsedTime(t2).Ticks;
+        long buildMetaAlloc = System.GC.GetAllocatedBytesForCurrentThread() - a2;
+
+        string? ilText = null;
+        long formatIlTicks = 0;
+        long formatIlAlloc = 0;
+        if (emitIlText)
+        {
+            long a3 = System.GC.GetAllocatedBytesForCurrentThread();
+            long t3 = Stopwatch.GetTimestamp();
+            var scopes = new System.Collections.Generic.List<EishoCodec.Tables.LocalScopeRow>(loweringContext.Builder.LocalScopes.Count);
+            for (int i = 0; i < loweringContext.Builder.LocalScopes.Count; i++)
+                scopes.Add(loweringContext.Builder.LocalScopes[i]);
+            ilText = EishoBuilder.FormatIlText(new EishoReader(eim, verifyCrc: false), localScopes: scopes);
+            formatIlTicks = Stopwatch.GetElapsedTime(t3).Ticks;
+            formatIlAlloc = System.GC.GetAllocatedBytesForCurrentThread() - a3;
+        }
+
+        long debugTicks = 0;
+        long debugAlloc = 0;
+        byte[]? debug = null;
+        if (effectiveOptions.DebugLevel != EishoDebugLevel.None)
+        {
+            long a4 = System.GC.GetAllocatedBytesForCurrentThread();
+            long t4 = Stopwatch.GetTimestamp();
+            debug = loweringContext.Builder.BuildDebug(effectiveOptions.DebugLevel);
+            debugTicks = Stopwatch.GetElapsedTime(t4).Ticks;
+            debugAlloc = System.GC.GetAllocatedBytesForCurrentThread() - a4;
+        }
 
         return new LoweringResult
         {
             MetadataBytes = eim,
             IlText = ilText,
             DebugBytes = debug,
-            Options = effectiveOptions
+            Options = effectiveOptions,
+            MetadataLowerTicks = metaLowerTicks,
+            IlLowerTicks = ilLowerTicks,
+            BuildMetadataTicks = buildMetaTicks,
+            FormatIlTextTicks = formatIlTicks,
+            BuildDebugTicks = debugTicks,
+            MetadataLowerAllocBytes = metaLowerAlloc,
+            IlLowerAllocBytes = ilLowerAlloc,
+            BuildMetadataAllocBytes = buildMetaAlloc,
+            FormatIlTextAllocBytes = formatIlAlloc,
+            BuildDebugAllocBytes = debugAlloc
         };
     }
 

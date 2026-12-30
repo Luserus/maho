@@ -41,11 +41,6 @@ public sealed class LlvmRuntimeEmitter
             ir.Line("declare void @_exit(i32) noreturn");
             ir.Line("declare void @abort() noreturn");
             ir.Line("declare i32 @memcmp(ptr, ptr, i64)");
-            ir.Line("declare i32 @getpagesize()");
-            ir.Line("declare ptr @mmap(ptr, i64, i32, i32, i32, i64)");
-            ir.Line("declare i32 @munmap(ptr, i64)");
-            ir.Line("declare i64 @lseek(i32, i64, i32)");
-            ir.Line("declare i32 @fsync(i32)");
             ir.Line("declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)");
             ir.Line("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)");
         }
@@ -291,68 +286,6 @@ public sealed class LlvmRuntimeEmitter
         ir.Line("entry:");
         ir.Line("  %r = call i32 @memcmp(ptr %a, ptr %b, i64 %len)");
         ir.Line("  ret i32 %r");
-        ir.Line("}");
-        ir.BlankLine();
-
-        ir.Line($"define i64 {Rt("SysPageSize")}() {{");
-        ir.Line("entry:");
-        ir.Line("  %p = call i32 @getpagesize()");
-        ir.Line("  %p64 = sext i32 %p to i64");
-        ir.Line("  ret i64 %p64");
-        ir.Line("}");
-        ir.BlankLine();
-
-        // PROT_READ|PROT_WRITE = 3, MAP_PRIVATE|MAP_ANONYMOUS = 0x22 (Linux)
-        ir.Line($"define i32 {Rt("SysVirtualAlloc")}(ptr %hint, i64 %size, {{ i32, [8 x i8] }} %prot, ptr %out) {{");
-        ir.Line("entry:");
-        ir.Line("  %p = call ptr @mmap(ptr null, i64 %size, i32 3, i32 34, i32 -1, i64 0)");
-        ir.Line("  %pi = ptrtoint ptr %p to i64");
-        ir.Line("  %bad = icmp eq i64 %pi, -1");
-        ir.Line("  br i1 %bad, label %fail, label %ok");
-        ir.Line("ok:");
-        ir.Line("  store ptr %p, ptr %out, align 8");
-        ir.Line("  ret i32 0");
-        ir.Line("fail:");
-        ir.Line("  ret i32 14");
-        ir.Line("}");
-        ir.BlankLine();
-
-        ir.Line($"define i32 {Rt("SysVirtualFree")}(ptr %addr, i64 %len) {{");
-        ir.Line("entry:");
-        ir.Line("  %r = call i32 @munmap(ptr %addr, i64 %len)");
-        ir.Line("  %ok = icmp eq i32 %r, 0");
-        ir.Line("  %rc = select i1 %ok, i32 0, i32 14");
-        ir.Line("  ret i32 %rc");
-        ir.Line("}");
-        ir.BlankLine();
-
-        ir.Line($"define i32 {Rt("SysStdHandle")}(i32 %kind, ptr %out) {{");
-        ir.Line("entry:");
-        ir.Line("  %k64 = zext i32 %kind to i64");
-        ir.Line("  store i64 %k64, ptr %out, align 8");
-        ir.Line("  ret i32 0");
-        ir.Line("}");
-        ir.BlankLine();
-
-        ir.Line($"define i32 {Rt("SysSeek")}(ptr %fd, i64 %off, i32 %whence, ptr %out) {{");
-        ir.Line("entry:");
-        ir.Line("  %fd32 = ptrtoint ptr %fd to i32");
-        ir.Line("  %pos = call i64 @lseek(i32 %fd32, i64 %off, i32 %whence)");
-        ir.Line("  %bad = icmp slt i64 %pos, 0");
-        ir.Line("  br i1 %bad, label %fail, label %ok");
-        ir.Line("ok:");
-        ir.Line("  store i64 %pos, ptr %out, align 8");
-        ir.Line("  ret i32 0");
-        ir.Line("fail:");
-        ir.Line("  ret i32 14");
-        ir.Line("}");
-        ir.BlankLine();
-
-        ir.Line($"define i32 {Rt("SysFlush")}(ptr %fd) {{");
-        ir.Line("entry:");
-        ir.Line("  %fd32 = ptrtoint ptr %fd to i32");
-        ir.Line("  %_r = call i32 @fsync(i32 %fd32)");
-        ir.Line("  ret i32 0");
         ir.Line("}");
         ir.BlankLine();
     }

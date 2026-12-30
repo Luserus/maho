@@ -62,7 +62,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Unsized")] public trait Unsized : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
+            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s<v: str> -> Str&'static; }
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute OperatorFunction(name: Str);
             """;
@@ -140,7 +140,7 @@ public sealed class UnsizedTypesAndConstraintsTests
         var uPtr = Assert.IsType<PointerSemanticType>(ptrFields["untaggedChoicePtr"].SpecialType);
         var untaggedChoice = Assert.IsType<UntaggedSemanticType>(uPtr.ElementType.SpecialType);
         var choiceSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Choice");
-        Assert.Equal(ResolutionContext.GetHandle(choiceSym), untaggedChoice.InnerType.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(choiceSym), untaggedChoice.InnerType.Handle);
 
         var anonPtr = Assert.IsType<PointerSemanticType>(ptrFields["untaggedAnonUnionPtr"].SpecialType);
         var unionSem = Assert.IsType<UnionSemanticType>(anonPtr.ElementType.SpecialType);
@@ -204,9 +204,9 @@ public sealed class UnsizedTypesAndConstraintsTests
             [IntrinsicType("Sized")] public trait Sized : Layout;
             [IntrinsicType("Unsized")] public trait Unsized : Layout;
 
-            [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
-            [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
-            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+            [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
+            [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
+            [IntrinsicType("NUInt")] public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
 
             public trait AddressOf<TReturn>
             {
@@ -229,7 +229,7 @@ public sealed class UnsizedTypesAndConstraintsTests
 
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static; }
+            [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s<v: str> -> Str&'static; }
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
 
             public trait Deref<TReturn>
@@ -254,7 +254,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutableReference")]
-            public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public raw: nuint;
                 public metadata: Metadata<T>;
@@ -272,7 +272,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutablePointer")]
-            public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
             {
                 public addr: nuint;
                 public metadata: Metadata<T>;
@@ -425,9 +425,9 @@ public sealed class UnsizedTypesAndConstraintsTests
         var packetSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Packet");
         var outerSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "OuterPacket");
         var derivedSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "ZeroFieldDerived");
-        Assert.False(TypeRef.Resolved(ResolutionContext.GetHandle(packetSym)).IsSized(ctx));
-        Assert.False(TypeRef.Resolved(ResolutionContext.GetHandle(outerSym)).IsSized(ctx));
-        Assert.False(TypeRef.Resolved(ResolutionContext.GetHandle(derivedSym)).IsSized(ctx));
+        Assert.False(TypeRef.Resolved(ResolutionContext.FindHandleInScope(packetSym)).IsSized(ctx));
+        Assert.False(TypeRef.Resolved(ResolutionContext.FindHandleInScope(outerSym)).IsSized(ctx));
+        Assert.False(TypeRef.Resolved(ResolutionContext.FindHandleInScope(derivedSym)).IsSized(ctx));
 
         var invalidSource = Prelude + """
             public struct Packet : Throwable

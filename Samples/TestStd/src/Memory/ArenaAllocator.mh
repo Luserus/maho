@@ -1,0 +1,148 @@
+using Std.Runtime;
+
+namespace Std.Memory;
+
+internal struct ArenaChunk
+{
+    public prev: ArenaChunk mut*;
+    public basePtr: Struct mut*;
+    public capacity: NUInt;
+    public used: NUInt;
+}
+
+// Fast bump-pointer arena allocator with bulk reset and release on Drop.
+public struct ArenaAllocator : Allocator, Constructor<>, Destructor
+{
+    internal head: ArenaChunk mut*;
+    internal defaultChunkSize: NUInt;
+
+    func Constructor.Init(this mut&) -> ()
+    {
+        unsafe
+        {
+            this->head = PtrFromAddressMut::<ArenaChunk>(0);
+        }
+        this->defaultChunkSize = 65536;
+    }
+
+    public func WithChunkSize(chunkBytes: NUInt) -> ArenaAllocator
+    {
+        let mut size: NUInt = chunkBytes;
+        if (size < 4096)
+            size = 4096;
+        unsafe
+        {
+            return new ArenaAllocator
+            {
+                head = PtrFromAddressMut::<ArenaChunk>(0),
+                defaultChunkSize = size
+            };
+        }
+    }
+
+    func AllocChunk(this&, minDataBytes: NUInt) -> ArenaChunk mut*
+    {
+        let mut dataCap: NUInt = this->defaultChunkSize;
+        if (minDataBytes > dataCap)
+            dataCap = minDataBytes;
+
+        let hdrSize: NUInt = Metadata<ArenaChunk>.SizeOf();
+        let totalSize: NUInt = hdrSize + dataCap;
+        unsafe
+        {
+            let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0);
+            let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), totalSize, MemProt.ReadWrite, (&mapped) as (Struct mut*) mut*);
+            if (err != SysError.Ok || mapped.address == 0)
+            {
+                return PtrFromAddressMut::<ArenaChunk>(0);
+            }
+            else
+            {
+                let chunk: ArenaChunk mut* = PtrFromAddressMut::<ArenaChunk>(mapped.address);
+                let dataPtr: Struct mut* = PtrByteOffsetMut(mapped, hdrSize);
+                chunk->prev = this->head;
+                chunk->basePtr = dataPtr;
+                chunk->capacity = dataCap;
+                chunk->used = 0;
+                return chunk;
+            }
+        }
+    }
+
+    func Allocator.Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        if (size == 0)
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
+
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 8;
+
+        let mut chunk: ArenaChunk mut* = this->head;
+        if (chunk.address != 0)
+        {
+            unsafe
+            {
+                let curAddr: NUInt = chunk->basePtr.address + chunk->used;
+                let alignedAddr: NUInt = ((curAddr + align) - 1) & ~(align - 1);
+                let nextUsed: NUInt = (alignedAddr - chunk->basePtr.address) + size;
+                if (nextUsed <= chunk->capacity)
+                {
+                    chunk->used = nextUsed;
+                    return PtrFromAddressMut::<Struct>(alignedAddr);
+                }
+            }
+        }
+
+        let needed: NUInt = size + align;
+        let nextChunk: ArenaChunk mut* = this->AllocChunk(needed);
+        if (nextChunk.address == 0)
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
+
+        unsafe
+        {
+            let selfMut: ArenaAllocator mut* = PtrFromAddressMut::<ArenaAllocator>((this as Struct*).address);
+            selfMut->head = nextChunk;
+            let curAddr: NUInt = nextChunk->basePtr.address;
+            let alignedAddr: NUInt = ((curAddr + align) - 1) & ~(align - 1);
+            nextChunk->used = (alignedAddr - curAddr) + size;
+            return PtrFromAddressMut::<Struct>(alignedAddr);
+        }
+    }
+
+    func Allocator.Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        // Arena releases memory in bulk via Reset() or Drop().
+    }
+
+    /// <summary>Resets all bump pointers while retaining the current head chunk for reuse.</summary>
+    public func Reset(this mut&) -> ()
+    {
+        unsafe
+        {
+            let mut cur: ArenaChunk mut* = this->head;
+            while (cur.address != 0)
+            {
+                cur->used = 0;
+                cur = cur->prev;
+            }
+        }
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        unsafe
+        {
+            let hdrSize: NUInt = Metadata<ArenaChunk>.SizeOf();
+            let mut cur: ArenaChunk mut* = this->head;
+            while (cur.address != 0)
+            {
+                let prev: ArenaChunk mut* = cur->prev;
+                let totalSize: NUInt = hdrSize + cur->capacity;
+                SysVirtualFree(PtrFromAddressMut::<Struct>(cur.address), totalSize);
+                cur = prev;
+            }
+            this->head = PtrFromAddressMut::<ArenaChunk>(0);
+        }
+    }
+}

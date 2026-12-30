@@ -14,12 +14,12 @@ internal sealed partial class SymbolDiscoveryPass
     {
         var functionScope = context.CreateScope(enclosingScope);
         var symbolName = GetSpecialFunctionSymbolName(declaration);
-        var symbol = context.CreateMemberMethodSymbol(enclosingScope, symbolName, containingType, declaration);
+        var symbol = context.CreateMemberMethodSymbol(enclosingScope, symbolName, containingType, declaration, out var handle);
         symbol.SpecialKind = declaration.SpecialKind;
         if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             functionScope.IsSink = true;
 
-        ResolutionContext.BindChildScope(enclosingScope, symbol, functionScope);
+        ResolutionContext.BindChildScope(enclosingScope, handle, functionScope);
         context.RegisterSyntaxScope(declaration.Body, functionScope);
 
         symbol.Flags = ResolveFunctionFlags(declaration.Signature.Modifiers);
@@ -47,9 +47,7 @@ internal sealed partial class SymbolDiscoveryPass
 
         var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
 
-        var handle = ResolutionContext.GetHandle(symbol);
-
-        symbol.Parameters = DiscoverFunctionParameters(declaration, functionScope, symbol, genParams);
+        symbol.Parameters = DiscoverFunctionParameters(declaration, functionScope, handle, symbol, genParams);
         symbol.GenericParameters = genParams;
         ResolveFunctionBody(declaration.Body, functionScope, handle, handle);
     }
@@ -57,25 +55,23 @@ internal sealed partial class SymbolDiscoveryPass
     /// <summary>
     /// Discovers a local function symbol, binds its scope, flags, generic parameters, parameters, and body.
     /// </summary>
-    private LocalFunctionSymbol ResolveLocalFunctionDeclaration(FunctionDeclaration declaration, Scope enclosingScope, SymbolHandle? containingMethod)
+    private FunctionSymbol ResolveLocalFunctionDeclaration(FunctionDeclaration declaration, Scope enclosingScope, SymbolHandle? containingMethod, out SymbolHandle handle)
     {
         var functionScope = context.CreateScope(enclosingScope);
         var symbolName = GetSpecialFunctionSymbolName(declaration);
-        var symbol = context.CreateLocalFunctionSymbol(enclosingScope, symbolName, containingMethod, declaration);
+        var symbol = context.CreateLocalFunctionSymbol(enclosingScope, symbolName, containingMethod, declaration, out handle);
         symbol.SpecialKind = declaration.SpecialKind;
         if (symbol.Name.IsWildcard || enclosingScope.IsSink)
             functionScope.IsSink = true;
 
-        ResolutionContext.BindChildScope(enclosingScope, symbol, functionScope);
+        ResolutionContext.BindChildScope(enclosingScope, handle, functionScope);
         context.RegisterSyntaxScope(declaration.Body, functionScope);
 
         symbol.Flags = ResolveFunctionFlags(declaration.Signature.Modifiers) | FunctionFlags.Static;
 
         var genParams = ResolveGenericParameters(declaration.Signature.Identifier, functionScope, symbol);
 
-        var handle = ResolutionContext.GetHandle(symbol);
-
-        symbol.Parameters = DiscoverFunctionParameters(declaration, functionScope, symbol, genParams);
+        symbol.Parameters = DiscoverFunctionParameters(declaration, functionScope, handle, symbol, genParams);
         symbol.GenericParameters = genParams;
         ResolveFunctionBody(declaration.Body, functionScope, handle, handle);
 
@@ -85,7 +81,7 @@ internal sealed partial class SymbolDiscoveryPass
     /// <summary>
     /// Discovers a property symbol, resolves its flags, explicit trait qualification, and getter/setter accessor bodies.
     /// </summary>
-    private void ResolvePropertyDeclaration(MemberPropertyDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType = null)
+    private void ResolvePropertyDeclaration(MemberPropertyDeclaration declaration, Scope enclosingScope, SymbolHandle? containingType = null, NamespaceTrieNode? containingNamespace = null)
     {
         bool hasBacking = declaration.Body.Accessors.Count > 0;
         foreach (var a in declaration.Body.Accessors)
@@ -97,10 +93,31 @@ internal sealed partial class SymbolDiscoveryPass
             }
         }
 
-        var symbol = context.CreatePropertySymbol(enclosingScope, context.GetScopedSymbolName(declaration.Identifier).Last, containingType, hasBacking, declaration);
+        var rawPropName = context.GetScopedSymbolName(declaration.Identifier).Last;
+        var propNamePart = GetGenericName(declaration.Identifier) is not null
+            ? new SymbolPart(rawPropName.Text, 0, rawPropName.SyntaxContext)
+            : rawPropName;
+
+        var symbol = context.CreatePropertySymbol(enclosingScope, propNamePart, containingType, hasBacking, declaration, out var propHandle);
         symbol.Flags = ResolveFunctionFlags(declaration.Modifiers);
+        if (containingType is null && containingNamespace is not null)
+        {
+            symbol.ContainingNamespace = containingNamespace;
+            symbol.Flags |= FunctionFlags.Static;
+            containingNamespace.RegisterSymbol(propHandle, symbol);
+        }
         symbol.GetterFlags = symbol.Flags;
         symbol.SetterFlags = symbol.Flags;
+
+        Scope propertyScope = enclosingScope;
+        if (GetGenericName(declaration.Identifier) is not null)
+        {
+            propertyScope = context.CreateScope(enclosingScope);
+            if (symbol.Name.IsWildcard || enclosingScope.IsSink)
+                propertyScope.IsSink = true;
+            context.RegisterSyntaxScope(declaration, propertyScope);
+            symbol.GenericParameters = ResolveGenericParameters(declaration.Identifier, propertyScope, symbol);
+        }
 
         if (declaration.Identifier is QualifiedName qual && qual.Parts.Count >= 2)
         {
@@ -114,12 +131,14 @@ internal sealed partial class SymbolDiscoveryPass
         foreach (var accessor in declaration.Body.Accessors)
         {
             var accFlags = accessor.Modifiers.Count > 0 ? ResolveFunctionFlags(accessor.Modifiers) : symbol.Flags;
+            if (containingType is null && containingNamespace is not null)
+                accFlags |= FunctionFlags.Static;
             if (accessor.Kind == PropertyAccessorKind.Get)
                 symbol.GetterFlags = accFlags;
             else if (accessor.Kind == PropertyAccessorKind.Set)
                 symbol.SetterFlags = accFlags;
 
-            Scope accessorScope = context.CreateScope(enclosingScope);
+            Scope accessorScope = context.CreateScope(propertyScope);
             if (symbol.Name.IsWildcard || enclosingScope.IsSink)
                 accessorScope.IsSink = true;
 
@@ -127,12 +146,12 @@ internal sealed partial class SymbolDiscoveryPass
 
             if (!symbol.Flags.HasFlag(FunctionFlags.Static))
             {
-                var propHandle = ResolutionContext.GetHandle(symbol);
                 var receiverParam = context.CreateParameterSymbol(
                     accessorScope,
                     new SymbolPart("this"),
                     propHandle,
-                    accessor.Receiver);
+                    accessor.Receiver,
+                    out var receiverHandle);
 
                 if (accessor.Receiver is { } explicitRecv)
                 {
@@ -145,14 +164,24 @@ internal sealed partial class SymbolDiscoveryPass
                         : ReceiverKind.Reference;
                 }
 
-                var receiverHandle = ResolutionContext.GetHandle(receiverParam);
                 if (accessor.Kind == PropertyAccessorKind.Get)
                     symbol.GetterReceiver = receiverHandle;
                 else if (accessor.Kind == PropertyAccessorKind.Set)
                     symbol.SetterReceiver = receiverHandle;
             }
 
-            ResolveFunctionBody(accessor.Body, accessorScope, ResolutionContext.GetHandle(symbol), containingMethod: null);
+            if (accessor.Kind == PropertyAccessorKind.Set)
+            {
+                context.CreateParameterSymbol(
+                    accessorScope,
+                    new SymbolPart("value"),
+                    propHandle,
+                    syntax: null,
+                    out var valueHandle);
+                symbol.SetterValueParameter = valueHandle;
+            }
+
+            ResolveFunctionBody(accessor.Body, accessorScope, propHandle, containingMethod: null);
         }
     }
 
@@ -167,8 +196,8 @@ internal sealed partial class SymbolDiscoveryPass
 
             foreach (var param in signature.Parameters.Parameters)
             {
-                var symbol = context.CreateParameterSymbol(scope, context.GetScopedSymbolName(param.Declarator.Identifier).Last, containingAttribute, param);
-                list.Add(ResolutionContext.GetHandle(symbol));
+                context.CreateParameterSymbol(scope, context.GetScopedSymbolName(param.Declarator.Identifier).Last, containingAttribute, param, out var paramHandle);
+                list.Add(paramHandle);
             }
 
             return list;
@@ -189,36 +218,11 @@ internal sealed partial class SymbolDiscoveryPass
     internal List<SymbolHandle> DiscoverFunctionParameters(
         FunctionDeclaration declaration,
         Scope functionScope,
+        SymbolHandle fnHandle,
         Symbol fnSymbol,
         List<SymbolHandle> genericParameters)
     {
-        var fnHandle = ResolutionContext.GetHandle(fnSymbol);
         var paramsList = declaration.Signature.Parameters;
-
-        if (declaration.SpecialKind is SpecialFunctionKind.Literal && paramsList.Count == 1)
-        {
-            var param = paramsList[0];
-            bool hasMutOrUntagged = param.Declarator.Modifiers.Any(m =>
-                m.MatchingKind is MatchingKeywordKind.Mut or MatchingKeywordKind.Untagged);
-            if (!param.Declarator.IsReceiver &&
-                !hasMutOrUntagged &&
-                param.Declarator.Type is SimpleType simpleLiteralType &&
-                TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out var literalKind))
-            {
-                var gpKind = ToGenericParameterKind(literalKind);
-                var gpPart = context.GetScopedSymbolName(param.Declarator.Identifier).Last;
-                var gpSym = context.CreateGenericParameterSymbol(
-                    functionScope,
-                    new SymbolPart(gpPart.Text, 0, gpPart.SyntaxContext),
-                    fnSymbol,
-                    gpKind,
-                    isVariadic: false,
-                    syntax: null);
-                gpSym.LiteralParameterSyntax = param;
-                genericParameters.Add(ResolutionContext.GetHandle(gpSym));
-                return [];
-            }
-        }
 
         return DiscoverParameters(paramsList, functionScope, fnHandle);
     }
@@ -268,9 +272,9 @@ internal sealed partial class SymbolDiscoveryPass
         var list = new List<SymbolHandle>(parameters.Count);
         foreach (var param in parameters)
         {
-            var symbol = context.CreateParameterSymbol(scope, context.GetScopedSymbolName(param.Declarator.Identifier).Last, containingSymbol, param);
+            var symbol = context.CreateParameterSymbol(scope, context.GetScopedSymbolName(param.Declarator.Identifier).Last, containingSymbol, param, out var paramHandle);
             symbol.Flags = ResolveVariableFlags(param.Declarator.Modifiers, Accessibility.Private);
-            list.Add(ResolutionContext.GetHandle(symbol));
+            list.Add(paramHandle);
         }
 
         return list;
@@ -284,7 +288,8 @@ internal sealed partial class SymbolDiscoveryPass
     {
         context = ctx;
         bodyScope.ClearBodyLocals();
-        ResolveFunctionBody(body, bodyScope, callableHandle, callableHandle.Kind == SymbolKind.Method ? callableHandle : null);
+        context.RegisterSyntaxScope(body, bodyScope);
+        ResolveFunctionBody(body, bodyScope, callableHandle, callableHandle.Kind == SymbolKind.Function ? callableHandle : null);
     }
 
     /// <summary>
@@ -312,7 +317,7 @@ internal sealed partial class SymbolDiscoveryPass
         {
             foreach (var elem in tupleName.Elements)
             {
-                var symbol = context.CreateFieldSymbol(scope, context.GetScopedSymbolName(elem).Last, containingType, declaration);
+                var symbol = context.CreateFieldSymbol(scope, context.GetScopedSymbolName(elem).Last, containingType, declaration, out _);
                 symbol.DirectAccessibility = dirAcc;
                 symbol.ExtensionAccessibility = extAcc;
                 symbol.Flags = ResolveVariableFlags(declaration.Modifiers, dirAcc);
@@ -320,7 +325,7 @@ internal sealed partial class SymbolDiscoveryPass
         }
         else
         {
-            var symbol = context.CreateFieldSymbol(scope, context.GetScopedSymbolName(declarator.Identifier).Last, containingType, declaration);
+            var symbol = context.CreateFieldSymbol(scope, context.GetScopedSymbolName(declarator.Identifier).Last, containingType, declaration, out _);
             symbol.DirectAccessibility = dirAcc;
             symbol.ExtensionAccessibility = extAcc;
             symbol.Flags = ResolveVariableFlags(declaration.Modifiers, dirAcc);
@@ -340,20 +345,20 @@ internal sealed partial class SymbolDiscoveryPass
             for (int i = 0; i < tupleName.Elements.Count; i++)
             {
                 var elem = tupleName.Elements[i];
-                var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(elem).Last, containingSymbol, declaration);
+                var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(elem).Last, containingSymbol, declaration, out var symHandle);
                 symbol.Flags = ResolveVariableFlags(declaration.Modifiers);
                 if (tupleName.GetMutKeyword(i) is not null)
                     symbol.Flags |= VariableFlags.Mut;
                 symbols.Add(symbol);
-                context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
+                context.ResolvedTree.AddReference(declaration, symHandle);
             }
         }
         else
         {
-            var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(declarator.Identifier).Last, containingSymbol, declaration);
+            var symbol = context.CreateLocalVariableSymbol(scope, context.GetScopedSymbolName(declarator.Identifier).Last, containingSymbol, declaration, out var symHandle);
             symbol.Flags = ResolveVariableFlags(declaration.Modifiers);
             symbols.Add(symbol);
-            context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
+            context.ResolvedTree.AddReference(declaration, symHandle);
         }
 
         return symbols;
@@ -365,11 +370,12 @@ internal sealed partial class SymbolDiscoveryPass
     private void ResolveLocalConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingSymbol, SymbolHandle? containingMethod)
     {
         var namePart = context.GetScopedSymbolName(declaration.Identifier).Last;
-        var symbol = context.CreateConstantSymbol(scope, namePart, containingNamespace: null, declaration);
+        var symbol = context.CreateConstantSymbol(scope, namePart, containingNamespace: null, declaration, out var constHandle);
         symbol.Parent = containingSymbol;
         symbol.Flags = ResolveVariableFlags(declaration.Modifiers) | VariableFlags.Const;
-        context.ResolvedTree.AddReference(declaration, ResolutionContext.GetHandle(symbol));
-        DiscoverBlockExpressions(declaration.Value, scope, containingSymbol, containingMethod);
+        context.ResolvedTree.AddReference(declaration, constHandle);
+        if (declaration.Value is not null)
+            DiscoverBlockExpressions(declaration.Value, scope, containingSymbol, containingMethod);
     }
 
     /// <summary>
@@ -380,7 +386,7 @@ internal sealed partial class SymbolDiscoveryPass
         switch (local)
         {
             case LocalLabelStatement label:
-                context.CreateLabelSymbol(scope, context.GetScopedSymbolPart(label.Identifier), containingSymbol, label);
+                context.CreateLabelSymbol(scope, context.GetScopedSymbolPart(label.Identifier), containingSymbol, label, out _);
                 break;
             case LocalAliasDeclaration declaration:
                 ResolveLocalAliasDeclaration(declaration.Alias, scope, containingSymbol);
@@ -398,13 +404,16 @@ internal sealed partial class SymbolDiscoveryPass
                     ResolveUsingDirective(directive.Directive, scope);
                 break;
             case LocalAttributeDeclaration declaration:
-                RegisterLocalAttribute(containingSymbol, ResolveLocalAttributeDeclaration(declaration.Attribute, scope, containingMethod));
+                ResolveLocalAttributeDeclaration(declaration.Attribute, scope, containingMethod, out var localAttrHandle);
+                RegisterLocalAttribute(containingSymbol, localAttrHandle);
                 break;
             case LocalTypeDeclaration declaration:
-                RegisterLocalType(containingSymbol, ResolveLocalTypeDeclaration(declaration.Type, scope, containingMethod));
+                ResolveLocalTypeDeclaration(declaration.Type, scope, containingMethod, out var localTypeHandle);
+                RegisterLocalType(containingSymbol, localTypeHandle);
                 break;
             case LocalFunctionDeclaration declaration:
-                RegisterLocalFunction(containingSymbol, ResolveLocalFunctionDeclaration(declaration.Function, scope, containingMethod));
+                ResolveLocalFunctionDeclaration(declaration.Function, scope, containingMethod, out var localFnHandle);
+                RegisterLocalFunction(containingSymbol, localFnHandle);
                 break;
             case LocalConstantDeclaration declaration:
                 ResolveLocalConstantDeclaration(declaration.Declaration, scope, containingSymbol, containingMethod);
@@ -437,6 +446,15 @@ internal sealed partial class SymbolDiscoveryPass
                 break;
             case LocalExpressionStatement exprStmt:
                 DiscoverBlockExpressions(exprStmt.Expression, scope, containingSymbol, containingMethod);
+                break;
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                {
+                    Scope branchScope = context.CreateScope(scope);
+                    context.RegisterSyntaxScope(br, branchScope);
+                    foreach (var inner in br.Statements)
+                        ResolveLocal(inner, branchScope, containingSymbol, containingMethod);
+                }
                 break;
         }
     }
@@ -507,7 +525,25 @@ internal sealed partial class SymbolDiscoveryPass
             }
 
             DiscoverBlockExpressions(ifExpr.Condition, ifScope, containingSymbol, containingMethod);
-            DiscoverBlockExpressions(ifExpr.ThenExpression, ifScope, containingSymbol, containingMethod);
+
+            var isBindings = new List<IsExpression>();
+            CollectConditionIsBindings(ifExpr.Condition, isBindings);
+            Scope thenScope = ifScope;
+            if (isBindings.Count > 0)
+            {
+                thenScope = context.CreateScope(ifScope);
+                context.RegisterSyntaxScope(ifExpr.ThenExpression, thenScope);
+                foreach (var isBind in isBindings)
+                {
+                    if (isBind.PatternBinding is { } bindTok)
+                    {
+                        context.CreateLocalVariableSymbol(thenScope, context.GetScopedSymbolPart(bindTok), containingSymbol, null, out var bindHandle);
+                        context.ResolvedTree.AddReference(isBind, bindHandle);
+                    }
+                }
+            }
+
+            DiscoverBlockExpressions(ifExpr.ThenExpression, thenScope, containingSymbol, containingMethod);
             if (ifExpr.ElseExpression is not null)
                 DiscoverBlockExpressions(ifExpr.ElseExpression.Expression, ifScope, containingSymbol, containingMethod);
         }
@@ -589,6 +625,10 @@ internal sealed partial class SymbolDiscoveryPass
         {
             DiscoverBlockExpressions(asExpr.Expression, scope, containingSymbol, containingMethod);
         }
+        else if (expr is IsExpression isExpr)
+        {
+            DiscoverBlockExpressions(isExpr.Expression, scope, containingSymbol, containingMethod);
+        }
         else if (expr is TypeAsExpression or TypeExpression)
         {
         }
@@ -631,7 +671,7 @@ internal sealed partial class SymbolDiscoveryPass
                 if (catchClause.VariableIdentifier is { } varId && varId.Value != "_")
                 {
                     var varPart = context.GetScopedSymbolPart(varId);
-                    context.CreateLocalVariableSymbol(catchScope, varPart, containingSymbol, null);
+                    context.CreateLocalVariableSymbol(catchScope, varPart, containingSymbol, null, out _);
                 }
                 DiscoverBlockExpressions(catchClause.Block, catchScope, containingSymbol, containingMethod);
             }
@@ -648,7 +688,7 @@ internal sealed partial class SymbolDiscoveryPass
             foreach (var p in lambda.Parameters)
             {
                 var paramPart = context.GetScopedSymbolName(p.Identifier).Last;
-                context.CreateParameterSymbol(lambdaScope, paramPart, containingSymbol, null);
+                context.CreateParameterSymbol(lambdaScope, paramPart, containingSymbol, null, out _);
             }
 
             if (lambda.Body is BlockExpression lambdaBlock)
@@ -692,41 +732,52 @@ internal sealed partial class SymbolDiscoveryPass
 
 
     /// <summary>
-    /// Registers a <see cref="LocalFunctionSymbol"/> on its owning function or method symbol.
+    /// Registers a local <see cref="FunctionSymbol"/> on its owning function or method symbol.
     /// </summary>
-    private void RegisterLocalFunction(SymbolHandle owner, LocalFunctionSymbol local)
+    private void RegisterLocalFunction(SymbolHandle owner, SymbolHandle localHandle)
     {
         if (owner.Kind is SymbolKind.Function)
-            context.GetFunctionSymbol(owner)?.LocalFunctions.Add(ResolutionContext.GetHandle(local));
-        else if (owner.Kind is SymbolKind.Method)
-            context.GetMethodSymbol(owner)?.LocalFunctions.Add(ResolutionContext.GetHandle(local));
+            context.GetFunctionSymbol(owner)?.LocalFunctions.Add(localHandle);
     }
 
     /// <summary>
-    /// Registers a <see cref="LocalAttributeSymbol"/> on its owning function or method symbol.
+    /// Registers a local <see cref="AttributeSymbol"/> on its owning function or method symbol.
     /// </summary>
-    private void RegisterLocalAttribute(SymbolHandle owner, LocalAttributeSymbol local)
+    private void RegisterLocalAttribute(SymbolHandle owner, SymbolHandle localHandle)
     {
         if (owner.Kind is SymbolKind.Function)
-            context.GetFunctionSymbol(owner)?.LocalFunctions.Add(ResolutionContext.GetHandle(local));
-        else if (owner.Kind is SymbolKind.Method)
-            context.GetMethodSymbol(owner)?.LocalFunctions.Add(ResolutionContext.GetHandle(local));
+            context.GetFunctionSymbol(owner)?.LocalFunctions.Add(localHandle);
     }
 
     /// <summary>
-    /// Registers a <see cref="LocalTypeSymbol"/> on its owning function or method symbol.
+    /// Registers a local <see cref="TypeSymbol"/> on its owning function or method symbol.
     /// </summary>
-    private void RegisterLocalType(SymbolHandle owner, LocalTypeSymbol local)
+    private void RegisterLocalType(SymbolHandle owner, SymbolHandle localHandle)
     {
         if (owner.Kind is SymbolKind.Function)
-            context.GetFunctionSymbol(owner)?.LocalTypes.Add(ResolutionContext.GetHandle(local));
-        else if (owner.Kind is SymbolKind.Method)
-            context.GetMethodSymbol(owner)?.LocalTypes.Add(ResolutionContext.GetHandle(local));
+            context.GetFunctionSymbol(owner)?.LocalTypes.Add(localHandle);
     }
 
     /// <summary>
     /// Creates generic parameter symbols from the trailing <see cref="GenericName"/> of <paramref name="name"/>, if any.
     /// </summary>
+    private static void CollectConditionIsBindings(Expression condition, List<IsExpression> results)
+    {
+        switch (condition)
+        {
+            case IsExpression isExpr when isExpr.PatternBinding is not null:
+                results.Add(isExpr);
+                break;
+            case ParenthesizedExpression paren:
+                CollectConditionIsBindings(paren.Expression, results);
+                break;
+            case BinaryExpression bin when bin.OperatorToken.Kind == TokenKind.AmpersandAmpersand:
+                CollectConditionIsBindings(bin.LeftExpression, results);
+                CollectConditionIsBindings(bin.RightExpression, results);
+                break;
+        }
+    }
+
     private List<SymbolHandle> ResolveGenericParameters(NamedSyntax name, Scope scope, Symbol genericSymbol)
     {
         var genericName = GetGenericName(name);
@@ -746,8 +797,9 @@ internal sealed partial class SymbolDiscoveryPass
 
         foreach (var genericParameter in list)
         {
-            var symbol = context.CreateGenericParameterSymbol(scope, context.GetScopedSymbolPart(genericParameter.Identifier), genericSymbol, genericParameter.Kind, genericParameter.IsVariadic, genericParameter);
-            genericParameters.Add(ResolutionContext.GetHandle(symbol));
+            var symbol = context.CreateGenericParameterSymbol(scope, context.GetScopedSymbolPart(genericParameter.Identifier), genericSymbol, genericParameter.Kind, genericParameter.IsVariadic, out var gpHandle, genericParameter);
+            symbol.Variance = genericParameter.Variance;
+            genericParameters.Add(gpHandle);
         }
 
         return genericParameters;
@@ -865,23 +917,6 @@ internal sealed partial class SymbolDiscoveryPass
             GenericName genericName => genericName,
             QualifiedName qualifiedName when qualifiedName.Parts.Count > 0 => GetGenericName(qualifiedName.Parts[^1]),
             _ => null
-        };
-    }
-
-    /// <summary>
-    /// Converts a syntax <see cref="Maho.TypeKind"/> value to the resolution <see cref="TypeKind"/>.
-    /// </summary>
-    private static TypeKind ToResolutionTypeKind(Maho.TypeKind kind)
-    {
-        return kind switch
-        {
-            Maho.TypeKind.Struct => TypeKind.Struct,
-            Maho.TypeKind.Class => TypeKind.Class,
-            Maho.TypeKind.Trait => TypeKind.Trait,
-            Maho.TypeKind.Attribute => TypeKind.Attribute,
-            Maho.TypeKind.Union => TypeKind.Union,
-            Maho.TypeKind.Enum => TypeKind.Enum,
-            _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
     }
 
@@ -1034,22 +1069,6 @@ internal sealed partial class SymbolDiscoveryPass
     /// </summary>
     private SymbolPart GetSpecialFunctionSymbolName(FunctionDeclaration declaration)
     {
-        var basePart = context.GetScopedSymbolName(declaration.Signature.Identifier).Last;
-        if (declaration.SpecialKind is SpecialFunctionKind.Literal &&
-            declaration.Signature.Parameters.Count == 1)
-        {
-            var param = declaration.Signature.Parameters[0];
-            bool hasMutOrUntagged = param.Declarator.Modifiers.Any(m =>
-                m.MatchingKind is MatchingKeywordKind.Mut or MatchingKeywordKind.Untagged);
-            if (!param.Declarator.IsReceiver &&
-                !hasMutOrUntagged &&
-                param.Declarator.Type is SimpleType simpleLiteralType &&
-                TryGetCompileTimeLiteralKind(simpleLiteralType.Name, out _))
-            {
-                return new SymbolPart(basePart.Text, basePart.Arity + 1, basePart.SyntaxContext);
-            }
-        }
-
-        return basePart;
+        return context.GetScopedSymbolName(declaration.Signature.Identifier).Last;
     }
 }

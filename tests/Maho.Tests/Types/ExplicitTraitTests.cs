@@ -18,19 +18,19 @@ public class ExplicitTraitTests
         intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
 
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
 
         [IntrinsicType("Int32")]
-        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+        public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
 
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64<v: int>; }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -50,7 +50,7 @@ public class ExplicitTraitTests
         {
             data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(v: str) -> Str&'static;
+            public literal s<v: str> -> Str&'static;
         }
         intrinsic attribute IntrinsicFunction(signature: Str&);
 
@@ -335,7 +335,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
         Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);
     }
@@ -382,7 +382,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         // Priority 1 must select the explicit trait implementation!
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
     }
@@ -426,7 +426,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         // Priority 2 falls back to ordinary method!
         Assert.False(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
     }
@@ -448,9 +448,6 @@ public class ExplicitTraitTests
 
             public trait Mut<T>
             {
-                [OperatorFunction("PrefixIncrement")]
-                func Inc(this mut&) -> int32;
-
                 [OperatorFunction("AdditionAssignment")]
                 func AddAssign(this mut&, rhs: int32) -> ();
             }
@@ -480,9 +477,6 @@ public class ExplicitTraitTests
 
         Assert.True(ops.TryGetOperators(OperatorKind.RotateRight, out var rotROps));
         Assert.Single(rotROps);
-
-        Assert.True(ops.TryGetOperators(OperatorKind.PrefixIncrement, out var incOps));
-        Assert.Single(incOps);
 
         Assert.True(ops.TryGetOperators(OperatorKind.AdditionAssignment, out var addAssignOps));
         Assert.Single(addAssignOps);
@@ -538,7 +532,7 @@ public class ExplicitTraitTests
         var memberAccess = Assert.IsType<MemberAccessExpression>(call.Callee);
 
         Assert.True(context.ResolvedTree.TryGetReference(memberAccess, out var boundHandle));
-        var boundMethod = Assert.IsAssignableFrom<MethodSymbol>(context.GetSymbol(boundHandle));
+        var boundMethod = Assert.IsAssignableFrom<FunctionSymbol>(context.GetSymbol(boundHandle));
         Assert.True(boundMethod.Flags.HasFlag(FunctionFlags.TraitScoped));
         Assert.Equal("Add", boundMethod.Name.Text);
         Assert.Equal("Add", boundMethod.ExplicitTraitName?.Last.Text);

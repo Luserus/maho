@@ -5,6 +5,7 @@ namespace Maho.Resolution;
 
 internal sealed class EnumVariantSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.EnumVariant;
     public EnumVariantKind VariantKind { get; }
     public SymbolHandle ContainingType { get; }
     public EnumVariant? Syntax { get; }
@@ -16,7 +17,6 @@ internal sealed class EnumVariantSymbol : Symbol
     /// <summary>
     /// Initializes a new <see cref="EnumVariantSymbol"/> belonging to an enum type.
     /// </summary>
-    /// <param name="id">The unique symbol identifier.</param>
     /// <param name="enclosingScope">The enclosing lexical scope.</param>
     /// <param name="name">The variant name part.</param>
     /// <param name="variantKind">The structural kind of the enum variant (unit, tuple, or struct).</param>
@@ -24,16 +24,14 @@ internal sealed class EnumVariantSymbol : Symbol
     /// <param name="syntax">The declaring enum variant syntax node, if any.</param>
     /// <param name="explicitValue">The explicit discriminant expression, if specified.</param>
     public EnumVariantSymbol(
-        SymbolID id,
         Scope enclosingScope,
         SymbolPart name,
         EnumVariantKind variantKind,
         SymbolHandle containingType,
         EnumVariant? syntax,
         Expression? explicitValue = null)
-        : base(id, name, enclosingScope)
+        : base(name, enclosingScope)
     {
-        Kind = SymbolKind.EnumVariant;
         VariantKind = variantKind;
         ContainingType = containingType;
         Syntax = syntax;

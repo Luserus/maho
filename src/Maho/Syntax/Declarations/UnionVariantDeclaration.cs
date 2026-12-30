@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Declares a single named variant inside a <c>union</c> type body, e.g. <c>[attrs] a: Int32,</c>. </summary>
-internal sealed class UnionVariantDeclaration : SyntaxNode
+internal sealed class UnionVariantDeclaration : CompositeSyntaxNode
 {
     /// <summary> Attributes attached to the union variant. </summary>
     public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }

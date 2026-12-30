@@ -1,0 +1,13 @@
+namespace Std;
+
+[IntrinsicType("ManagedReference")]
+public managed struct ManagedReference<T> where T : Object
+{
+    address: NUInt;
+
+    public Address: NUInt
+    {
+        get(this) => address;
+        unsafeonly set(this mut*) => address = value;
+    }
+}

@@ -74,6 +74,7 @@ public readonly struct EilConst
     public long IntValue { get; init; }
     public byte FloatWidth { get; init; }
     public double FloatValue { get; init; }
+    public UInt128 FloatBits128 { get; init; }
     public uint UserStringOffset { get; init; }
     public MetaToken ConstToken { get; init; }
     public EilConstInitKind InitKind { get; init; }
@@ -84,6 +85,7 @@ public readonly struct EilConst
     public static EilConst Float32(MetaToken typeTok, float value) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 4, FloatValue = value };
     public static EilConst Float64(MetaToken typeTok, double value) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 8, FloatValue = value };
     public static EilConst Float16(MetaToken typeTok, Half value) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 2, FloatValue = (double)value };
+    public static EilConst Float128(MetaToken typeTok, UInt128 ieeeBits) => new() { Kind = EilConstKind.Float, TypeToken = typeTok, FloatWidth = 16, FloatBits128 = ieeeBits };
     public static EilConst Str(MetaToken typeTok, uint userStringOffset) => new() { Kind = EilConstKind.Str, TypeToken = typeTok, UserStringOffset = userStringOffset };
     public static EilConst Null(MetaToken typeTok) => new() { Kind = EilConstKind.Null, TypeToken = typeTok };
     public static EilConst Def(MetaToken constDefTok) => new() { Kind = EilConstKind.Def, ConstToken = constDefTok };
@@ -122,6 +124,10 @@ public sealed class EilBodyBuilder
         public readonly List<(int Offset, uint TempIdx)> TempPatches = [];
         public int InstCount;
         public bool IsTerminated;
+        public EilOpCode TerminatorOp;
+        public int TerminatorTargetsOffset = -1;
+        public uint[]? TerminatorTargets;
+        public long[]? SwitchCaseVals;
     }
 
     private readonly List<BlockBuffer> blocks = [];
@@ -321,6 +327,10 @@ public sealed class EilBodyBuilder
     public void EmitBr(uint bb, uint targetBb)
     {
         var b = Begin(bb, EilOpCode.Br);
+        var blk = GetBlock(bb);
+        blk.TerminatorOp = EilOpCode.Br;
+        blk.TerminatorTargetsOffset = b.Count;
+        blk.TerminatorTargets = [targetBb];
         VarInt.WriteUInt32(b, targetBb);
     }
 
@@ -328,6 +338,10 @@ public sealed class EilBodyBuilder
     {
         var b = Begin(bb, EilOpCode.BrIf);
         WriteOperand(b, cond);
+        var blk = GetBlock(bb);
+        blk.TerminatorOp = EilOpCode.BrIf;
+        blk.TerminatorTargetsOffset = b.Count;
+        blk.TerminatorTargets = [thenBb, elseBb];
         VarInt.WriteUInt32(b, thenBb);
         VarInt.WriteUInt32(b, elseBb);
     }
@@ -336,6 +350,19 @@ public sealed class EilBodyBuilder
     {
         var b = Begin(bb, EilOpCode.Switch);
         WriteOperand(b, scrut);
+        var blk = GetBlock(bb);
+        blk.TerminatorOp = EilOpCode.Switch;
+        blk.TerminatorTargetsOffset = b.Count;
+        var targets = new uint[cases.Length + 1];
+        var vals = new long[cases.Length];
+        targets[0] = defaultBb;
+        for (int i = 0; i < cases.Length; i++)
+        {
+            vals[i] = cases[i].CaseVal;
+            targets[i + 1] = cases[i].TargetBb;
+        }
+        blk.TerminatorTargets = targets;
+        blk.SwitchCaseVals = vals;
         VarInt.WriteUInt32(b, defaultBb);
         VarInt.WriteUInt32(b, (uint)cases.Length);
         foreach (var (caseVal, targetBb) in cases)
@@ -504,6 +531,25 @@ public sealed class EilBodyBuilder
         WriteToken(b, elemType);
         WriteOperand(b, value);
         WriteOperand(b, count);
+    }
+
+    public void EmitAggArrayWith(
+        uint bb,
+        EilPlace dst,
+        MetaToken arrayType,
+        EilOperand fillValue,
+        EilOperand totalCount,
+        IReadOnlyList<EilOperand> prefixElems)
+    {
+        var all = new EilOperand[prefixElems.Count + 2];
+        all[0] = fillValue;
+        all[1] = totalCount;
+        for (int i = 0; i < prefixElems.Count; i++)
+            all[i + 2] = prefixElems[i];
+        var b = Begin(bb, EilOpCode.AggArrayWith);
+        WritePlace(b, dst);
+        WriteToken(b, arrayType);
+        WriteArgs(b, all);
     }
 
     public void EmitAggSlice(uint bb, EilPlace dst, MetaToken elemType, EilOperand ptr, EilOperand len)
@@ -711,7 +757,119 @@ public sealed class EilBodyBuilder
         WriteToken(b, templateTok);
     }
 
+    public void EmitTargetDefined(uint bb, EilPlace dst, uint symbolUserStringOffset)
+    {
+        var b = Begin(bb, EilOpCode.TargetDefined);
+        WritePlace(b, dst);
+        VarInt.WriteUInt32(b, symbolUserStringOffset);
+    }
+
     /// <summary>Serializes header and basic block stream into finalized EIL bytecode bytes.</summary>
+    /// <summary>
+    /// Folds trivial trampoline blocks (non-entry blocks whose sole instruction is <c>br @target</c>)
+    /// by retargeting all predecessor terminators and removing unreachable blocks while compacting IDs.
+    /// </summary>
+    public void SimplifyTrampolineBlocks()
+    {
+        if (blocks.Count <= 1)
+            return;
+
+        // 1. Identify single-instruction `br @target` trampoline blocks (never redirect entry block 0).
+        Dictionary<uint, uint>? redirect = null;
+        for (int i = 1; i < blocks.Count; i++)
+        {
+            var blk = blocks[i];
+            if (blk.InstCount == 1 && blk.TerminatorOp == EilOpCode.Br && blk.TerminatorTargets is { Length: 1 } t && t[0] != (uint)i)
+            {
+                redirect ??= [];
+                redirect[(uint)i] = t[0];
+            }
+        }
+        if (redirect is null)
+            return;
+
+        uint Resolve(uint bb)
+        {
+            int guard = 0;
+            while (redirect.TryGetValue(bb, out uint next) && guard++ < blocks.Count)
+                bb = next;
+            return bb;
+        }
+
+        // 2. Retarget all terminators through transitive trampoline chains.
+        foreach (var blk in blocks)
+        {
+            if (blk.TerminatorTargets is { } targets)
+            {
+                for (int i = 0; i < targets.Length; i++)
+                    targets[i] = Resolve(targets[i]);
+            }
+        }
+
+        // 3. Collect blocks reachable from entry block 0.
+        var reachable = new bool[blocks.Count];
+        var work = new Queue<uint>();
+        reachable[0] = true;
+        work.Enqueue(0);
+        while (work.Count > 0)
+        {
+            uint cur = work.Dequeue();
+            var targets = blocks[(int)cur].TerminatorTargets;
+            if (targets is null) continue;
+            foreach (uint t in targets)
+            {
+                if (t < (uint)reachable.Length && !reachable[t])
+                {
+                    reachable[t] = true;
+                    work.Enqueue(t);
+                }
+            }
+        }
+
+        // 4. Compact reachable blocks into dense 0..M-1 indices.
+        var oldToNew = new uint[blocks.Count];
+        var kept = new List<BlockBuffer>(blocks.Count);
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (!reachable[i]) continue;
+            oldToNew[i] = (uint)kept.Count;
+            kept.Add(blocks[i]);
+        }
+        if (kept.Count == blocks.Count)
+            return;
+
+        // 5. Re-encode terminator target VarInts with compacted block IDs.
+        foreach (var blk in kept)
+        {
+            if (blk.TerminatorTargets is null || blk.TerminatorTargetsOffset < 0)
+                continue;
+            blk.Bytes.RemoveRange(blk.TerminatorTargetsOffset, blk.Bytes.Count - blk.TerminatorTargetsOffset);
+            switch (blk.TerminatorOp)
+            {
+                case EilOpCode.Br:
+                    VarInt.WriteUInt32(blk.Bytes, oldToNew[blk.TerminatorTargets[0]]);
+                    break;
+                case EilOpCode.BrIf:
+                    VarInt.WriteUInt32(blk.Bytes, oldToNew[blk.TerminatorTargets[0]]);
+                    VarInt.WriteUInt32(blk.Bytes, oldToNew[blk.TerminatorTargets[1]]);
+                    break;
+                case EilOpCode.Switch:
+                    VarInt.WriteUInt32(blk.Bytes, oldToNew[blk.TerminatorTargets[0]]);
+                    int caseCount = blk.SwitchCaseVals?.Length ?? 0;
+                    VarInt.WriteUInt32(blk.Bytes, (uint)caseCount);
+                    for (int c = 0; c < caseCount; c++)
+                    {
+                        VarInt.WriteInt64(blk.Bytes, blk.SwitchCaseVals![c]);
+                        VarInt.WriteUInt32(blk.Bytes, oldToNew[blk.TerminatorTargets[c + 1]]);
+                    }
+                    break;
+            }
+        }
+
+        blocks.Clear();
+        blocks.AddRange(kept);
+    }
+
     public byte[] ToBytes()
     {
         FinalizeTemps();
@@ -918,6 +1076,12 @@ public sealed class EilBodyBuilder
                     Span<byte> f = stackalloc byte[4];
                     BinaryPrimitives.WriteSingleLittleEndian(f, (float)c.FloatValue);
                     b.AddRange(f);
+                }
+                else if (c.FloatWidth == 16)
+                {
+                    Span<byte> q = stackalloc byte[16];
+                    BinaryPrimitives.WriteUInt128LittleEndian(q, c.FloatBits128);
+                    b.AddRange(q);
                 }
                 else
                 {

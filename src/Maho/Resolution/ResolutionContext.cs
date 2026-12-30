@@ -21,11 +21,8 @@ internal sealed partial class ResolutionContext
     public DiscoveredOperators DiscoveredOperators { get; }
 
     public List<AttributeSymbol> AttributeSymbols { get; } = [];
-    public List<NestedAttributeSymbol> NestedAttributeSymbols { get; } = [];
     public List<TypeSymbol> TypeSymbols { get; } = [];
-    public List<NestedTypeSymbol> NestedTypeSymbols { get; } = [];
     public List<FunctionSymbol> FunctionSymbols { get; } = [];
-    public List<MethodSymbol> MethodSymbols { get; } = [];
     public List<GlobalVariableSymbol> GlobalVariableSymbols { get; } = [];
     public List<ConstantSymbol> ConstantSymbols { get; } = [];
     public List<FieldSymbol> FieldSymbols { get; } = [];
@@ -37,9 +34,9 @@ internal sealed partial class ResolutionContext
     internal void RegisterConstructorMethod(SymbolHandle methodHandle) => ConstructorMethods.Add(methodHandle);
 
     /// <summary> Returns whether <paramref name="method"/> is a registered <c>Constructor</c> or <c>ManagedConstructor</c> method. </summary>
-    internal static bool IsConstructorMethod(ResolutionContext context, MethodSymbol method)
+    internal static bool IsConstructorMethod(ResolutionContext context, FunctionSymbol method)
     {
-        var handle = GetHandle(method);
+        var handle = FindHandleInScope(method);
         if (context.ConstructorMethods.Contains(handle))
             return true;
         foreach (var mod in context.GetAllModules())
@@ -54,10 +51,9 @@ internal sealed partial class ResolutionContext
     private readonly List<LocalVariableSymbol> standaloneLocalVariables = [];
     public IEnumerable<LocalVariableSymbol> LocalVariableSymbols =>
         FunctionSymbols.SelectMany(f => f.LocalVariables)
-            .Concat(MethodSymbols.SelectMany(m => m.LocalVariables))
             .Concat(ProcMacroSymbols.SelectMany(p => p.LocalVariables))
             .Concat(standaloneLocalVariables);
-    private int standaloneLocalID;
+    private int sinkID = -1;
     public List<PropertySymbol> PropertySymbols { get; } = [];
     public List<GenericParameterSymbol> GenericParameterSymbols { get; } = [];
     public List<LabelSymbol> LabelSymbols { get; } = [];
@@ -68,6 +64,7 @@ internal sealed partial class ResolutionContext
     internal bool IsPhase1Staging { get; init; }
     internal bool IsMetadataOnly { get; init; }
     public HashSet<string> DeriveHelperAttributes { get; } = new(StringComparer.Ordinal);
+    public Dictionary<SymbolHandle, TypeRef> OpaqueReturnConcreteTypes { get; } = [];
     public List<EnumVariantSymbol> EnumVariantSymbols { get; } = [];
     public List<UnionVariantSymbol> UnionVariantSymbols { get; } = [];
 
@@ -76,17 +73,29 @@ internal sealed partial class ResolutionContext
     public IReadOnlyList<LocalVariableSymbol> SinkLocalVariables => sinkLocalVariables;
     public IEnumerable<LocalVariableSymbol> SinkLocalVariableSymbols =>
         SinkSymbols.FunctionSymbols.SelectMany(f => f.LocalVariables)
-            .Concat(SinkSymbols.MethodSymbols.SelectMany(m => m.LocalVariables))
             .Concat(sinkLocalVariables);
     private readonly Dictionary<SymbolHandle, Symbol> sinkSymbolsByHandle = [];
-    private int sinkID = -1;
-    private int enumVariantID;
-    private int unionVariantID;
+
 
     /// <summary>
     /// Gets or sets the file path of the syntax tree currently being processed by the resolver.
+    /// Uses thread-local storage while <see cref="IsParallelExpressionPass"/> is active.
     /// </summary>
-    public string? CurrentTreeFilePath { get; set; }
+    internal bool IsParallelExpressionPass;
+    private readonly System.Threading.Lock exprStateGate = new();
+    private string? currentTreeFilePath;
+    [ThreadStatic] private static string? parallelCurrentTreeFilePath;
+    public string? CurrentTreeFilePath
+    {
+        get => IsParallelExpressionPass ? parallelCurrentTreeFilePath : currentTreeFilePath;
+        set
+        {
+            if (IsParallelExpressionPass)
+                parallelCurrentTreeFilePath = value;
+            else
+                currentTreeFilePath = value;
+        }
+    }
     private readonly Dictionary<string, List<SymbolHandle>> treeSymbols = new(StringComparer.Ordinal);
     private readonly Dictionary<SymbolHandle, string> symbolTree = [];
 
@@ -103,7 +112,8 @@ internal sealed partial class ResolutionContext
             treeSymbols[filePath] = list;
         }
         list.Add(handle);
-        symbolTree[handle] = filePath;
+        if (handle.Kind != SymbolKind.Variable)
+            symbolTree[handle] = filePath;
     }
 
     /// <summary>
@@ -112,7 +122,9 @@ internal sealed partial class ResolutionContext
     /// <param name="handle">The symbol handle.</param>
     /// <returns>The declaring file path, or <see langword="null"/> if not tracked.</returns>
     public string? GetSymbolTreeFilePath(SymbolHandle handle) =>
-        symbolTree.TryGetValue(handle, out var path) ? path : (GetSymbol(handle) is { } s ? GetSymbolSourceFilePath(s) : null);
+        handle.Kind != SymbolKind.Variable && symbolTree.TryGetValue(handle, out var path)
+            ? path
+            : (GetSymbol(handle) is { } s ? GetSymbolSourceFilePath(s) : null);
 
     /// <summary>
     /// Retrieves all symbol handles declared within a specific source file path.
@@ -145,7 +157,7 @@ internal sealed partial class ResolutionContext
                 };
                 if (ns != null && sym != null)
                 {
-                    ns.Symbols.Remove(sym);
+                    ns.RemoveSymbol(h, sym.Name);
                 }
             }
             treeSymbols.Remove(filePath);
@@ -160,6 +172,35 @@ internal sealed partial class ResolutionContext
     private readonly Dictionary<Expression, TypeRef> expressionTypes = [];
     private readonly Dictionary<SymbolHandle, ControlFlow.ControlFlowGraph> controlFlowGraphs = [];
     private readonly Dictionary<SymbolHandle, OwnershipFacts> ownershipFacts = [];
+    private readonly Dictionary<SymbolHandle, List<Expression>> genericValueConstraints = [];
+
+    /// <summary> Pre-sizes expression-type storage to avoid repeated dictionary resize copies. </summary>
+    internal void EnsureExpressionTypeCapacity(int estimatedExpressions)
+    {
+        if (estimatedExpressions > 0)
+            expressionTypes.EnsureCapacity(estimatedExpressions);
+    }
+
+    /// <summary> Records compile-time boolean value constraints (<c>where N >= 0, ...</c>) for a generic declaration. </summary>
+    internal void SetGenericValueConstraints(SymbolHandle owner, List<Expression> constraints)
+    {
+        if (constraints.Count == 0)
+            genericValueConstraints.Remove(owner);
+        else
+            genericValueConstraints[owner] = constraints;
+    }
+
+    /// <summary> Retrieves compile-time value constraints declared on <paramref name="owner"/> across this and referenced contexts. </summary>
+    internal IReadOnlyList<Expression> GetGenericValueConstraints(SymbolHandle owner)
+    {
+        if (owner.ProjectId != ProjectId)
+        {
+            return TryGetReferencedContext(owner.ProjectId, out var refCtx)
+                ? refCtx.GetGenericValueConstraints(owner)
+                : [];
+        }
+        return genericValueConstraints.TryGetValue(owner, out var list) ? list : [];
+    }
     private readonly Dictionary<string, Dictionary<SyntaxNode, SymbolHandle>> treeNodeSymbols = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<Expression, TypeRef>> treeExpressionTypes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<LiteralExpression, ResolvedLiteralInfo>> treeLiteralInfos = new(StringComparer.Ordinal);
@@ -187,6 +228,21 @@ internal sealed partial class ResolutionContext
         if (targetPath is null)
             return;
 
+        if (IsParallelExpressionPass)
+        {
+            lock (exprStateGate)
+            {
+                if (!treeMacroInvocations.TryGetValue(targetPath, out var plist))
+                {
+                    plist = [];
+                    treeMacroInvocations[targetPath] = plist;
+                }
+                if (!plist.Contains(site))
+                    plist.Add(site);
+            }
+            return;
+        }
+
         if (!treeMacroInvocations.TryGetValue(targetPath, out var list))
         {
             list = [];
@@ -199,50 +255,104 @@ internal sealed partial class ResolutionContext
     /// <summary> Records resolved literal metadata for <paramref name="literal"/> and associates it with the current syntax tree path. </summary>
     public void SetLiteralInfo(LiteralExpression literal, ResolvedLiteralInfo info)
     {
-        literalInfos[literal] = info;
-        if (CurrentTreeFilePath != null)
+        var path = CurrentTreeFilePath;
+        if (IsParallelExpressionPass)
         {
-            if (!treeLiteralInfos.TryGetValue(CurrentTreeFilePath, out var dict))
+            lock (exprStateGate)
+            {
+                literalInfos[literal] = info;
+                if (path != null)
+                {
+                    if (!treeLiteralInfos.TryGetValue(path, out var pdict))
+                    {
+                        pdict = [];
+                        treeLiteralInfos[path] = pdict;
+                    }
+                    pdict[literal] = info;
+                }
+            }
+            return;
+        }
+        literalInfos[literal] = info;
+        if (path != null)
+        {
+            if (!treeLiteralInfos.TryGetValue(path, out var dict))
             {
                 dict = [];
-                treeLiteralInfos[CurrentTreeFilePath] = dict;
+                treeLiteralInfos[path] = dict;
             }
             dict[literal] = info;
         }
     }
 
     /// <summary> Attempts to retrieve resolved literal metadata for a <see cref="LiteralExpression"/>. </summary>
-    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolvedLiteralInfo? info) =>
-        literalInfos.TryGetValue(literal, out info);
+    public bool TryGetLiteralInfo(LiteralExpression literal, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolvedLiteralInfo? info)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return literalInfos.TryGetValue(literal, out info); }
+        return literalInfos.TryGetValue(literal, out info);
+    }
 
     /// <summary> Stores a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
-    public void SetConstantValue(Expression expr, ConstantValue value) => constantValues[expr] = value;
+    public void SetConstantValue(Expression expr, ConstantValue value)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) constantValues[expr] = value; return; }
+        constantValues[expr] = value;
+    }
+
     /// <summary> Attempts to retrieve a folded compile-time <see cref="ConstantValue"/> for <paramref name="expr"/>. </summary>
-    public bool TryGetConstantValue(Expression expr, out ConstantValue value) => constantValues.TryGetValue(expr, out value);
+    public bool TryGetConstantValue(Expression expr, out ConstantValue value)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return constantValues.TryGetValue(expr, out value); }
+        return constantValues.TryGetValue(expr, out value);
+    }
     public IReadOnlyDictionary<Expression, ConstantValue> ConstantValues => constantValues;
 
     /// <summary> Records the resolved semantic type of <paramref name="expr"/> and tracks it under the current syntax tree path. </summary>
     public void SetExpressionType(Expression expr, TypeRef type)
     {
-        expressionTypes[expr] = type;
-        if (CurrentTreeFilePath != null)
+        var path = CurrentTreeFilePath;
+        if (IsParallelExpressionPass)
         {
-            if (!treeExpressionTypes.TryGetValue(CurrentTreeFilePath, out var dict))
+            lock (exprStateGate)
+            {
+                expressionTypes[expr] = type;
+                if (path != null)
+                {
+                    if (!treeExpressionTypes.TryGetValue(path, out var pdict))
+                    {
+                        pdict = [];
+                        treeExpressionTypes[path] = pdict;
+                    }
+                    pdict[expr] = type;
+                }
+            }
+            return;
+        }
+        expressionTypes[expr] = type;
+        if (path != null)
+        {
+            if (!treeExpressionTypes.TryGetValue(path, out var dict))
             {
                 dict = [];
-                treeExpressionTypes[CurrentTreeFilePath] = dict;
+                treeExpressionTypes[path] = dict;
             }
             dict[expr] = type;
         }
     }
 
     /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, or <see langword="null"/> if none is recorded. </summary>
-    public TypeRef? GetExpressionType(Expression expr) =>
-        expressionTypes.TryGetValue(expr, out var type) ? type : null;
+    public TypeRef? GetExpressionType(Expression expr)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return expressionTypes.TryGetValue(expr, out var ptype) ? ptype : null; }
+        return expressionTypes.TryGetValue(expr, out var type) ? type : null;
+    }
 
     /// <summary> Retrieves the resolved semantic type of <paramref name="expr"/>, returning <see cref="TypeRef.Error"/> if none is recorded. </summary>
-    public TypeRef GetRequiredExpressionType(Expression expr) =>
-        expressionTypes.TryGetValue(expr, out var type) ? type : TypeRef.Error;
+    public TypeRef GetRequiredExpressionType(Expression expr)
+    {
+        if (IsParallelExpressionPass) { lock (exprStateGate) return expressionTypes.TryGetValue(expr, out var ptype) ? ptype : TypeRef.Error; }
+        return expressionTypes.TryGetValue(expr, out var type) ? type : TypeRef.Error;
+    }
 
     /// <summary> Stores the constructed <see cref="ControlFlow.ControlFlowGraph"/> for a callable symbol handle. </summary>
     public void SetControlFlowGraph(SymbolHandle handle, ControlFlow.ControlFlowGraph cfg) =>
@@ -387,13 +497,20 @@ internal sealed partial class ResolutionContext
     /// <summary> Records that <paramref name="callableHandle"/> performs managed allocations, boxing, or class operations. </summary>
     internal void MarkCallableUsesManaged(SymbolHandle callableHandle)
     {
-        if (callableHandle != default)
-            managedCallables.Add(callableHandle);
+        if (callableHandle == default)
+            return;
+        if (IsParallelExpressionPass) { lock (exprStateGate) managedCallables.Add(callableHandle); return; }
+        managedCallables.Add(callableHandle);
     }
 
     /// <summary> Returns whether <paramref name="callableHandle"/> was recorded as executing managed operations. </summary>
-    internal bool DoesCallableUseManaged(SymbolHandle callableHandle) =>
-        callableHandle != default && managedCallables.Contains(callableHandle);
+    internal bool DoesCallableUseManaged(SymbolHandle callableHandle)
+    {
+        if (callableHandle == default)
+            return false;
+        if (IsParallelExpressionPass) { lock (exprStateGate) return managedCallables.Contains(callableHandle); }
+        return managedCallables.Contains(callableHandle);
+    }
 
     /// <summary> Canonical PascalCase module symbol identity for this compilation (internal metadata; not an implicit source qualifier). </summary>
     public string ModuleName { get; }
@@ -418,41 +535,37 @@ internal sealed partial class ResolutionContext
     public int ProjectId { get; }
 
     private readonly Dictionary<int, ResolutionContext> referencedContextsByProjectId = [];
+    internal IReadOnlyList<ResolutionContext> AllReferencedProjects => allReferencedProjects;
+    private readonly List<ResolutionContext> allReferencedProjects = [];
 
-    /// <summary>
-    /// Recursively searches referenced project contexts for the <see cref="ResolutionContext"/> matching <paramref name="projectId"/>, caching hits.
-    /// </summary>
-    public bool TryGetReferencedContext(int projectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? context)
+    private void BuildTransitiveReferencedProjects()
     {
-        if (referencedContextsByProjectId.TryGetValue(projectId, out context))
-            return true;
+        if (ReferencedProjects.Count == 0)
+            return;
 
-        foreach (var refProj in ReferencedProjects)
+        var visited = new HashSet<int> { ProjectId };
+        void Visit(ResolutionContext proj)
         {
-            if (refProj.ProjectId == projectId)
-            {
-                context = refProj;
-                referencedContextsByProjectId[projectId] = refProj;
-                return true;
-            }
-
-            if (refProj.TryGetReferencedContext(projectId, out context))
-            {
-                referencedContextsByProjectId[projectId] = context;
-                return true;
-            }
+            if (!visited.Add(proj.ProjectId))
+                return;
+            allReferencedProjects.Add(proj);
+            referencedContextsByProjectId[proj.ProjectId] = proj;
+            foreach (var dep in proj.ReferencedProjects)
+                Visit(dep);
         }
 
-        context = null;
-        return false;
+        foreach (var refProj in ReferencedProjects)
+            Visit(refProj);
     }
 
-    /// <summary> Tags <paramref name="symbol"/> with this context's <see cref="ProjectId"/> and returns it. </summary>
-    private T TrackSymbol<T>(T symbol) where T : Symbol
-    {
-        symbol.ProjectId = ProjectId;
-        return symbol;
-    }
+    /// <summary>
+    /// Looks up the transitively referenced <see cref="ResolutionContext"/> matching <paramref name="projectId"/> in O(1).
+    /// </summary>
+    public bool TryGetReferencedContext(int projectId, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ResolutionContext? context) =>
+        referencedContextsByProjectId.TryGetValue(projectId, out context);
+
+    /// <summary> Returns <paramref name="symbol"/> (project identity now lives on <see cref="Scope.OwnerContext"/>). </summary>
+    private static T TrackSymbol<T>(T symbol) where T : Symbol => symbol;
 
     /// <summary>Optional opt-in profiler collecting per-pass and sub-stage timings when <see cref="CompilationOptions.Profile"/> is enabled.</summary>
     internal CompilationProfiler? Profiler { get; set; }
@@ -466,22 +579,7 @@ internal sealed partial class ResolutionContext
     /// <summary>Module-level attributes collected from <c>[module: ...]</c> lists across all compilation units.</summary>
     internal List<(AttributeApplication Application, Scope Scope)> ModuleAttributes { get; } = [];
 
-    private int attributeID;
-    private int nestedAttributeID;
-    private int typeID;
-    private int nestedTypeID;
-    private int functionID;
-    private int methodID;
-    private int globalVariableID;
-    private int constantID;
-    private int fieldID;
-    private int parameterID;
-    private int propertyID;
-    private int genericParameterID;
-    private int labelID;
-    private int aliasID;
-    private int macroID;
-    private int procMacroID;
+
 
     /// <summary>
     /// Initializes a new <see cref="ResolutionContext"/> for resolving a set of syntax trees, optionally seeding state from a <paramref name="baseContext"/> and initializing referenced projects.
@@ -525,11 +623,8 @@ internal sealed partial class ResolutionContext
         if (baseContext is not null)
         {
             AttributeSymbols.AddRange(baseContext.AttributeSymbols);
-            NestedAttributeSymbols.AddRange(baseContext.NestedAttributeSymbols);
             TypeSymbols.AddRange(baseContext.TypeSymbols);
-            NestedTypeSymbols.AddRange(baseContext.NestedTypeSymbols);
             FunctionSymbols.AddRange(baseContext.FunctionSymbols);
-            MethodSymbols.AddRange(baseContext.MethodSymbols);
             GlobalVariableSymbols.AddRange(baseContext.GlobalVariableSymbols);
             ConstantSymbols.AddRange(baseContext.ConstantSymbols);
             FieldSymbols.AddRange(baseContext.FieldSymbols);
@@ -565,41 +660,40 @@ internal sealed partial class ResolutionContext
                 ExternAliasesByName[k] = v;
         }
 
-        attributeID = AttributeSymbols.Count;
-        nestedAttributeID = NestedAttributeSymbols.Count;
-        typeID = TypeSymbols.Count;
-        nestedTypeID = NestedTypeSymbols.Count;
-        functionID = FunctionSymbols.Count;
-        methodID = MethodSymbols.Count;
-        globalVariableID = GlobalVariableSymbols.Count;
-        constantID = ConstantSymbols.Count;
-        fieldID = FieldSymbols.Count;
-        parameterID = ParameterSymbols.Count;
-        propertyID = PropertySymbols.Count;
-        genericParameterID = GenericParameterSymbols.Count;
-        labelID = LabelSymbols.Count;
-        aliasID = AliasSymbols.Count;
-        macroID = MacroSymbols.Count;
-        procMacroID = ProcMacroSymbols.Count;
-        enumVariantID = EnumVariantSymbols.Count;
-        unionVariantID = UnionVariantSymbols.Count;
-        extensionID = ExtensionSymbols.Count;
+
 
         ResolvedTree.OnReferenceAdded = (syntax, symbol) =>
         {
-            if (CurrentTreeFilePath != null)
+            var path = CurrentTreeFilePath;
+            if (path != null)
             {
-                if (!treeNodeSymbols.TryGetValue(CurrentTreeFilePath, out var dict))
+                if (IsParallelExpressionPass)
+                {
+                    lock (exprStateGate)
+                    {
+                        if (!treeNodeSymbols.TryGetValue(path, out var pdict))
+                        {
+                            pdict = [];
+                            treeNodeSymbols[path] = pdict;
+                        }
+                        pdict[syntax] = symbol;
+                    }
+                    return;
+                }
+                if (!treeNodeSymbols.TryGetValue(path, out var dict))
                 {
                     dict = [];
-                    treeNodeSymbols[CurrentTreeFilePath] = dict;
+                    treeNodeSymbols[path] = dict;
                 }
                 dict[syntax] = symbol;
             }
         };
 
         if (ReferencedProjects.Count > 0)
+        {
+            BuildTransitiveReferencedProjects();
             InitializeProjectReferences();
+        }
     }
 
     /// <summary>
@@ -634,7 +728,7 @@ internal sealed partial class ResolutionContext
                     exportedUnaliasedReferencedProjects.Add(project);
             }
 
-            var defaultSym = new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, customAliases.FirstOrDefault(), project);
+            var defaultSym = new ModuleSymbol(GlobalScope, project.ModuleName, customAliases.FirstOrDefault(), project);
             if (!ModulesByName.TryGetValue(project.ModuleName, out var list))
             {
                 list = [];
@@ -646,7 +740,7 @@ internal sealed partial class ResolutionContext
             {
                 var aliasSym = customAliases.Count == 1
                     ? defaultSym
-                    : new ModuleSymbol(new SymbolID(i), GlobalScope, project.ModuleName, customAlias, project);
+                    : new ModuleSymbol(GlobalScope, project.ModuleName, customAlias, project);
                 ExternAliasesByName[customAlias] = aliasSym;
             }
 
@@ -694,7 +788,7 @@ internal sealed partial class ResolutionContext
 
     /// <summary> Returns <see langword="true"/> if <paramref name="s"/> represents a type, nested type, generic parameter, or alias symbol. </summary>
     internal static bool IsTypeSymbol(Symbol s) =>
-        s is TypeSymbol or NestedTypeSymbol or GenericParameterSymbol or AliasSymbol;
+        s is TypeSymbol or GenericParameterSymbol or AliasSymbol;
 
     /// <summary>
     /// Enumerates this context and global-visible referenced project contexts in breadth-first order without duplicates.
@@ -777,7 +871,7 @@ internal sealed partial class ResolutionContext
     /// <param name="reportAmbiguity">Whether to emit an ambiguity diagnostic when multiple modules contain matches.</param>
     /// <param name="isAmbiguousAcrossModules">Outputs <see langword="true"/> if matches were found in more than one target module.</param>
     /// <returns>The resolved symbols from the uniquely matching module, or an empty list on failure or ambiguity.</returns>
-    internal IReadOnlyList<Symbol> ResolveScopedSymbols(
+    internal IReadOnlyList<SymbolEntry> ResolveScopedSymbols(
         Token qualifier,
         SymbolName memberPath,
         Scope scope,
@@ -792,7 +886,7 @@ internal sealed partial class ResolutionContext
         if (targets.Count == 0 || memberPath.Count == 0)
             return [];
 
-        List<List<Symbol>> matchingGroups = [];
+        List<List<SymbolEntry>> matchingGroups = [];
         foreach (var targetMod in targets)
         {
             var matches = ResolveInModuleRoot(targetMod, memberPath, typesOnly);
@@ -805,7 +899,7 @@ internal sealed partial class ResolutionContext
             isAmbiguousAcrossModules = true;
             if (reportAmbiguity)
             {
-                var candidates = BuildAmbiguityCandidates(this, matchingGroups.Select(static g => g[0]), includeParamSignature: false);
+                var candidates = BuildAmbiguityCandidates(this, matchingGroups.Select(static g => g[0].Symbol), includeParamSignature: false);
                 Diagnostics.ReportAmbiguousModuleMember(diagnosticSpan, qualifier.Value, memberPath.ToDisplayString(), diagnosticSource, candidates);
             }
             return [];
@@ -884,7 +978,8 @@ internal sealed partial class ResolutionContext
     /// <param name="isConformanceOrConstraintContext">Whether validation occurs inside a conformance or constraint header where generic parameters may defer checks.</param>
     /// <param name="fallbackSyntax">Fallback syntax node used for diagnostics when per-argument syntax is unavailable.</param>
     /// <param name="initialSubst">Optional initial generic parameter substitution map.</param>
-    internal void ValidateGenericTypeArgumentConformances(
+    /// <returns><see langword="true"/> if all checked constraints are satisfied; otherwise <see langword="false"/>.</returns>
+    internal bool ValidateGenericTypeArgumentConformances(
         SymbolHandle targetHandle,
         IReadOnlyList<TypeSyntax> argSyntaxes,
         IReadOnlyList<TypeRef> resolvedArgs,
@@ -899,14 +994,16 @@ internal sealed partial class ResolutionContext
         IReadOnlyList<SymbolHandle> genericParams = targetSym switch
         {
             TypeSymbol ts => ts.GenericParameters,
-            NestedTypeSymbol nts => nts.GenericParameters,
             FunctionSymbol fn => fn.GenericParameters,
-            MethodSymbol ms => ms.GenericParameters,
             AliasSymbol al => al.GenericParameters,
             _ => []
         };
 
-        string targetName = GetTargetDisplayName(this, targetHandle);
+        if (genericParams.Count == 0)
+            return true;
+
+        string? cachedTargetName = null;
+        string GetTargetName() => cachedTargetName ??= GetTargetDisplayName(this, targetHandle);
         int count = fallbackSyntax is not null
             ? Math.Min(genericParams.Count, resolvedArgs.Count)
             : Math.Min(genericParams.Count, Math.Min(argSyntaxes.Count, resolvedArgs.Count));
@@ -922,6 +1019,7 @@ internal sealed partial class ResolutionContext
         SyntaxNode? GetArgSite(int index) => index < argSyntaxes.Count ? argSyntaxes[index] : fallbackSyntax;
         TextSpan GetArgSpan(int index) => GetArgSite(index)?.GetSpan() ?? default;
         SourceText? GetArgSource(int index) => GetArgSite(index)?.GetSource();
+        bool allSatisfied = true;
 
         for (int i = 0; i < count; i++)
         {
@@ -947,21 +1045,81 @@ internal sealed partial class ResolutionContext
                     }
 
                     if (effLt.Kind is LifetimeKind.Static or LifetimeKind.Param &&
-                        !LifetimeOutlives(argLt, effLt) &&
-                        reportDiagnostics)
+                        !LifetimeOutlives(argLt, effLt))
                     {
-                        Diagnostics.ReportLifetimeMismatch(
-                            GetArgSpan(i),
-                            $"lifetime '{argLt.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
-                            $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
-                            source: GetArgSource(i));
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportLifetimeMismatch(
+                                GetArgSpan(i),
+                                $"lifetime '{argLt.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                                $"the parameter '{gp.Name}' of '{GetTargetName()}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                                source: GetArgSource(i));
+                        }
                     }
                 }
                 continue;
             }
 
             if (gp.ParameterKind != GenericParameterKind.Type)
+            {
+                string? expectedKindName = gp.ParameterKind switch
+                {
+                    GenericParameterKind.Integer => "integer",
+                    GenericParameterKind.Float => "float",
+                    GenericParameterKind.Str => "string",
+                    GenericParameterKind.Char => "char",
+                    GenericParameterKind.Constant => "constant",
+                    _ => null
+                };
+                if (expectedKindName is not null)
+                {
+                    var argTypeVal = resolvedArgs[i];
+                    if (argTypeVal.IsError || argTypeVal.IsUnresolved || argTypeVal.IsInferred)
+                        continue;
+
+                    bool valid = false;
+                    if (argTypeVal.IsLiteral && argTypeVal.AsLiteral is { } litVal)
+                    {
+                        valid = gp.ParameterKind switch
+                        {
+                            GenericParameterKind.Integer => litVal.LiteralKind == CompileTimeLiteralKind.Int,
+                            GenericParameterKind.Float => litVal.LiteralKind == CompileTimeLiteralKind.Float,
+                            GenericParameterKind.Str => litVal.LiteralKind == CompileTimeLiteralKind.Str,
+                            GenericParameterKind.Char => litVal.LiteralKind == CompileTimeLiteralKind.Char,
+                            GenericParameterKind.Constant => true,
+                            _ => true
+                        };
+                    }
+                    else if (argTypeVal.Handle is { Kind: SymbolKind.GenericParameter } argGpH &&
+                             GetGenericParameterSymbol(argGpH) is { } argGp)
+                    {
+                        valid = argGp.ParameterKind == gp.ParameterKind ||
+                                argGp.ParameterKind == GenericParameterKind.Any ||
+                                (gp.ParameterKind == GenericParameterKind.Constant &&
+                                 argGp.ParameterKind is GenericParameterKind.Integer or GenericParameterKind.Float or GenericParameterKind.Str or GenericParameterKind.Char or GenericParameterKind.Constant);
+                    }
+
+                    if (!valid)
+                    {
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            string foundDisp = argTypeVal.IsLiteral && argTypeVal.AsLiteral is { } wl
+                                ? wl.RawText ?? argTypeVal.ToDisplayString(this)
+                                : argTypeVal.ToDisplayString(this);
+                            Diagnostics.ReportInvalidLiteralGenericArgument(
+                                GetArgSpan(i),
+                                GetTargetName(),
+                                gp.Name.ToString(),
+                                expectedKindName,
+                                foundDisp,
+                                GetArgSource(i));
+                        }
+                    }
+                }
                 continue;
+            }
 
             var argType = resolvedArgs[i];
             if (argType.IsError || argType.IsUnresolved)
@@ -974,7 +1132,7 @@ internal sealed partial class ResolutionContext
                     Diagnostics.ReportInvalidAnyGenericParameterUsage(
                         GetArgSpan(i),
                         anyParamName,
-                        $"as argument for type generic parameter '{gp.Name}' of '{targetName}'",
+                        $"as argument for type generic parameter '{gp.Name}' of '{GetTargetName()}'",
                         GetArgSource(i));
                 }
                 continue;
@@ -982,13 +1140,14 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresSized(this) && !argType.IsSized(this))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintNotSized(
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         "Sized",
                         GetArgSource(i));
                 }
@@ -997,13 +1156,14 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresUnsized(this) && !argType.IsKnownUnsized(this))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintNotSized(
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         "Unsized",
                         GetArgSource(i));
                 }
@@ -1012,13 +1172,14 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresUnmanaged(this) && DeclarationResolutionPass.IsManagedType(this, argType))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintTypeCategoryViolation(
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         KnownIntrinsics.Unmanaged,
                         GetArgSource(i));
                 }
@@ -1027,13 +1188,14 @@ internal sealed partial class ResolutionContext
 
             if (gp.RequiresStruct(this) && !DeclarationResolutionPass.IsStructTypeArgument(this, argType))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintTypeCategoryViolation(
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         KnownIntrinsics.Struct,
                         GetArgSource(i));
                 }
@@ -1044,12 +1206,13 @@ internal sealed partial class ResolutionContext
             {
                 if (DeclarationResolutionPass.ContainsManagedReference(this, argType))
                 {
+                    allSatisfied = false;
                     if (reportDiagnostics)
                     {
                         Diagnostics.ReportByRefTypeCannotBeStoredInField(
                             GetArgSpan(i),
                             argType.ToDisplayString(this),
-                            $"in 'Managed'-constrained generic argument '{gp.Name}' of '{targetName}'",
+                            $"in 'Managed'-constrained generic argument '{gp.Name}' of '{GetTargetName()}'",
                             GetArgSource(i));
                     }
                     continue;
@@ -1057,13 +1220,14 @@ internal sealed partial class ResolutionContext
 
                 if (!DeclarationResolutionPass.IsManagedType(this, argType))
                 {
+                    allSatisfied = false;
                     if (reportDiagnostics)
                     {
                         Diagnostics.ReportGenericConstraintTypeCategoryViolation(
                             GetArgSpan(i),
                             argType.ToDisplayString(this),
                             gp.Name.ToString(),
-                            targetName,
+                            GetTargetName(),
                             KnownIntrinsics.Managed,
                             GetArgSource(i));
                     }
@@ -1073,13 +1237,14 @@ internal sealed partial class ResolutionContext
 
             if (gp.HasExplicitClass && !DeclarationResolutionPass.IsClassTypeArgument(this, argType))
             {
+                allSatisfied = false;
                 if (reportDiagnostics)
                 {
                     Diagnostics.ReportGenericConstraintTypeCategoryViolation(
                         GetArgSpan(i),
                         argType.ToDisplayString(this),
                         gp.Name.ToString(),
-                        targetName,
+                        GetTargetName(),
                         KnownIntrinsics.Class,
                         GetArgSource(i));
                 }
@@ -1100,13 +1265,17 @@ internal sealed partial class ResolutionContext
                     effLt = mlt.Lifetime;
                 }
 
-                if (!TypeOutlives(argType, effLt) && reportDiagnostics)
+                if (!TypeOutlives(argType, effLt))
                 {
-                    Diagnostics.ReportLifetimeMismatch(
-                        GetArgSpan(i),
-                        $"type '{argType.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
-                        $"the parameter '{gp.Name}' of '{targetName}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
-                        source: GetArgSource(i));
+                    allSatisfied = false;
+                    if (reportDiagnostics)
+                    {
+                        Diagnostics.ReportLifetimeMismatch(
+                            GetArgSpan(i),
+                            $"type '{argType.ToDisplayString(this)}' may not live long enough for required lifetime '{effLt.ToDisplayString(this)}'",
+                            $"the parameter '{gp.Name}' of '{GetTargetName()}' requires '{gp.Name} : {effLt.ToDisplayString(this)}'",
+                            source: GetArgSource(i));
+                    }
                 }
             }
 
@@ -1129,59 +1298,255 @@ internal sealed partial class ResolutionContext
                 switch (check.Status)
                 {
                     case GenericConstraintCheckStatus.Satisfied:
-                        if (check.Conformance is not null && GetArgSite(i) is { } siteNode)
+                        if (reportDiagnostics && check.Conformance is not null && GetArgSite(i) is { } siteNode)
                             ResolvedTree.AddConformance(siteNode, check.Conformance);
                         break;
 
-                    case GenericConstraintCheckStatus.Inaccessible when reportDiagnostics:
-                        Diagnostics.ReportInaccessibleTraitConformance(
-                            GetArgSpan(i),
-                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            check.Conformance!.TraitType.ToDisplayString(this),
-                            check.Conformance.Accessibility.ToString().ToLowerInvariant(),
-                            GetArgSource(i));
+                    case GenericConstraintCheckStatus.Inaccessible:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportInaccessibleTraitConformance(
+                                GetArgSpan(i),
+                                TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                                check.Conformance!.TraitType.ToDisplayString(this),
+                                check.Conformance.Accessibility.ToString().ToLowerInvariant(),
+                                GetArgSource(i));
+                        }
                         break;
 
-                    case GenericConstraintCheckStatus.Ambiguous when reportDiagnostics:
-                    {
-                        var mods = check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
-                        Diagnostics.ReportAmbiguousTraitConformance(
-                            GetArgSpan(i),
-                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            effectiveConstraint.ToDisplayString(this),
-                            mods,
-                            GetArgSource(i));
-                        break;
-                    }
-
-                    case GenericConstraintCheckStatus.AmbiguousModule when reportDiagnostics:
-                        Diagnostics.ReportAmbiguousModuleMember(
-                            GetArgSpan(i),
-                            check.AmbiguousModuleName!,
-                            effectiveConstraint.ToDisplayString(this),
-                            GetArgSource(i));
+                    case GenericConstraintCheckStatus.Ambiguous:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            var mods = check.AmbiguousCandidates!.Select(c => c.ModuleName).Distinct().ToList();
+                            Diagnostics.ReportAmbiguousTraitConformance(
+                                GetArgSpan(i),
+                                TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                                effectiveConstraint.ToDisplayString(this),
+                                mods,
+                                GetArgSource(i));
+                        }
                         break;
 
-                    case GenericConstraintCheckStatus.Unsatisfied when reportDiagnostics:
-                        Diagnostics.ReportGenericConstraintViolation(
-                            GetArgSpan(i),
-                            TypeRef.UnwrapConformance(argType).ToDisplayString(this),
-                            gp.Name.Text,
-                            targetName,
-                            effectiveConstraint.ToDisplayString(this),
-                            GetArgSource(i));
+                    case GenericConstraintCheckStatus.AmbiguousModule:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportAmbiguousModuleMember(
+                                GetArgSpan(i),
+                                check.AmbiguousModuleName!,
+                                effectiveConstraint.ToDisplayString(this),
+                                GetArgSource(i));
+                        }
+                        break;
+
+                    case GenericConstraintCheckStatus.Unsatisfied:
+                        allSatisfied = false;
+                        if (reportDiagnostics)
+                        {
+                            Diagnostics.ReportGenericConstraintViolation(
+                                GetArgSpan(i),
+                                TypeRef.UnwrapConformance(argType).ToDisplayString(this),
+                                gp.Name.Text,
+                                GetTargetName(),
+                                effectiveConstraint.ToDisplayString(this),
+                                GetArgSource(i));
+                        }
                         break;
                 }
             }
+        }
+        if (reportDiagnostics)
+            ValidateGenericValueConstraints(targetHandle, genericParams, argSyntaxes, resolvedArgs, scope, fallbackSyntax);
+
+        return allSatisfied;
+    }
+
+    /// <summary> Evaluates <c>where</c> value constraints (e.g. <c>where N >= 0, D >= 1</c>) on a generic instantiation. </summary>
+    internal bool ValidateGenericValueConstraints(
+        SymbolHandle targetHandle,
+        IReadOnlyList<SymbolHandle> genericParams,
+        IReadOnlyList<TypeSyntax> argSyntaxes,
+        IReadOnlyList<TypeRef> resolvedArgs,
+        Scope scope,
+        SyntaxNode? fallbackSyntax = null)
+    {
+        var constraints = GetGenericValueConstraints(targetHandle);
+        if (constraints.Count == 0)
+            return true;
+
+        var paramValues = new Dictionary<SymbolHandle, ConstantValue>();
+        int count = Math.Min(genericParams.Count, resolvedArgs.Count);
+        for (int i = 0; i < count; i++)
+        {
+            var gp = GetGenericParameterSymbol(genericParams[i]);
+            if (gp is null || gp.ParameterKind is GenericParameterKind.Type or GenericParameterKind.Lifetime)
+                continue;
+            if (TryTypeRefToConstantValue(resolvedArgs[i], out var cv))
+                paramValues[genericParams[i]] = cv;
+        }
+
+        return ValidateValueConstraintsAgainstMap(targetHandle, constraints, paramValues, scope, argSyntaxes, fallbackSyntax);
+    }
+
+    internal bool ValidateValueConstraintsAgainstMap(
+        SymbolHandle targetHandle,
+        IReadOnlyList<Expression> constraints,
+        IReadOnlyDictionary<SymbolHandle, ConstantValue> paramValues,
+        Scope scope,
+        IReadOnlyList<TypeSyntax> argSyntaxes,
+        SyntaxNode? fallbackSyntax = null)
+    {
+        string? cachedTargetName = null;
+        string GetTargetName() => cachedTargetName ??= GetTargetDisplayName(this, targetHandle);
+        bool ok = true;
+        foreach (var expr in constraints)
+        {
+            var result = Passes.ConstantFoldingPass.EvaluateWithoutTypes(expr, scope, this, paramValues: paramValues);
+            if (result.Kind == ConstantValueKind.Bool && !result.AsBool)
+            {
+                ok = false;
+                IReadOnlyList<SymbolHandle> genericParams = GetSymbol(targetHandle) switch
+                {
+                    TypeSymbol ts => ts.GenericParameters,
+                    FunctionSymbol fn => fn.GenericParameters,
+                    AliasSymbol al => al.GenericParameters,
+                    _ => []
+                };
+                var referencedParamIndices = new List<int>();
+                CollectReferencedGenericParamIndices(expr, genericParams, referencedParamIndices);
+
+                SyntaxNode site = fallbackSyntax ?? expr;
+                if (fallbackSyntax is null)
+                {
+                    if (referencedParamIndices.Count > 0 && referencedParamIndices[0] < argSyntaxes.Count)
+                        site = argSyntaxes[referencedParamIndices[0]];
+                    else if (argSyntaxes.Count > 1)
+                        site = argSyntaxes[1];
+                    else if (argSyntaxes.Count > 0)
+                        site = argSyntaxes[0];
+                }
+
+                string foundDesc;
+                if (referencedParamIndices.Count == 1 &&
+                    referencedParamIndices[0] < genericParams.Count &&
+                    paramValues.TryGetValue(genericParams[referencedParamIndices[0]], out var singleVal))
+                {
+                    foundDesc = FormatConstantValueForDiagnostic(singleVal);
+                }
+                else if (paramValues.Count == 1)
+                {
+                    foundDesc = FormatConstantValueForDiagnostic(paramValues.Values.First());
+                }
+                else
+                {
+                    foundDesc = string.Join(", ", paramValues.Select(kv => $"{GetGenericParameterSymbol(kv.Key)?.Name.Text ?? "?"}={FormatConstantValueForDiagnostic(kv.Value)}"));
+                }
+
+                string constraintText = expr.GetSource() is { } cs && expr.GetSpan() is { } csp
+                    ? cs.ToString(csp).Trim()
+                    : (expr.ToString() ?? "");
+                Diagnostics.ReportGenericValueConstraintViolated(
+                    site.GetSpan() ?? expr.GetSpan() ?? default,
+                    GetTargetName(),
+                    constraintText,
+                    foundDesc,
+                    site.GetSource());
+            }
+        }
+        return ok;
+    }
+
+    private void CollectReferencedGenericParamIndices(
+        Expression expr,
+        IReadOnlyList<SymbolHandle> genericParams,
+        List<int> result)
+    {
+        if (expr is NamedExpression named)
+        {
+            if (ResolvedTree.TryGetReference(named, out var h))
+            {
+                for (int i = 0; i < genericParams.Count; i++)
+                {
+                    if (genericParams[i] == h && !result.Contains(i))
+                    {
+                        result.Add(i);
+                        return;
+                    }
+                }
+            }
+            for (int i = 0; i < genericParams.Count; i++)
+            {
+                if (GetGenericParameterSymbol(genericParams[i]) is { } gp &&
+                    gp.Name.Text == named.Identifier.Value &&
+                    !result.Contains(i))
+                {
+                    result.Add(i);
+                    return;
+                }
+            }
+            return;
+        }
+        foreach (var (_, child) in SyntaxSpan.GetChildren(expr))
+        {
+            if (child is Expression childExpr)
+                CollectReferencedGenericParamIndices(childExpr, genericParams, result);
+        }
+    }
+
+    private static string FormatConstantValueForDiagnostic(ConstantValue cv) => cv.Kind switch
+    {
+        ConstantValueKind.Int => cv.AsInt.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ConstantValueKind.Float => cv.AsFloat.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ConstantValueKind.Bool => cv.AsBool ? "true" : "false",
+        ConstantValueKind.Str => $"\"{cv.AsStr}\"",
+        ConstantValueKind.Char => $"'{(char)cv.AsChar}'",
+        _ => "?"
+    };
+
+    private static bool TryTypeRefToConstantValue(TypeRef tr, out ConstantValue cv)
+    {
+        cv = ConstantValue.None;
+        if (!tr.IsLiteral || tr.AsLiteral is not { } lit || string.IsNullOrEmpty(lit.RawText))
+            return false;
+
+        switch (lit.LiteralKind)
+        {
+            case CompileTimeLiteralKind.Int:
+                if (System.Numerics.BigInteger.TryParse(lit.RawText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var bi))
+                {
+                    cv = ConstantValue.FromInt(bi);
+                    return true;
+                }
+                return false;
+            case CompileTimeLiteralKind.Float:
+                if (double.TryParse(lit.RawText, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d))
+                {
+                    cv = ConstantValue.FromFloat(d);
+                    return true;
+                }
+                return false;
+            case CompileTimeLiteralKind.Bool:
+                cv = ConstantValue.FromBool(lit.RawText == "true");
+                return true;
+            case CompileTimeLiteralKind.Str:
+                cv = ConstantValue.FromStr(lit.RawText);
+                return true;
+            case CompileTimeLiteralKind.Char when lit.RawText.Length > 0:
+                cv = ConstantValue.FromChar(lit.RawText[0]);
+                return true;
+            default:
+                return false;
         }
     }
 
     /// <summary> Returns <see langword="true"/> if <paramref name="node"/> or any descendant namespace contains a symbol owned by <paramref name="projectId"/>. </summary>
     internal static bool HasOwnedSymbolsInSubtree(NamespaceTrieNode node, int projectId)
     {
-        foreach (var sym in node.Symbols)
+        foreach (var entry in node.Symbols)
         {
-            if (sym.ProjectId == projectId)
+            if (entry.Handle.ProjectId == projectId)
                 return true;
         }
         foreach (var child in node.Next.Values)
@@ -1195,16 +1560,16 @@ internal sealed partial class ResolutionContext
     /// <summary>
     /// Resolves <paramref name="path"/> starting from <paramref name="targetMod"/>'s own root scope or namespace trie, filtering strictly to symbols owned by that module.
     /// </summary>
-    private static List<Symbol> ResolveInModuleRoot(ResolutionContext targetMod, SymbolName path, bool typesOnly)
+    private static List<SymbolEntry> ResolveInModuleRoot(ResolutionContext targetMod, SymbolName path, bool typesOnly)
     {
         int projectId = targetMod.ProjectId;
 
         // 1. Check module's own root GlobalScope (filtered strictly to targetMod.ProjectId so external imports are bypassed!)
-        var rootMatches = new List<Symbol>();
-        foreach (var s in targetMod.GlobalScope.GetLocalSymbols(path[0]))
+        var rootMatches = new List<SymbolEntry>();
+        foreach (var entry in targetMod.GlobalScope.GetLocalSymbols(path[0]))
         {
-            if (s.ProjectId == projectId && (path.Count > 1 || !typesOnly || IsTypeSymbol(s)))
-                rootMatches.Add(s);
+            if (entry.Handle.ProjectId == projectId && (path.Count > 1 || !typesOnly || IsTypeSymbol(entry.Symbol)))
+                rootMatches.Add(entry);
         }
 
         if (rootMatches.Count > 0)
@@ -1226,11 +1591,11 @@ internal sealed partial class ResolutionContext
                 continue;
             }
 
-            var nsMatches = new List<Symbol>();
-            foreach (var s in nsNode.GetSymbols(part))
+            var nsMatches = new List<SymbolEntry>();
+            foreach (var entry in nsNode.GetSymbols(part))
             {
-                if (s.ProjectId == projectId && (index < path.Count - 1 || !typesOnly || IsTypeSymbol(s)))
-                    nsMatches.Add(s);
+                if (entry.Handle.ProjectId == projectId && (index < path.Count - 1 || !typesOnly || IsTypeSymbol(entry.Symbol)))
+                    nsMatches.Add(entry);
             }
 
             if (nsMatches.Count == 0)
@@ -1248,22 +1613,21 @@ internal sealed partial class ResolutionContext
     /// <summary>
     /// Traverses nested type child scopes inside <paramref name="targetMod"/> starting at <paramref name="startIndex"/> of <paramref name="path"/>.
     /// </summary>
-    private static List<Symbol> TraverseNestedTypesInModule(
+    private static List<SymbolEntry> TraverseNestedTypesInModule(
         ResolutionContext targetMod,
-        Symbol current,
+        SymbolEntry current,
         SymbolName path,
         int startIndex,
         bool typesOnly)
     {
-        var matches = new List<Symbol> { current };
+        var matches = new List<SymbolEntry> { current };
         int projectId = targetMod.ProjectId;
         var currScope = targetMod.GlobalScope;
 
         for (int i = startIndex; i < path.Count; i++)
         {
-            var sym = matches[0];
-            var handle = GetHandle(sym);
-            var child = currScope.GetChildScope(handle) ?? sym.EnclosingScope?.GetChildScope(handle);
+            var entry = matches[0];
+            var child = currScope.GetChildScope(entry.Handle) ?? entry.Symbol.EnclosingScope?.GetChildScope(entry.Handle);
             if (child is null)
                 return [];
 
@@ -1272,7 +1636,7 @@ internal sealed partial class ResolutionContext
             bool isLast = i == path.Count - 1;
             foreach (var s in currScope.GetLocalSymbols(path[i]))
             {
-                if (s.ProjectId == projectId && (!isLast || !typesOnly || IsTypeSymbol(s)))
+                if (s.Handle.ProjectId == projectId && (!isLast || !typesOnly || IsTypeSymbol(s.Symbol)))
                     matches.Add(s);
             }
             if (matches.Count == 0)
@@ -1285,10 +1649,10 @@ internal sealed partial class ResolutionContext
     /// <summary> Recursively merges symbols owned by <paramref name="ownerProjectId"/> and non-empty child namespaces from <paramref name="source"/> into <paramref name="target"/>. </summary>
     private static void MergeNamespaceTrieFiltered(NamespaceTrieNode target, NamespaceTrieNode source, int ownerProjectId)
     {
-        foreach (var symbol in source.Symbols)
+        foreach (var entry in source.Symbols)
         {
-            if (symbol.ProjectId == ownerProjectId)
-                target.RegisterSymbol(symbol);
+            if (entry.Handle.ProjectId == ownerProjectId)
+                target.RegisterSymbol(entry.Handle, entry.Symbol);
         }
 
         foreach (var (key, value) in source.Next)
@@ -1307,13 +1671,13 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary> Extracts the source file path from <paramref name="symbol"/>'s declaring syntax node, or <see langword="null"/> if unavailable. </summary>
-    private static string? GetSymbolSourceFilePath(Symbol symbol) => symbol switch
+    internal static string? GetSymbolSourceFilePath(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax?.GetSource()?.FilePath,
-        NestedTypeSymbol nt => nt.Syntax?.GetSource()?.FilePath,
         FunctionSymbol f => f.Syntax?.GetSource()?.FilePath,
-        MethodSymbol m => m.Syntax?.GetSource()?.FilePath,
         GlobalVariableSymbol g => g.Syntax?.GetSource()?.FilePath,
+        ConstantSymbol c => c.Syntax?.GetSource()?.FilePath,
+        LocalVariableSymbol l => l.Syntax?.GetSource()?.FilePath,
         FieldSymbol fld => fld.Syntax?.GetSource()?.FilePath,
         ParameterSymbol p => p.Syntax?.GetSource()?.FilePath,
         PropertySymbol prop => prop.Syntax?.GetSource()?.FilePath,
@@ -1453,28 +1817,22 @@ internal sealed partial class ResolutionContext
         if (sym is GenericParameterSymbol gp)
             return gp.Name.Text;
 
-        if (sym is NestedTypeSymbol nested)
+        if (sym is TypeSymbol typeSym)
         {
-            if (nested.Parent is { } parentH && context is not null)
-                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{nested.Name.Text}";
-            return FormatNamespaceQualifiedMember(null, nested.Name.Text, nested, context, includeModule);
+            if (typeSym.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{typeSym.Name.Text}";
+            return FormatNamespaceQualifiedMember(typeSym.ContainingNamespace, typeSym.Name.Text, typeSym, context, includeModule);
         }
 
-        if (sym is TypeSymbol typeSym)
-            return FormatNamespaceQualifiedMember(typeSym.ContainingNamespace, typeSym.Name.Text, typeSym, context, includeModule);
-
         if (sym is FunctionSymbol fn)
+        {
+            if (fn.Parent is { } parentH && context is not null)
+                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{fn.Name.Text}";
             return FormatNamespaceQualifiedMember(fn.ContainingNamespace, fn.Name.Text, fn, context, includeModule);
+        }
 
         if (sym is ExtensionSymbol ext)
             return ext.TargetTypeRef.ToQualifiedString(context, includeModule);
-
-        if (sym is MethodSymbol m)
-        {
-            if (m.Parent is { } parentH && context is not null)
-                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{m.Name.Text}";
-            return FormatNamespaceQualifiedMember(null, m.Name.Text, m, context, includeModule);
-        }
 
         if (sym is FieldSymbol fld)
         {
@@ -1509,8 +1867,8 @@ internal sealed partial class ResolutionContext
 
         if (sym is ConstantSymbol c)
         {
-            if (c.Parent is { } parentH && context is not null)
-                return $"{GetQualifiedSymbolName(parentH, context, includeModule)}.{c.Name.Text}";
+            if (c.Parent != default && context is not null)
+                return $"{GetQualifiedSymbolName(c.Parent, context, includeModule)}.{c.Name.Text}";
             return FormatNamespaceQualifiedMember(c.ContainingNamespace, c.Name.Text, c, context, includeModule);
         }
 
@@ -1524,7 +1882,6 @@ internal sealed partial class ResolutionContext
             return handle.ToString() ?? string.Empty;
 
         var sym = (Symbol?)context.GetTypeSymbol(handle) ??
-                  (Symbol?)context.GetNestedTypeSymbol(handle) ??
                   (Symbol?)context.GetAliasSymbol(handle) ??
                   (Symbol?)context.GetGenericParameterSymbol(handle) ??
                   context.GetSymbol(handle);
@@ -1544,15 +1901,10 @@ internal sealed partial class ResolutionContext
         if (sym is GenericParameterSymbol gp)
             return gp.Name.Text;
 
-        if (sym is NestedTypeSymbol nested)
-        {
-            if (nested.Parent is { } parentH && context is not null)
-                return $"{GetLabelSymbolName(parentH, context, scope)}.{nested.Name.Text}";
-            return nested.Name.Text;
-        }
-
         if (sym is TypeSymbol typeSym)
         {
+            if (typeSym.Parent is { } parentH && context is not null)
+                return $"{GetLabelSymbolName(parentH, context, scope)}.{typeSym.Name.Text}";
             if (typeSym.ContainingNamespace == null || typeSym.ContainingNamespace == context?.GlobalNamespace || typeSym.ContainingNamespace.Parent == null)
                 return typeSym.Name.Text;
 
@@ -1578,7 +1930,33 @@ internal sealed partial class ResolutionContext
         return sym.Name.Text;
     }
 
-    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive in <paramref name="scope"/> or any ancestor scope. </summary>
+    /// <summary>Tracks a non-global <c>using</c> directive for unnecessary-using hint analysis (<c>MH4004</c>).</summary>
+    internal sealed record UsingDirectiveRecord(UsingDirective Syntax, Scope Scope, NamespaceTrieNode? Namespace, bool IsDuplicate);
+
+    /// <summary>All non-global <c>using</c> directives discovered in source files during this compilation.</summary>
+    internal List<UsingDirectiveRecord> RecordedUsings { get; } = [];
+
+    private readonly HashSet<(Scope Scope, NamespaceTrieNode Namespace)> usedUsingNamespaces = [];
+
+    /// <summary>Records that a name lookup resolved a symbol or child namespace via <paramref name="ns"/> in <paramref name="scope"/>.</summary>
+    internal void MarkUsingNamespaceUsed(Scope scope, NamespaceTrieNode ns)
+    {
+        lock (usedUsingNamespaces)
+        {
+            usedUsingNamespaces.Add((scope, ns));
+        }
+    }
+
+    /// <summary>Returns whether any name lookup resolved via <paramref name="ns"/> in <paramref name="scope"/>.</summary>
+    internal bool WasUsingNamespaceUsed(Scope scope, NamespaceTrieNode ns)
+    {
+        lock (usedUsingNamespaces)
+        {
+            return usedUsingNamespaces.Contains((scope, ns));
+        }
+    }
+
+    /// <summary> Returns <see langword="true"/> if <paramref name="targetNs"/> is imported via a <c>using</c> directive or enclosing namespace in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, NamespaceTrieNode targetNs)
     {
         if (targetNs.Parent == null)
@@ -1586,6 +1964,11 @@ internal sealed partial class ResolutionContext
 
         for (var current = scope; current != null; current = current.Parent)
         {
+            foreach (var encNs in current.EnclosingNamespaces)
+            {
+                if (encNs == targetNs || (encNs.Parent != null && encNs.Name.Text == targetNs.Name.Text))
+                    return true;
+            }
             foreach (var usingNs in current.UsingNamespaces)
             {
                 if (usingNs == targetNs || (usingNs.Parent != null && usingNs.Name.Text == targetNs.Name.Text))
@@ -1595,11 +1978,16 @@ internal sealed partial class ResolutionContext
         return false;
     }
 
-    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> in <paramref name="scope"/> or any ancestor scope. </summary>
+    /// <summary> Returns <see langword="true"/> if a namespace named <paramref name="nsName"/> is imported via <c>using</c> or enclosing namespace in <paramref name="scope"/> or any ancestor scope. </summary>
     public static bool IsNamespaceImported(Scope scope, string nsName)
     {
         for (var current = scope; current != null; current = current.Parent)
         {
+            foreach (var encNs in current.EnclosingNamespaces)
+            {
+                if (encNs.Parent != null && encNs.Name.Text == nsName)
+                    return true;
+            }
             foreach (var usingNs in current.UsingNamespaces)
             {
                 if (usingNs.Parent != null && usingNs.Name.Text == nsName)
@@ -1680,9 +2068,18 @@ internal sealed partial class ResolutionContext
     }
 
     /// <summary> Extracts a <see cref="SymbolName"/> from a <see cref="TypeSyntax"/> node while preserving per-part macro hygiene contexts. </summary>
-    public SymbolName GetScopedSymbolName(TypeSyntax typeSyntax)
+    public SymbolName GetScopedSymbolName(TypeSyntax typeSyntax) => typeSyntax switch
     {
-        var parts = new List<SymbolPart>();
+        SimpleType simple => new SymbolName(new SymbolPart(simple.Name, 0, GetSyntaxContext(simple))),
+        SelfType selfType => new SymbolName(new SymbolPart(selfType.Keyword, 0, GetSyntaxContext(selfType))),
+        GenericType generic => new SymbolName(new SymbolPart(generic.Name, generic.GenericArguments.Count, GetSyntaxContext(generic))),
+        ScopeQualifiedType scopeQualified => GetScopedSymbolName(scopeQualified.MemberType),
+        _ => GetScopedSymbolNameSlow(typeSyntax)
+    };
+
+    private SymbolName GetScopedSymbolNameSlow(TypeSyntax typeSyntax)
+    {
+        var parts = new List<SymbolPart>(4);
         AddScopedTypeNameParts(typeSyntax, parts);
         return new SymbolName([.. parts]);
     }
@@ -1844,23 +2241,15 @@ internal sealed partial class ResolutionContext
                 return true;
             case TypeSymbol ts:
                 return ts.Flags.HasFlag(TypeFlags.ConstOnly);
-            case NestedTypeSymbol nts:
-                return nts.Flags.HasFlag(TypeFlags.ConstOnly);
             case AttributeSymbol attr:
                 return attr.Flags.HasFlag(AttributeFlags.Const);
-            case NestedAttributeSymbol nattr:
-                return nattr.Flags.HasFlag(AttributeFlags.Const);
             case FieldSymbol fs:
                 return fs.Flags.HasFlag(VariableFlags.Const);
             case FunctionSymbol fn:
                 return fn.Flags.HasFlag(FunctionFlags.ConstOnly) ||
                        fn.IntrinsicConstSignature is not null ||
+                       (!fn.Flags.HasFlag(FunctionFlags.Static) && fn.Parent is { } ph && GetSymbol(ph) is TypeSymbol pts && pts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
                        SignatureUsesConstType(fn.Parameters, fn.ReturnType);
-            case MethodSymbol method:
-                return method.Flags.HasFlag(FunctionFlags.ConstOnly) ||
-                       method.IntrinsicConstSignature is not null ||
-                       (!method.Flags.HasFlag(FunctionFlags.Static) && method.Parent is { } ph && GetSymbol(ph) is TypeSymbol pts && pts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
-                       SignatureUsesConstType(method.Parameters, method.ReturnType);
             default:
                 return false;
         }
@@ -1896,8 +2285,7 @@ internal sealed partial class ResolutionContext
         if (type.Handle is { } h)
         {
             var sym = GetSymbol(UnwrapAlias(h));
-            if ((sym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.ConstOnly)) ||
-                (sym is NestedTypeSymbol nts && nts.Flags.HasFlag(TypeFlags.ConstOnly)))
+            if (sym is TypeSymbol ts && ts.Flags.HasFlag(TypeFlags.ConstOnly))
                 return true;
         }
 

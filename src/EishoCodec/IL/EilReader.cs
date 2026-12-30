@@ -27,6 +27,7 @@ public sealed class EilInstruction
     public uint DebugFileRow { get; init; }
     public uint DebugLine { get; init; }
     public uint DebugCol { get; init; }
+    public uint UserStringOffset { get; init; }
 }
 
 /// <summary>Decoded EIL basic block.</summary>
@@ -217,6 +218,7 @@ public static class EilReader
             case EilOpCode.AggStruct:
             case EilOpCode.AggTuple:
             case EilOpCode.AggArray:
+            case EilOpCode.AggArrayWith:
             case EilOpCode.AggVariant:
             case EilOpCode.PackMake:
                 return new EilInstruction
@@ -397,6 +399,15 @@ public static class EilReader
                     Dst = ReadPlace(data, ref pos),
                     Flags = ReadU8(data, ref pos),
                     Token = ReadToken(data, ref pos)
+                };
+
+            case EilOpCode.TargetDefined:
+                return new EilInstruction
+                {
+                    OpCode = op,
+                    Offset = start,
+                    Dst = ReadPlace(data, ref pos),
+                    UserStringOffset = VarInt.ReadUInt32(data, ref pos)
                 };
 
             case EilOpCode.CastBit:
@@ -618,6 +629,13 @@ public static class EilReader
                     double val = BinaryPrimitives.ReadDoubleLittleEndian(data.Slice(pos, 8));
                     pos += 8;
                     return EilConst.Float64(tok, val);
+                }
+                if (width == 16)
+                {
+                    if (pos + 16 > data.Length) throw new InvalidDataException("Truncated f128 constant.");
+                    UInt128 bits = BinaryPrimitives.ReadUInt128LittleEndian(data.Slice(pos, 16));
+                    pos += 16;
+                    return EilConst.Float128(tok, bits);
                 }
                 throw new InvalidDataException($"Invalid float constant width {width}.");
             }

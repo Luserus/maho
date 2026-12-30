@@ -6,6 +6,7 @@ namespace Maho.Resolution;
 /// <summary> Semantic symbol representing a declared procedural macro (<c>procmacro</c>). </summary>
 internal sealed class ProcMacroSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.ProcMacro;
     public SymbolHandle? ContainingSymbol { get; }
     public NamespaceTrieNode? ContainingNamespace { get; }
     public ProcMacroDeclaration Syntax { get; }
@@ -21,19 +22,17 @@ internal sealed class ProcMacroSymbol : Symbol
     public List<string> DeriveHelpers { get; } = [];
 
     /// <summary> Initializes a new procedural macro symbol contained within another symbol. </summary>
-    public ProcMacroSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, ProcMacroDeclaration syntax)
-        : base(id, name, enclosingScope)
+    public ProcMacroSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, ProcMacroDeclaration syntax)
+        : base(name, enclosingScope)
     {
-        Kind = SymbolKind.ProcMacro;
         ContainingSymbol = containingSymbol;
         Syntax = syntax;
     }
 
     /// <summary> Initializes a new procedural macro symbol declared directly in a namespace. </summary>
-    public ProcMacroSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ProcMacroDeclaration syntax)
-        : base(id, name, enclosingScope)
+    public ProcMacroSymbol(Scope enclosingScope, SymbolPart name, NamespaceTrieNode? containingNamespace, ProcMacroDeclaration syntax)
+        : base(name, enclosingScope)
     {
-        Kind = SymbolKind.ProcMacro;
         ContainingNamespace = containingNamespace;
         Syntax = syntax;
     }

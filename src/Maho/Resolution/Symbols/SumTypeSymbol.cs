@@ -15,8 +15,19 @@ internal sealed class SumTypeSymbol : TypeSymbol, ISumTypeSymbol
     public List<SymbolHandle> NestedTypes { get; internal set; }
 
     /// <summary> Initializes a new top-level sum type symbol (enum or union). </summary>
-    public SumTypeSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace, TypeDeclaration? syntax)
-    : base(id, enclosingScope, name, typeKind, containingNamespace, syntax)
+    public SumTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, NamespaceTrieNode? containingNamespace, TypeDeclaration? syntax)
+    : base(enclosingScope, name, typeKind, containingNamespace, syntax)
+    {
+        EnumVariants = [];
+        UnionVariants = [];
+        UnionConstituents = [];
+        Methods = [];
+        NestedTypes = [];
+    }
+
+    /// <summary> Initializes a new nested or local sum type symbol (enum or union). </summary>
+    public SumTypeSymbol(Scope enclosingScope, SymbolPart name, TypeKind typeKind, SymbolHandle? parent, bool isLocal, TypeDeclaration? syntax)
+    : base(enclosingScope, name, typeKind, parent, isLocal, syntax)
     {
         EnumVariants = [];
         UnionVariants = [];

@@ -1,0 +1,7 @@
+Name: "Std.Math"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core"
+]
+

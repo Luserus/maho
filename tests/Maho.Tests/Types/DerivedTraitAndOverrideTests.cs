@@ -38,9 +38,9 @@ public sealed class DerivedTraitAndOverrideTests
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics));
         var ctx = compilation.Context!;
         var childSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child");
-        var childHandle = ResolutionContext.GetHandle(childSym);
+        var childHandle = ResolutionContext.FindHandleInScope(childSym);
         var addSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IAdd");
-        var addHandle = ResolutionContext.GetHandle(addSym);
+        var addHandle = ResolutionContext.FindHandleInScope(addSym);
 
         var childConfs = new List<TraitConformance>();
         ctx.CollectConformancesForTarget(childHandle, childConfs);
@@ -88,11 +88,11 @@ public sealed class DerivedTraitAndOverrideTests
         var addSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IAdd");
 
         var childConfs = new List<TraitConformance>();
-        ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(childSym), childConfs);
-        var synth = Assert.Single(childConfs, c => c.TraitHandle == ResolutionContext.GetHandle(addSym));
-        Assert.Equal(ResolutionContext.GetHandle(baseSym), synth.InheritedFromTypeHandle);
+        ctx.CollectConformancesForTarget(ResolutionContext.FindHandleInScope(childSym), childConfs);
+        var synth = Assert.Single(childConfs, c => c.TraitHandle == ResolutionContext.FindHandleInScope(addSym));
+        Assert.Equal(ResolutionContext.FindHandleInScope(baseSym), synth.InheritedFromTypeHandle);
         var gen = Assert.IsType<GenericSemanticType>(synth.TraitType.SpecialType);
-        Assert.All(gen.TypeArguments, arg => Assert.Equal(ResolutionContext.GetHandle(childSym), arg.Handle));
+        Assert.All(gen.TypeArguments, arg => Assert.Equal(ResolutionContext.FindHandleInScope(childSym), arg.Handle));
     }
 
     [Fact]
@@ -127,11 +127,11 @@ public sealed class DerivedTraitAndOverrideTests
         var mixSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IMix");
 
         var childConfs = new List<TraitConformance>();
-        ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(childSym), childConfs);
-        var synth = Assert.Single(childConfs, c => c.TraitHandle == ResolutionContext.GetHandle(mixSym));
+        ctx.CollectConformancesForTarget(ResolutionContext.FindHandleInScope(childSym), childConfs);
+        var synth = Assert.Single(childConfs, c => c.TraitHandle == ResolutionContext.FindHandleInScope(mixSym));
         var gen = Assert.IsType<GenericSemanticType>(synth.TraitType.SpecialType);
-        Assert.Equal(ResolutionContext.GetHandle(baseSym), gen.TypeArguments[0].Handle);
-        Assert.Equal(ResolutionContext.GetHandle(childSym), gen.TypeArguments[1].Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(baseSym), gen.TypeArguments[0].Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(childSym), gen.TypeArguments[1].Handle);
     }
 
     [Fact]
@@ -334,10 +334,10 @@ public sealed class DerivedTraitAndOverrideTests
         var childSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "Child");
         var eqSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IEq");
         var confs = new List<TraitConformance>();
-        ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(childSym), confs);
-        var childEq = Assert.Single(confs, c => c.TraitHandle == ResolutionContext.GetHandle(eqSym));
+        ctx.CollectConformancesForTarget(ResolutionContext.FindHandleInScope(childSym), confs);
+        var childEq = Assert.Single(confs, c => c.TraitHandle == ResolutionContext.FindHandleInScope(eqSym));
         var gen = Assert.IsType<GenericSemanticType>(childEq.TraitType.SpecialType);
-        Assert.Equal(ResolutionContext.GetHandle(childSym), Assert.Single(gen.TypeArguments).Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(childSym), Assert.Single(gen.TypeArguments).Handle);
 
         var nonGenericSelfMissingOverride = Compilation.FromSource(Prelude + """
             public trait IClone
@@ -457,9 +457,9 @@ public sealed class DerivedTraitAndOverrideTests
         var eqSym = Assert.Single(ctx.TypeSymbols, t => t.Name.Text == "IEq");
 
         var confs = new List<TraitConformance>();
-        ctx.CollectConformancesForTarget(ResolutionContext.GetHandle(intBoxSym), confs);
-        var synth = Assert.Single(confs, c => c.TraitHandle == ResolutionContext.GetHandle(eqSym));
+        ctx.CollectConformancesForTarget(ResolutionContext.FindHandleInScope(intBoxSym), confs);
+        var synth = Assert.Single(confs, c => c.TraitHandle == ResolutionContext.FindHandleInScope(eqSym));
         var gen = Assert.IsType<GenericSemanticType>(synth.TraitType.SpecialType);
-        Assert.Equal(ResolutionContext.GetHandle(intBoxSym), Assert.Single(gen.TypeArguments).Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(intBoxSym), Assert.Single(gen.TypeArguments).Handle);
     }
 }

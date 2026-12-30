@@ -21,7 +21,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     private OwnershipTypeClassifier ownership = null!;
     private SourceText? currentSource;
     private FunctionSymbol? currentFunction;
-    private MethodSymbol? currentMethod;
+    private FunctionSymbol? currentMethod;
     private int constContextDepth;
     private int constOnlyDepth;
     private readonly List<Scope> activeConstBlockScopes = [];
@@ -44,7 +44,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         activeConstRootStack.Clear();
         currentSource = body.GetSource();
         currentFunction = callable as FunctionSymbol;
-        currentMethod = callable as MethodSymbol;
+        currentMethod = callable as FunctionSymbol;
         CheckFunctionBody(body);
         currentFunction = null;
         currentMethod = null;
@@ -84,13 +84,13 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
         foreach (var constant in context.ConstantSymbols)
         {
-            if (constant.Syntax is { } syntax)
+            if (constant.Syntax is { Value: { } valExpr } syntax)
             {
                 currentSource = syntax.GetSource();
                 constContextDepth = 1;
                 constOnlyDepth = 1;
-                activeConstRootStack.Push(syntax.Value);
-                try { CheckExpression(syntax.Value); }
+                activeConstRootStack.Push(valExpr);
+                try { CheckExpression(valExpr); }
                 finally
                 {
                     activeConstRootStack.Pop();
@@ -145,14 +145,15 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 !fn.Flags.HasFlag(FunctionFlags.Const) &&
                 !fn.Flags.HasFlag(FunctionFlags.ConstOnly) &&
                 !fn.Flags.HasFlag(FunctionFlags.Intrinsic) &&
-                fn.IntrinsicConstSignature is null)
+                fn.IntrinsicConstSignature is null &&
+                !IsConstType(fn.Parent))
                 continue;
 
             if (fn.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
             {
                 currentSource = syntax.GetSource();
-                currentFunction = fn;
-                currentMethod = null;
+                currentFunction = fn.IsFreeFunction ? fn : null;
+                currentMethod = fn.IsFreeFunction ? null : fn;
                 constContextDepth = fn.Flags.HasFlag(FunctionFlags.Const) ? 1 : 0;
                 constOnlyDepth = fn.Flags.HasFlag(FunctionFlags.ConstOnly) ? 1 : 0;
                 activeConstRootStack.Push(body);
@@ -183,35 +184,6 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                     activeConstRootStack.Pop();
                     constOnlyDepth = 0;
                     constContextDepth = 0;
-                }
-            }
-        }
-
-        foreach (var method in context.MethodSymbols)
-        {
-            if (context.IsPhase1Staging &&
-                !method.Flags.HasFlag(FunctionFlags.Const) &&
-                !method.Flags.HasFlag(FunctionFlags.ConstOnly) &&
-                !method.Flags.HasFlag(FunctionFlags.Intrinsic) &&
-                method.IntrinsicConstSignature is null &&
-                !IsConstType(method.Parent))
-                continue;
-
-            if (method.Syntax is { Body: { } body } syntax && body is not FunctionEmptyBody)
-            {
-                currentSource = syntax.GetSource();
-                currentFunction = null;
-                currentMethod = method;
-                constContextDepth = method.Flags.HasFlag(FunctionFlags.Const) ? 1 : 0;
-                constOnlyDepth = method.Flags.HasFlag(FunctionFlags.ConstOnly) ? 1 : 0;
-                activeConstRootStack.Push(body);
-                try { CheckFunctionBody(body); }
-                finally
-                {
-                    activeConstRootStack.Pop();
-                    constOnlyDepth = 0;
-                    constContextDepth = 0;
-                    currentMethod = null;
                 }
             }
         }
@@ -264,10 +236,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     {
         foreach (var constant in context.ConstantSymbols)
         {
-            if (constant.Syntax is { } syntax)
+            if (constant.Syntax is { Value: { } valExpr } syntax)
             {
                 currentSource = syntax.GetSource();
-                ValidateReusableConstType(constant.Type, constant.Name.Text, syntax.Value.GetSpan() ?? syntax.Identifier.GetSpan() ?? default, currentSource);
+                ValidateReusableConstType(constant.Type, constant.Name.Text, valExpr.GetSpan() ?? syntax.Identifier.GetSpan() ?? default, currentSource);
             }
         }
 
@@ -355,6 +327,8 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     {
         foreach (var fn in context.FunctionSymbols)
         {
+            if (!fn.IsFreeFunction)
+                continue;
             ValidateCallableSignatureTypes(
                 fn.Parameters,
                 fn.ReturnType,
@@ -364,8 +338,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 signature: fn.Syntax?.Signature);
         }
 
-        foreach (var method in context.MethodSymbols)
+        foreach (var method in context.FunctionSymbols)
         {
+            if (!method.IsMethod)
+                continue;
             if (IsConstType(method.Parent) && !method.Flags.HasFlag(FunctionFlags.ConstOnly))
             {
                 ReportConstError(
@@ -543,6 +519,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     {
         switch (local)
         {
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                    CheckLocals(br.Statements);
+                break;
             case LocalVariableDeclarationStatement vs:
             {
                 bool isConstVar = vs.Declaration.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Const);
@@ -584,12 +564,14 @@ internal sealed class ConstAnalysisPass : ResolutionPass
             }
             case LocalConstantDeclaration cs:
             {
-                if (context.GetExpressionType(cs.Declaration.Value) is { } constValType)
+                if (cs.Declaration.Value is not { } localConstExpr)
+                    break;
+                if (context.GetExpressionType(localConstExpr) is { } constValType)
                     ValidateReusableConstType(constValType, cs.Declaration.Identifier.ToString() ?? "", cs.Declaration.Identifier.GetSpan() ?? default, cs.GetSource() ?? currentSource);
 
                 constContextDepth++;
                 constOnlyDepth++;
-                try { CheckExpression(cs.Declaration.Value); }
+                try { CheckExpression(localConstExpr); }
                 finally { constOnlyDepth--; constContextDepth--; }
                 break;
             }
@@ -707,6 +689,16 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 CheckExpression(unary.Operand);
                 break;
 
+            case FromEndExpression fromEnd:
+                CheckExpression(fromEnd.Operand);
+                break;
+
+            case RangeExpression range:
+                if (range.Start is not null) CheckExpression(range.Start);
+                if (range.End is not null) CheckExpression(range.End);
+                if (range.Step is not null) CheckExpression(range.Step);
+                break;
+
             case BinaryExpression bin:
                 if (context.ResolvedTree.TryGetReference(bin, out var binOp))
                     CheckCallableConstness(binOp, bin.OperatorToken.Span, bin.GetSource() ?? currentSource, isOperator: true);
@@ -750,7 +742,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
             case GenericIndexExpression genIndex:
                 if (context.ResolvedTree.TryGetGenericIndexOperator(genIndex, out var genOpInfo))
-                    CheckCallableConstness(ResolutionContext.GetHandle(genOpInfo.Method), genIndex.GetSpan() ?? default, genIndex.GetSource() ?? currentSource);
+                    CheckCallableConstness(ResolutionContext.FindHandleInScope(genOpInfo.Method), genIndex.GetSpan() ?? default, genIndex.GetSource() ?? currentSource);
                 CheckExpression(genIndex.Expression);
                 break;
 
@@ -942,6 +934,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 CheckExpression(asExpr.Expression);
                 break;
 
+            case IsExpression isExpr:
+                CheckExpression(isExpr.Expression);
+                break;
+
             case LambdaExpression lambda:
                 CheckExpression(lambda.Body);
                 break;
@@ -1024,14 +1020,12 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         var sym = context.GetSymbol(handle);
         bool isConstOnly = sym switch
         {
-            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.ConstOnly) || m.IntrinsicConstSignature is not null,
             FunctionSymbol fn => fn.Flags.HasFlag(FunctionFlags.ConstOnly) || fn.IntrinsicConstSignature is not null,
             ProcMacroSymbol => true,
             _ => false
         };
         bool isCompileTimeOnly = isConstOnly || sym switch
         {
-            MethodSymbol m => IsCompileTimeOnlyCallable(m.Parameters, m.ReturnType, m.Parent, m.Flags, m.IntrinsicConstSignature, m.Flags.HasFlag(FunctionFlags.Static)),
             FunctionSymbol fn => IsCompileTimeOnlyCallable(fn.Parameters, fn.ReturnType, null, fn.Flags, fn.IntrinsicConstSignature, isStatic: true),
             PropertySymbol p => TryFindConstType(p.Type, out _) || IsConstType(p.Parent),
             ProcMacroSymbol => true,
@@ -1084,10 +1078,10 @@ internal sealed class ConstAnalysisPass : ResolutionPass
     {
         if (handle.Kind == SymbolKind.Variable)
         {
-            if (currentFunction is not null && handle.ID.Value >= 0 && handle.ID.Value < currentFunction.LocalVariables.Count)
-                return currentFunction.LocalVariables[handle.ID.Value];
-            if (currentMethod is not null && handle.ID.Value >= 0 && handle.ID.Value < currentMethod.LocalVariables.Count)
-                return currentMethod.LocalVariables[handle.ID.Value];
+            if (currentFunction is not null && handle.RowIndex >= 0 && handle.RowIndex < currentFunction.LocalVariables.Count)
+                return currentFunction.LocalVariables[handle.RowIndex];
+            if (currentMethod is not null && handle.RowIndex >= 0 && handle.RowIndex < currentMethod.LocalVariables.Count)
+                return currentMethod.LocalVariables[handle.RowIndex];
         }
 
         return context.GetSymbol(handle);
@@ -1117,17 +1111,11 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 isConstOnlyCallable = prop.Flags.HasFlag(FunctionFlags.ConstOnly) || prop.IntrinsicConstSignature is not null;
                 kind = "property";
                 break;
-            case MethodSymbol method:
+            case FunctionSymbol method:
                 isConstCallable = method.Flags.HasFlag(FunctionFlags.Const) || method.IntrinsicConstSignature is not null;
-                isCompileTimeOnly = IsCompileTimeOnlyCallable(method.Parameters, method.ReturnType, method.Parent, method.Flags, method.IntrinsicConstSignature, method.Flags.HasFlag(FunctionFlags.Static));
+                isCompileTimeOnly = IsCompileTimeOnlyCallable(method.Parameters, method.ReturnType, method.Parent, method.Flags, method.IntrinsicConstSignature, method.Parent is null || method.Flags.HasFlag(FunctionFlags.Static));
                 isConstOnlyCallable = method.Flags.HasFlag(FunctionFlags.ConstOnly) || method.IntrinsicConstSignature is not null;
-                kind = "method";
-                break;
-            case FunctionSymbol fn:
-                isConstCallable = fn.Flags.HasFlag(FunctionFlags.Const) || fn.IntrinsicConstSignature is not null;
-                isCompileTimeOnly = IsCompileTimeOnlyCallable(fn.Parameters, fn.ReturnType, null, fn.Flags, fn.IntrinsicConstSignature, isStatic: true);
-                isConstOnlyCallable = fn.Flags.HasFlag(FunctionFlags.ConstOnly) || fn.IntrinsicConstSignature is not null;
-                kind = "function";
+                kind = method.Parent is not null ? "method" : "function";
                 break;
             case ProcMacroSymbol:
                 isConstCallable = true;
@@ -1150,7 +1138,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
         if (!isConstCallable)
         {
-            if (isOperator && sym is MethodSymbol opMethod && IsBuiltInConstOperatorType(opMethod.Parent))
+            if (isOperator && sym is FunctionSymbol opMethod && IsBuiltInConstOperatorType(opMethod.Parent))
                 return;
 
             ReportConstError(span, $"cannot call non-const {kind} '{name}' inside a 'const' context", source);
@@ -1279,7 +1267,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
                 foreach (var kv in conf.MethodMap)
                 {
                     if (dtorMethodHandles.Contains(kv.Key) &&
-                        context.GetMethodSymbol(kv.Value) is { } implMethod &&
+                        context.GetFunctionSymbol(kv.Value) is { } implMethod &&
                         !implMethod.Flags.HasFlag(FunctionFlags.Const))
                     {
                         return true;
@@ -1315,7 +1303,6 @@ internal sealed class ConstAnalysisPass : ResolutionPass
         return context.GetSymbol(typeHandle.Value) switch
         {
             TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.ConstOnly),
-            NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.ConstOnly),
             _ => false
         };
     }
@@ -1339,7 +1326,7 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
     /// <summary>Returns <see langword="true"/> if <paramref name="prop"/> is a built-in compile-time-evaluable length property.</summary>
     private bool IsBuiltInConstLengthProperty(PropertySymbol prop) =>
-        context.DiscoveredOperators.TryGetIntrinsicPropertyKind(ResolutionContext.GetHandle(prop), out var propKind) &&
+        context.DiscoveredOperators.TryGetIntrinsicPropertyKind(ResolutionContext.FindHandleInScope(prop), out var propKind) &&
         propKind is IntrinsicPropertyKind.StrLength or IntrinsicPropertyKind.SliceLength or IntrinsicPropertyKind.ArrayLength;
 
     /// <summary>

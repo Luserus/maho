@@ -1,0 +1,97 @@
+using Std.Memory;
+
+namespace Std;
+
+[IntrinsicType("Str")]
+public struct Str : ExplicitCast<UInt8[]&>, Hashable, Equatable<Str>, Comparable<Str>
+{
+    internal data: UInt8[];
+
+    public Length: NUInt => ((*this) as UInt8[]&).Length;
+
+    public Bytes<'a>: UInt8[]&'a { get(this&'a) => (*this) as UInt8[]&; }
+
+    [IntrinsicFunction("Str.<s>")]
+    public literal s<v: str> -> Str&'static;
+
+    [IntrinsicFunction("Str.Cast<UInt8[]&>()")]
+    func ExplicitCast.Cast(this&) -> UInt8[]&;
+
+    // Reinterprets a raw UTF-8 byte slice as a Str& without validating UTF-8 boundaries.
+    public unsafeonly func FromBytesUnchecked(bytes: UInt8[]&) -> Str&
+    {
+        return ReinterpAs::<UInt8[]&, Str&>(bytes);
+    }
+
+    func Hashable.Hash(this&) -> UInt64
+    {
+        let mut h: UInt64 = 14695981039346656037;
+        let mut i: NUInt = 0;
+        while (i < Bytes.Length)
+        {
+            h = h ^ (Bytes[i] as UInt64);
+            h = h * 1099511628211;
+            i = i + 1;
+        }
+        return h;
+    }
+
+    public func Equals(this&, other: Str&) -> Bool
+    {
+        let lhs: UInt8[]& = Bytes;
+        let rhs: UInt8[]& = other.Bytes;
+
+        if (lhs.Length != rhs.Length)
+            return false;
+        if (lhs.Length == 0)
+            return true;
+
+        let mut i: NUInt = 0;
+        while (i < lhs.Length)
+        {
+            if (lhs[i] != rhs[i])
+                return false;
+            i = i + 1;
+        }
+        return true;
+    }
+
+    func Equatable.Equals(this&, other: Str&) -> Bool
+    {
+        return this.Equals(other);
+    }
+
+    func Comparable.Compare(this&, other: Str&) -> Ordering
+    {
+        let lhs: UInt8[]& = Bytes;
+        let rhs: UInt8[]& = other.Bytes;
+        let minLen: NUInt = if (lhs.Length < rhs.Length) { lhs.Length } else { rhs.Length };
+        let mut i: NUInt = 0;
+        while (i < minLen)
+        {
+            if (lhs[i] < rhs[i]) { return Ordering.Less; }
+            if (lhs[i] > rhs[i]) { return Ordering.Greater; }
+            i = i + 1;
+        }
+        if (lhs.Length < rhs.Length) { return Ordering.Less; }
+        if (lhs.Length > rhs.Length) { return Ordering.Greater; }
+        return Ordering.Equal;
+    }
+}
+
+public extension<I> Str : IndexerGetter<I, UInt8> where I : ResolveIndex<NUInt>
+{
+    func IndexerGetter.Get(this&, index: I) -> UInt8
+    {
+        return Bytes[index.Resolve(Length)];
+    }
+}
+
+public extension<R> Str : IndexerGetter<R, Str&> where R : RangeBounds<NUInt>
+{
+    func IndexerGetter.Get(this&, index: R) -> Str&
+    {
+        let (start, end) = index.ResolveRange(Bytes.Length);
+        return unsafe { Str.FromBytesUnchecked(Bytes[start..end]) };
+    }
+}

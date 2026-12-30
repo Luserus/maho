@@ -1,0 +1,171 @@
+using Std.Collections;
+using Std.Memory;
+
+namespace Std.Text;
+
+// Forward UTF-8 Unicode scalar iterator over a borrowed byte slice (tracks current byte offset).
+public struct CharIter<'a> : Iterator<Char>
+{
+    internal bytes: UInt8[]&'a;
+    internal pos: NUInt;
+
+    public ByteOffset: NUInt { get { return this.pos; } }
+    public IsAtEnd: Bool { get { return this.pos >= this.bytes.Length; } }
+
+    public func FromBytes<'b>(bytes: UInt8[]&'b) -> CharIter<'b>
+    {
+        return new CharIter<'b> { bytes = bytes, pos = 0 };
+    }
+
+    public func FromStr<'b>(text: Str&'b) -> CharIter<'b>
+    {
+        return new CharIter<'b> { bytes = text as UInt8[]&, pos = 0 };
+    }
+
+    public func Peek(this&) -> Optional<Char>
+    {
+        let mut nextIdx: NUInt = this.pos;
+        return Char.DecodeUtf8At(this.bytes, this.pos, &nextIdx);
+    }
+
+    public func Next(this mut&) -> Optional<Char>
+    {
+        let mut nextIdx: NUInt = this.pos;
+        let decoded: Optional<Char> = Char.DecodeUtf8At(this.bytes, this.pos, &nextIdx);
+        match (decoded)
+        {
+            Some(_) => { this.pos = nextIdx; },
+            None =>
+            {
+                if (this.pos < this.bytes.Length)
+                    this.pos = this.pos + 1;
+            }
+        };
+        return decoded;
+    }
+
+    func Iterator.Next(this mut&) -> Char?
+    {
+        return this.Next();
+    }
+}
+
+// Zero-allocation borrowed Unicode scalar view over UTF-8 bytes.
+// Supports O(n) iteration, O(n) code-point indexing, zero-alloc range slicing into Str&,
+// and explicit heap materialization via ToList() when O(1) random access is needed.
+public struct CharsView<'a> : Iterable<Char, CharIter<'a>>
+{
+    internal bytes: UInt8[]&'a;
+
+    public func FromBytes<'b>(bytes: UInt8[]&'b) -> CharsView<'b>
+    {
+        return new CharsView<'b> { bytes = bytes };
+    }
+
+    public func FromStr<'b>(text: Str&'b) -> CharsView<'b>
+    {
+        return new CharsView<'b> { bytes = text as UInt8[]& };
+    }
+
+    func Iterable.Iterate(this&) -> CharIter<'a>
+    {
+        return CharIter<'a>.FromBytes(this.bytes);
+    }
+
+    public func Count(this&) -> NUInt
+    {
+        let mut iter: CharIter<'a> = CharIter<'a>.FromBytes(this.bytes);
+        let mut count: NUInt = 0;
+        while (!iter.IsAtEnd)
+        {
+            let _ch = iter.Next();
+            count = count + 1;
+        }
+        return count;
+    }
+
+    public func CharAt(this&, index: NUInt) -> Optional<Char>
+    {
+        let mut iter: CharIter<'a> = CharIter<'a>.FromBytes(this.bytes);
+        let mut cur: NUInt = 0;
+        while (!iter.IsAtEnd)
+        {
+            let ch = iter.Next();
+            if (cur == index)
+                return ch;
+            cur = cur + 1;
+        }
+        return Optional<Char>.None;
+    }
+
+    public func ToList<A = GlobalAllocator>(this&) -> List<Char, A> where A : Allocator, Struct
+    {
+        let mut list: List<Char, A> = [] with(this.bytes.Length);
+        let mut iter: CharIter<'a> = CharIter<'a>.FromBytes(this.bytes);
+        while (!iter.IsAtEnd)
+        {
+            match (iter.Next())
+            {
+                Some(ch) => list.Add(ch),
+                None => {}
+            };
+        }
+        return list;
+    }
+
+    internal func ResolveByteRange(this&, startChar: NUInt, endChar: NUInt) -> (NUInt, NUInt)
+    {
+        if (endChar <= startChar)
+            return (0, 0);
+        let mut iter: CharIter<'a> = CharIter<'a>.FromBytes(this.bytes);
+        let mut cur: NUInt = 0;
+        let mut startByte: NUInt = this.bytes.Length;
+        while (!iter.IsAtEnd)
+        {
+            if (cur == startChar)
+                startByte = iter.ByteOffset;
+            if (cur == endChar)
+                return (startByte, iter.ByteOffset);
+            let _ch = iter.Next();
+            cur = cur + 1;
+        }
+        if (cur == startChar)
+            startByte = iter.ByteOffset;
+        return (startByte, iter.ByteOffset);
+    }
+}
+
+public extension<'a, I> CharsView<'a> : IndexerGetter<I, Char> where I : ResolveIndex<NUInt>
+{
+    func IndexerGetter.Get(this&, index: I) -> Char
+    {
+        let idx = index.Resolve(this.Count());
+        return match (this.CharAt(idx))
+        {
+            Some(ch) => ch,
+            None => throw new Exception()
+        };
+    }
+}
+
+public extension<'a, R> CharsView<'a> : IndexerGetter<R, Str&> where R : RangeBounds<NUInt>
+{
+    func IndexerGetter.Get(this&, index: R) -> Str&
+    {
+        let count = this.Count();
+        let (startChar, endChar) = index.ResolveRange(count);
+        let (startByte, endByte) = this.ResolveByteRange(startChar, endChar);
+        return unsafe { Str.FromBytesUnchecked(this.bytes[startByte..endByte]) };
+    }
+}
+
+public extension Str
+{
+    public Chars<'a>: CharsView<'a> { get(this&'a) => CharsView<'a>.FromStr(this); }
+}
+
+public extension String
+{
+    public Chars<'a>: CharsView<'a> { get(this&'a) => CharsView<'a>.FromBytes((*this) as UInt8[]&); }
+}
+

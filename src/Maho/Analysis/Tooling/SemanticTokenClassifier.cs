@@ -107,6 +107,31 @@ internal sealed class SemanticTokenClassifier
 
     // --- Stage 1: AST Walk for Declarations, Contextual Keywords, Modifiers, and Structural Tokens ---
 
+    private void ClassifyConditionalCondition(ConditionalCondition condition)
+    {
+        switch (condition)
+        {
+            case SymbolConditionalCondition sym:
+                AddToken(sym.Name, "variable", ["readonly"], priority: 110);
+                break;
+            case LiteralConditionalCondition lit:
+                AddToken(lit.Literal, "keyword", priority: 110);
+                break;
+            case NotConditionalCondition notCond:
+                AddToken(notCond.OperatorToken, "operator", priority: 110);
+                ClassifyConditionalCondition(notCond.Operand);
+                break;
+            case BinaryConditionalCondition bin:
+                ClassifyConditionalCondition(bin.Left);
+                AddToken(bin.OperatorToken, "operator", priority: 110);
+                ClassifyConditionalCondition(bin.Right);
+                break;
+            case ParenConditionalCondition paren:
+                ClassifyConditionalCondition(paren.Inner);
+                break;
+        }
+    }
+
     /// <summary> Stage 1: walks the AST to classify declarations, modifiers, contextual keywords, and structural tokens. </summary>
     private void CollectAstDeclarationsAndKeywords(SyntaxNode node)
     {
@@ -120,6 +145,12 @@ internal sealed class SemanticTokenClassifier
                 AddToken(pragma.PragmaKeyword, "keyword", priority: 110);
                 AddToken(pragma.Name, "keyword", priority: 110);
                 AddToken(pragma.Value, "keyword", priority: 110);
+                return;
+
+            case DefineDirective defineDir:
+                AddToken(defineDir.HashToken, "keyword", priority: 110);
+                AddToken(defineDir.Keyword, "keyword", priority: 110);
+                AddToken(defineDir.Name, "variable", ["declaration", "readonly"], priority: 110);
                 return;
 
             case UsingDirective usingDir:
@@ -222,8 +253,8 @@ internal sealed class SemanticTokenClassifier
             case FunctionSignature sig:
                 ClassifyModifierTokens(sig.PreModifiers);
                 AddToken(sig.FuncKeyword, "keyword", priority: 110);
-                bool isMethod = model.GetSymbol(sig) is MethodSymbol ||
-                                context.MethodSymbols.Any(m => m.Syntax != null && ReferenceEquals(m.Syntax.Signature, sig));
+                bool isMethod = model.GetSymbol(sig) is FunctionSymbol { IsMethod: true } ||
+                                context.FunctionSymbols.Any(m => m.IsMethod && m.Syntax != null && ReferenceEquals(m.Syntax.Signature, sig));
                 bool isStaticFn = sig.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Static);
                 var fnMods = BuildDeclarationModifiers(isStatic: isStaticFn, isDefaultLib: sig.Modifiers.Any(m => m.MatchingKind is MatchingKeywordKind.Intrinsic));
                 EmitDeclarationNamed(sig.Identifier, isMethod ? "method" : "function", fnMods);
@@ -300,8 +331,10 @@ internal sealed class SemanticTokenClassifier
                 if (cd.Type is not null)
                     CollectAstDeclarationsAndKeywords(cd.Type);
                 EmitDeclarationNamed(cd.Identifier, "variable", ["declaration", "readonly"]);
-                AddToken(cd.EqualsToken, "operator", priority: 100);
-                CollectAstDeclarationsAndKeywords(cd.Value);
+                if (cd.EqualsToken is not null)
+                    AddToken(cd.EqualsToken, "operator", priority: 100);
+                if (cd.Value is not null)
+                    CollectAstDeclarationsAndKeywords(cd.Value);
                 return;
 
             case MemberPropertyDeclaration prop:
@@ -386,6 +419,8 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case GenericParameterSyntax gp:
+                if (gp.VarianceToken is not null)
+                    AddToken(gp.VarianceToken, "modifier", priority: 115);
                 AddToken(gp.Identifier, "typeParameter", ["declaration"], priority: 115);
                 if (gp.ValueKindToken is not null)
                     AddToken(gp.ValueKindToken, "keyword", priority: 125);
@@ -542,6 +577,10 @@ internal sealed class SemanticTokenClassifier
                 AddToken(dynMod.DynKeyword, "modifier", priority: 110);
                 return;
 
+            case SomeTypeModifier someMod:
+                AddToken(someMod.SomeKeyword, "modifier", priority: 110);
+                return;
+
             case UntaggedTypeModifier untaggedMod:
                 AddToken(untaggedMod.UntaggedKeyword, "modifier", priority: 110);
                 return;
@@ -580,7 +619,8 @@ internal sealed class SemanticTokenClassifier
 
             case TypeConstraintClause tcc:
                 AddToken(tcc.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
-                AddToken(tcc.GenericParameter.Name, "typeParameter", priority: 105);
+                if (tcc.GenericParameter is not null)
+                    AddToken(tcc.GenericParameter.Name, "typeParameter", priority: 105);
                 foreach (var c in tcc.Constraints)
                     CollectAstDeclarationsAndKeywords(c);
                 return;
@@ -593,8 +633,32 @@ internal sealed class SemanticTokenClassifier
 
             case AsExpression asExpr:
                 CollectAstDeclarationsAndKeywords(asExpr.Expression);
-                AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                if (asExpr.AsKeyword.Kind == TokenKind.Dot)
+                    AddToken(asExpr.AsKeyword, "operator", priority: 100);
+                else
+                    AddToken(asExpr.AsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(asExpr.Type);
+                return;
+
+            case IsExpression isExpr:
+                CollectAstDeclarationsAndKeywords(isExpr.Expression);
+                AddToken(isExpr.IsKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                CollectAstDeclarationsAndKeywords(isExpr.Type);
+                if (isExpr.PatternBinding is { } bindTok)
+                    AddToken(bindTok, "variable", priority: 100);
+                return;
+
+            case FromEndExpression fromEnd:
+                AddToken(fromEnd.CaretToken, "operator", priority: 100);
+                CollectAstDeclarationsAndKeywords(fromEnd.Operand);
+                return;
+
+            case RangeExpression range:
+                if (range.Start is not null) CollectAstDeclarationsAndKeywords(range.Start);
+                AddToken(range.DotDotToken, "operator", priority: 100);
+                if (range.End is not null) CollectAstDeclarationsAndKeywords(range.End);
+                if (range.StepDotDotToken is not null) AddToken(range.StepDotDotToken, "operator", priority: 100);
+                if (range.Step is not null) CollectAstDeclarationsAndKeywords(range.Step);
                 return;
 
             case UnaryExpression unary:
@@ -773,6 +837,20 @@ internal sealed class SemanticTokenClassifier
                 AddToken(localLabel.Identifier, "label", ["declaration"], priority: 115);
                 return;
 
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                {
+                    AddToken(br.HashToken, "keyword", priority: 110);
+                    AddToken(br.Keyword, "keyword", priority: 110);
+                    if (br.Condition is not null)
+                        ClassifyConditionalCondition(br.Condition);
+                    foreach (var inner in br.Statements)
+                        CollectAstDeclarationsAndKeywords(inner);
+                }
+                AddToken(condStmt.EndHashToken, "keyword", priority: 110);
+                AddToken(condStmt.EndIfKeyword, "keyword", priority: 110);
+                return;
+
             case LambdaExpression lambda:
                 foreach (var p in lambda.Parameters)
                 {
@@ -792,11 +870,11 @@ internal sealed class SemanticTokenClassifier
                 CollectAstDeclarationsAndKeywords(namedArg.Value);
                 return;
 
-            case IdentifierNameExpression idExpr when idExpr.Identifier.MatchingKind is MatchingKeywordKind.This or MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null:
+            case IdentifierNameExpression idExpr when idExpr.Identifier.MatchingKind is MatchingKeywordKind.This or MatchingKeywordKind.True or MatchingKeywordKind.False:
                 AddToken(idExpr.Identifier, "keyword", priority: 110);
                 return;
 
-            case LiteralExpression litExpr when litExpr.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null:
+            case LiteralExpression litExpr when litExpr.Literal.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False:
                 AddToken(litExpr.Literal, "keyword", priority: 115);
                 return;
 
@@ -857,7 +935,10 @@ internal sealed class SemanticTokenClassifier
             switch (node)
             {
                 case IdentifierNameExpression idExpr:
-                    if (idExpr.Identifier.MatchingKind is not MatchingKeywordKind.This)
+                    if (idExpr.Identifier.MatchingKind is MatchingKeywordKind.This ||
+                        IsContextualPropertyKeyword(idExpr, handle, symbol))
+                        AddToken(idExpr.Identifier, "keyword", priority: 120);
+                    else
                         AddToken(idExpr.Identifier, tokenType, modifiers, priority: 120);
                     break;
 
@@ -915,6 +996,8 @@ internal sealed class SemanticTokenClassifier
                 case ObjectInitializerExpression:
                 case BinaryExpression:
                 case UnaryExpression:
+                case FromEndExpression:
+                case RangeExpression:
                 case AssignmentExpression:
                 case IndexExpression:
                 case GenericIndexExpression:
@@ -979,6 +1062,31 @@ internal sealed class SemanticTokenClassifier
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="idExpr"/> refers to the contextual <c>value</c> setter parameter
+    /// or the contextual <c>field</c> backing field inside a property accessor.
+    /// </summary>
+    private bool IsContextualPropertyKeyword(IdentifierNameExpression idExpr, SymbolHandle handle, Symbol? symbol)
+    {
+        if (idExpr.Identifier.IsEscapedIdentifier)
+            return false;
+
+        return idExpr.Identifier.MatchingKind switch
+        {
+            MatchingKeywordKind.Value when symbol is ParameterSymbol ps &&
+                ps.ContainingSymbol is { } parentH &&
+                context.GetSymbol(parentH) is PropertySymbol prop &&
+                prop.SetterValueParameter == handle => true,
+
+            MatchingKeywordKind.Field when symbol is FieldSymbol fs &&
+                fs.Parent is { } parentH &&
+                context.GetSymbol(parentH) is PropertySymbol prop &&
+                prop.BackingField == handle => true,
+
+            _ => false
+        };
     }
 
     /// <summary> Emits a token for the leaf callee identifier when the callee expression lacks its own tighter symbol binding. </summary>
@@ -1105,12 +1213,10 @@ internal sealed class SemanticTokenClassifier
     {
         string tokenType = handle.Kind switch
         {
-            SymbolKind.Function => "function",
-            SymbolKind.Method => "method",
-            SymbolKind.Type or SymbolKind.NestedType => symbol switch
+            SymbolKind.Function => symbol is FunctionSymbol { IsMethod: true } ? "method" : "function",
+            SymbolKind.Type => symbol switch
             {
                 TypeSymbol t => ClassifyTypeKind(t.TypeKind),
-                NestedTypeSymbol nt => ClassifyTypeKind(nt.TypeKind),
                 _ => "type"
             },
             SymbolKind.GenericParameter => "typeParameter",
@@ -1123,7 +1229,7 @@ internal sealed class SemanticTokenClassifier
             SymbolKind.Field or SymbolKind.Property => "property",
             SymbolKind.EnumVariant => "enumMember",
             SymbolKind.Macro or SymbolKind.ProcMacro => "macro",
-            SymbolKind.Attribute or SymbolKind.NestedAttribute => "decorator",
+            SymbolKind.Attribute => "decorator",
             SymbolKind.Label => "label",
             _ => "variable"
         };
@@ -1141,7 +1247,6 @@ internal sealed class SemanticTokenClassifier
         bool isStatic = symbol switch
         {
             FunctionSymbol f => f.Flags.HasFlag(FunctionFlags.Static),
-            MethodSymbol m => m.Flags.HasFlag(FunctionFlags.Static),
             FieldSymbol fld => fld.Flags.HasFlag(VariableFlags.Static),
             PropertySymbol p => p.Flags.HasFlag(FunctionFlags.Static),
             GlobalVariableSymbol g => g.Flags.HasFlag(VariableFlags.Static),
@@ -1162,13 +1267,13 @@ internal sealed class SemanticTokenClassifier
         return (tokenType, mods);
     }
 
-    /// <summary> Maps a semantic <see cref="Resolution.TypeKind"/> to its semantic token type name. </summary>
-    private static string ClassifyTypeKind(Resolution.TypeKind kind) => kind switch
+    /// <summary> Maps a semantic <see cref="TypeKind"/> to its semantic token type name. </summary>
+    private static string ClassifyTypeKind(TypeKind kind) => kind switch
     {
-        Resolution.TypeKind.Struct => "struct",
-        Resolution.TypeKind.Class => "class",
-        Resolution.TypeKind.Trait => "interface",
-        Resolution.TypeKind.Enum => "enum",
+        TypeKind.Struct => "struct",
+        TypeKind.Class => "class",
+        TypeKind.Trait => "interface",
+        TypeKind.Enum => "enum",
         _ => "type"
     };
 
@@ -1283,8 +1388,8 @@ internal sealed class SemanticTokenClassifier
             if (!ReferenceEquals(token.Source, sourceText))
                 continue;
 
-            EmitCommentTrivia(token.LeadingTrivia);
-            EmitCommentTrivia(token.TrailingTrivia);
+            EmitCommentTrivia(token.GetLeadingTriviaSpan());
+            EmitCommentTrivia(token.GetTrailingTriviaSpan());
 
             if (token.Kind is TokenKind.EndToken or TokenKind.MissingToken or TokenKind.NullToken or TokenKind.BadToken)
                 continue;
@@ -1361,9 +1466,9 @@ internal sealed class SemanticTokenClassifier
     }
 
     /// <summary> Emits <c>comment</c> semantic tokens (with <c>documentation</c> modifier for doc comments) from trivia. </summary>
-    private void EmitCommentTrivia(SyntaxTrivia[]? trivia)
+    private void EmitCommentTrivia(ReadOnlySpan<SyntaxTrivia> trivia)
     {
-        if (trivia is null || trivia.Length == 0)
+        if (trivia.IsEmpty)
             return;
 
         foreach (var tr in trivia)
@@ -1375,8 +1480,8 @@ internal sealed class SemanticTokenClassifier
                 continue;
 
             var text = sourceText.AsSpan(tr.Span);
-            bool isDoc = (tr.Kind is SyntaxTriviaKind.SingleLineComment && text.StartsWith("///")) ||
-                         (tr.Kind is SyntaxTriviaKind.MultiLineComment && text.StartsWith("/**"));
+            bool isDoc = (tr.Kind is SyntaxTriviaKind.SingleLineComment && text.StartsWith("///"u8)) ||
+                         (tr.Kind is SyntaxTriviaKind.MultiLineComment && text.StartsWith("/**"u8));
             AddCandidate(tr.Span, "comment", isDoc ? ["documentation"] : null, priority: 130);
         }
     }
@@ -1454,12 +1559,12 @@ internal sealed class SemanticTokenClassifier
     {
         MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
-        MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or
+        MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or MatchingKeywordKind.Some or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
-        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly => ("modifier", null),
+        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Out => ("modifier", null),
 
         MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
-        MatchingKeywordKind.In or MatchingKeywordKind.Match or MatchingKeywordKind.Return or MatchingKeywordKind.Yield or
+        MatchingKeywordKind.In or MatchingKeywordKind.Is or MatchingKeywordKind.Match or MatchingKeywordKind.Return or MatchingKeywordKind.Yield or
         MatchingKeywordKind.Break or MatchingKeywordKind.Goto or MatchingKeywordKind.Throw or MatchingKeywordKind.Try or
         MatchingKeywordKind.Catch or MatchingKeywordKind.Finally or MatchingKeywordKind.Where or MatchingKeywordKind.With or
         MatchingKeywordKind.As => ("keyword", ControlKeywordModifiers),
@@ -1468,11 +1573,11 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Struct or MatchingKeywordKind.Class or MatchingKeywordKind.Enum or MatchingKeywordKind.Union or
         MatchingKeywordKind.Trait or MatchingKeywordKind.New or MatchingKeywordKind.Macro or MatchingKeywordKind.ProcMacro or MatchingKeywordKind.Nameof or
         MatchingKeywordKind.Operator or MatchingKeywordKind.Prefix or MatchingKeywordKind.Postfix or MatchingKeywordKind.Literal or
-        MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null or MatchingKeywordKind.Default or
+        MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Default or
         MatchingKeywordKind.This or MatchingKeywordKind.Func or MatchingKeywordKind.Let or MatchingKeywordKind.Ref or MatchingKeywordKind.Get or
         MatchingKeywordKind.Set or MatchingKeywordKind.Ext or MatchingKeywordKind.Extension or
         MatchingKeywordKind.Derive or MatchingKeywordKind.Int or MatchingKeywordKind.Float or
-        MatchingKeywordKind.Str => ("keyword", null),
+        MatchingKeywordKind.Str or MatchingKeywordKind.Field or MatchingKeywordKind.Value => ("keyword", null),
 
         _ => (null, null)
     };
@@ -1482,14 +1587,16 @@ internal sealed class SemanticTokenClassifier
         TokenKind.Plus or TokenKind.Minus or TokenKind.Asterisk or TokenKind.ForwardSlash or TokenKind.Percentage or
         TokenKind.Ampersand or TokenKind.VerticalBar or TokenKind.Caret or TokenKind.Tilde or TokenKind.ExclamationMark or
         TokenKind.Equals or TokenKind.LessThanSign or TokenKind.GreaterThanSign or TokenKind.QuestionMark or
-        TokenKind.Colon or TokenKind.ColonColon or TokenKind.DotDotDot or
+        TokenKind.Colon or TokenKind.ColonColon or TokenKind.DotDot or TokenKind.DotDotEquals or TokenKind.DotDotDot or
         TokenKind.EqualsEquals or TokenKind.ExclamationEquals or TokenKind.EqualsGreaterThan or
         TokenKind.LessThanLessThanSigns or TokenKind.GreaterThanGreaterThanSigns or TokenKind.LessThanLessThanLessThanSigns or
         TokenKind.LessThanEquals or TokenKind.GreaterThanEquals or
         TokenKind.AmpersandAmpersand or TokenKind.VerticalBarVerticalBar or
-        TokenKind.PlusPlus or TokenKind.MinusMinus or
         TokenKind.PlusEquals or TokenKind.MinusEquals or TokenKind.AsteriskEquals or
-        TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals or TokenKind.MinusGreaterThan;
+        TokenKind.ForwardSlashEquals or TokenKind.PercentageEquals
+        or TokenKind.AmpersandEquals or TokenKind.VerticalBarEquals or TokenKind.CaretEquals
+        or TokenKind.LessThanLessThanEquals or TokenKind.GreaterThanGreaterThanEquals
+        or TokenKind.MinusGreaterThan;
 
     // --- Stage 6: Split Multiline Spans & Deduplicate Overlaps ---
 

@@ -1,0 +1,111 @@
+namespace Std.Text;
+
+/// <summary>Parses decimal, scientific notation, NaN, and inf floating-point strings.</summary>
+public func ParseFloat64(text: Str&) -> Result<Float64, ParseError>
+{
+    let bytes: UInt8[]& = text as UInt8[]&;
+    let len: NUInt = bytes->Length;
+    if (len == 0)
+        return Result<Float64, ParseError>.Err(ParseError.Empty);
+
+    let mut i: NUInt = 0;
+    let mut neg: Bool = false;
+    if (bytes[0] == 45)
+    {
+        neg = true;
+        i = 1;
+    }
+    else if (bytes[0] == 43)
+    {
+        i = 1;
+    }
+    if (i >= len)
+        return Result<Float64, ParseError>.Err(ParseError.InvalidFormat);
+
+    // Handle "NaN" / "nan" / "inf" / "INF"
+    let rem: NUInt = len - i;
+    if (rem == 3)
+    {
+        let c0: UInt8 = Ascii.ToLower(bytes[i]);
+        let c1: UInt8 = Ascii.ToLower(bytes[i + 1]);
+        let c2: UInt8 = Ascii.ToLower(bytes[i + 2]);
+        if (c0 == 110 && c1 == 97 && c2 == 110)
+            return Result<Float64, ParseError>.Ok(Float64.NaN);
+        if (c0 == 105 && c1 == 110 && c2 == 102)
+            return Result<Float64, ParseError>.Ok(if (neg) { Float64.NegativeInfinity } else { Float64.PositiveInfinity });
+    }
+
+    let mut value: Float64 = 0.0f64;
+    let mut sawDigit: Bool = false;
+
+    while (i < len && Ascii.IsDigit(bytes[i]))
+    {
+        value = (value * 10.0f64) + ((bytes[i] - 48) as Float64);
+        sawDigit = true;
+        i = i + 1;
+    }
+
+    if (i < len && bytes[i] == 46) // '.'
+    {
+        i = i + 1;
+        let mut factor: Float64 = 0.1f64;
+        while (i < len && Ascii.IsDigit(bytes[i]))
+        {
+            value = value + (((bytes[i] - 48) as Float64) * factor);
+            factor = factor * 0.1f64;
+            sawDigit = true;
+            i = i + 1;
+        }
+    }
+
+    if (!sawDigit)
+        return Result<Float64, ParseError>.Err(ParseError.InvalidDigit);
+
+    if (i < len && (bytes[i] == 101 || bytes[i] == 69)) // 'e' / 'E'
+    {
+        i = i + 1;
+        let mut expNeg: Bool = false;
+        if (i < len && bytes[i] == 45)
+        {
+            expNeg = true;
+            i = i + 1;
+        }
+        else if (i < len && bytes[i] == 43)
+        {
+            i = i + 1;
+        }
+        if (i >= len || !Ascii.IsDigit(bytes[i]))
+            return Result<Float64, ParseError>.Err(ParseError.InvalidFormat);
+
+        let mut expVal: Int32 = 0;
+        while (i < len && Ascii.IsDigit(bytes[i]))
+        {
+            expVal = (expVal * 10) + ((bytes[i] - 48) as Int32);
+            i = i + 1;
+        }
+
+        let mut pow10: Float64 = 1.0f64;
+        let mut e: Int32 = 0;
+        while (e < expVal && e < 350)
+        {
+            pow10 = pow10 * 10.0f64;
+            e = e + 1;
+        }
+        value = if (expNeg) { value / pow10 } else { value * pow10 };
+    }
+
+    if (i != len)
+        return Result<Float64, ParseError>.Err(ParseError.InvalidDigit);
+
+    return Result<Float64, ParseError>.Ok(if (neg) { -value } else { value });
+}
+
+public func ParseFloat32(text: Str&) -> Result<Float32, ParseError>
+{
+    let r: Result<Float64, ParseError> = ParseFloat64(text);
+    return match (r)
+    {
+        Ok(v) => Result<Float32, ParseError>.Ok(v as Float32),
+        Err(e) => Result<Float32, ParseError>.Err(e)
+    };
+}

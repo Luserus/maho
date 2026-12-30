@@ -1,0 +1,44 @@
+namespace Std.Runtime.Reflection;
+
+public extension TypeInfo
+{
+    [ReflectsReadOnly]
+    public Name<'m>: Str&'m { get(this&'m) => ReflectionLookupName::<'m>(id); }
+
+    [ReflectsReadOnly]
+    public FullName<'m>: Str&'m { get(this&'m) => ReflectionLookupFullName::<'m>(id); }
+
+    [ReflectsReadOnly]
+    public Namespace<'m>: Str&'m { get(this&'m) => ReflectionLookupNamespace::<'m>(id); }
+
+    [ReflectsReadOnly]
+    public Kind: TypeKind { get(this&) => ReflectionLookupKind(id); }
+
+    [ReflectsReadOnly]
+    public Fields<'m>: FieldInfo<'m>[]&'m { get(this&'m) => ReflectionLookupFields::<'m>(id); }
+
+    [ReflectsReadOnly]
+    public Methods<'m>: FunctionInfo<'m>[]&'m { get(this&'m) => ReflectionLookupMethods::<'m>(id); }
+
+    [ReflectsReadOnly]
+    public func GetField<'m>(this&'m, name: Str&) -> Optional<FieldInfo<'m>>
+    {
+        for (let f in Fields)
+        {
+            if (f.Name.Equals(name))
+                return Optional<FieldInfo<'m>>.Some(f);
+        }
+        return Optional<FieldInfo<'m>>.None;
+    }
+
+    [ReflectsReadOnly]
+    public func GetMethod<'m>(this&'m, name: Str&) -> Optional<FunctionInfo<'m>>
+    {
+        for (let m in Methods)
+        {
+            if (m.Name.Equals(name))
+                return Optional<FunctionInfo<'m>>.Some(m);
+        }
+        return Optional<FunctionInfo<'m>>.None;
+    }
+}

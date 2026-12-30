@@ -32,14 +32,14 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
         reportedSites.Clear();
         int baseUnsafe = ctx.Options.GlobalUnsafeEnabled ? 1 : 0;
 
-        if (callable is FunctionSymbol fn)
+        if (callable is FunctionSymbol fn && fn.IsFreeFunction)
         {
             unsafeDepth = (baseUnsafe > 0 || fn.Flags.HasFlag(FunctionFlags.Unsafe) || fn.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
             CheckFunctionBody(body);
             var ownership = new OwnershipTypeClassifier(ctx);
             AnalyzeBodyUsage(fn.Parameters, fn.LocalVariables, body, checkParams: !fn.Flags.HasFlag(FunctionFlags.Exported), ownership);
         }
-        else if (callable is MethodSymbol method)
+        else if (callable is FunctionSymbol method)
         {
             unsafeDepth = (baseUnsafe > 0 || IsParentUnsafe(method.Parent) || method.Flags.HasFlag(FunctionFlags.Unsafe) || method.Flags.HasFlag(FunctionFlags.UnsafeOnly)) ? 1 : 0;
             CheckFunctionBody(body);
@@ -90,7 +90,6 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
             context.GlobalVariableSymbols.Count +
             context.FieldSymbols.Count +
             context.FunctionSymbols.Count +
-            context.MethodSymbols.Count +
             context.PropertySymbols.Count);
 
         foreach (var tree in context.SyntaxTrees)
@@ -110,12 +109,8 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Field, Target = field });
 
         foreach (var fn in context.FunctionSymbols)
-            if (fn.Syntax is { Body: { } body } && body is not FunctionEmptyBody)
-                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Function, Target = fn });
-
-        foreach (var method in context.MethodSymbols)
-            if (method.Syntax is not null)
-                items.Add(new SafetyWorkItem { Kind = SafetyWorkKind.Method, Target = method });
+            if (fn.Syntax is not null && (fn.Parent is not null || (fn.Syntax.Body is { } body && body is not FunctionEmptyBody)))
+                items.Add(new SafetyWorkItem { Kind = fn.Parent is not null ? SafetyWorkKind.Method : SafetyWorkKind.Function, Target = fn });
 
         foreach (var prop in context.PropertySymbols)
             if (prop.Syntax is not null)
@@ -130,16 +125,21 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
         else
         {
             int diagStart = context.Diagnostics.Count;
+            var profiler = context.Profiler;
             Parallel.For(
                 0,
                 items.Count,
-                () => new SafetyAnalysisPass { context = context },
-                (i, _, worker) =>
+                () => (Worker: new SafetyAnalysisPass { context = context }, AllocStart: profiler is not null ? System.GC.GetAllocatedBytesForCurrentThread() : 0L),
+                (i, _, state) =>
                 {
-                    worker.ProcessSafetyWorkItem(items[i], baseUnsafe);
-                    return worker;
+                    state.Worker.ProcessSafetyWorkItem(items[i], baseUnsafe);
+                    return state;
                 },
-                static _ => { });
+                state =>
+                {
+                    if (profiler is not null)
+                        profiler.RecordWorkerAlloc(System.GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+                });
             context.Diagnostics.SortSince(diagStart);
         }
 
@@ -166,7 +166,8 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 var syntax = constant.Syntax!;
                 currentSource = syntax.GetSource();
                 unsafeDepth = (baseUnsafe > 0 || HasUnsafeModifier(syntax.Modifiers) || IsContainingTypeUnsafe(constant.Parent)) ? 1 : 0;
-                CheckExpression(syntax.Value, isAssignmentLhs: false);
+                if (syntax.Value is { } valExpr)
+                    CheckExpression(valExpr, isAssignmentLhs: false);
                 break;
             }
             case SafetyWorkKind.Global:
@@ -200,7 +201,7 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
             }
             case SafetyWorkKind.Method:
             {
-                var method = (MethodSymbol)item.Target;
+                var method = (FunctionSymbol)item.Target;
                 var syntax = method.Syntax!;
                 currentSource = syntax.GetSource();
                 bool typeUnsafe = IsParentUnsafe(method.Parent);
@@ -266,7 +267,6 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
         return context.GetSymbol(th) switch
         {
             TypeSymbol ts => ts.Flags.HasFlag(TypeFlags.Unsafe),
-            NestedTypeSymbol nts => nts.Flags.HasFlag(TypeFlags.Unsafe),
             ExtensionSymbol ext => ext.Syntax is not null && HasUnsafeModifier(ext.Syntax.Modifiers),
             _ => false
         };
@@ -357,6 +357,10 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 case LocalYieldStatement yieldStmt:
                     CheckExpression(yieldStmt.Expression, isAssignmentLhs: false);
                     break;
+                case LocalConditionalDirectiveStatement condStmt:
+                    foreach (var br in condStmt.Branches)
+                        CheckLocals(br.Statements);
+                    break;
                 // Local functions and local types have their own symbols checked independently
                 case LocalFunctionDeclaration:
                 case LocalTypeDeclaration:
@@ -417,13 +421,38 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
             case CallExpression call:
             {
                 bool handledViaCallee = false;
-                if (context.ResolvedTree.TryGetReference(call, out var callTargetHandle))
+                SymbolHandle callTargetHandle = default;
+                bool hasCallTarget = context.ResolvedTree.TryGetReference(call, out callTargetHandle);
+                if (hasCallTarget)
                 {
                     if (context.ResolvedTree.TryGetReference(call.Callee, out var calleeRef) && calleeRef == callTargetHandle)
                         handledViaCallee = true;
 
                     if (!handledViaCallee && context.GetSymbol(callTargetHandle) is { } targetSym)
                         CheckCallableUnsafeOnly(targetSym, call.GetSpan() ?? default, isAssignmentLhs: false, isOperator: false);
+                }
+                else
+                {
+                    hasCallTarget = context.ResolvedTree.TryGetReference(call.Callee, out callTargetHandle);
+                }
+
+                if (hasCallTarget &&
+                    context.DiscoveredOperators.TryGetIntrinsicFunctionKind(callTargetHandle, out var fnKind) &&
+                    fnKind == IntrinsicFunctionKind.Transmute &&
+                    call.Arguments.Count == 1)
+                {
+                    var (srcType, dstType) = KnownIntrinsics.ResolveTransmuteCallTypes(call, context);
+                    bool hasTypeVar = (srcType.Handle is { } sh && sh.Kind == SymbolKind.GenericParameter) ||
+                                      (dstType.Handle is { } dh && dh.Kind == SymbolKind.GenericParameter) ||
+                                      srcType.Kind == TypeRefKind.Unresolved || dstType.Kind == TypeRefKind.Unresolved;
+                    if (!hasTypeVar && !KnownIntrinsics.IsValidTransmutePair(srcType, dstType, context, out _, out _, out _, out _, out _))
+                    {
+                        context.Diagnostics.ReportInvalidTransmute(
+                            call.GetSpan() ?? default,
+                            srcType.ToDisplayString(context),
+                            dstType.ToDisplayString(context),
+                            currentSource);
+                    }
                 }
 
                 CheckExpression(call.Callee, isAssignmentLhs: false);
@@ -455,7 +484,7 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                     {
                         bool isStaticUnionAccess = access.Expression is TypeAsExpression or TypeExpression ||
                             (context.ResolvedTree.TryGetReference(access.Expression, out var exprSymH) &&
-                             context.GetSymbol(exprSymH) is TypeSymbol or NestedTypeSymbol);
+                             context.GetSymbol(exprSymH) is TypeSymbol);
                         if (!isStaticUnionAccess)
                         {
                             context.Diagnostics.ReportUnsafeOnlyRequiresUnsafeContext(
@@ -515,6 +544,16 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 break;
             }
 
+            case FromEndExpression fromEnd:
+                CheckExpression(fromEnd.Operand, isAssignmentLhs: false);
+                break;
+
+            case RangeExpression range:
+                if (range.Start is not null) CheckExpression(range.Start, isAssignmentLhs: false);
+                if (range.End is not null) CheckExpression(range.End, isAssignmentLhs: false);
+                if (range.Step is not null) CheckExpression(range.Step, isAssignmentLhs: false);
+                break;
+
             case AssignmentExpression assign:
                 CheckExpression(assign.LhsExpression, isAssignmentLhs: true);
                 CheckExpression(assign.RhsExpression, isAssignmentLhs: false);
@@ -568,6 +607,10 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 CheckExpression(asExpr.Expression, isAssignmentLhs: false);
                 break;
             }
+
+            case IsExpression isExpr:
+                CheckExpression(isExpr.Expression, isAssignmentLhs: false);
+                break;
 
             case LiteralExpression lit:
                 if (context.ResolvedTree.TryGetReference(lit, out var litOpHandle) &&
@@ -797,7 +840,7 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
 
         foreach (var implHandle in conformance.MethodMap.Values)
         {
-            if (context.GetSymbol(implHandle) is MethodSymbol implMethod &&
+            if (context.GetSymbol(implHandle) is FunctionSymbol implMethod &&
                 implMethod.Flags.HasFlag(FunctionFlags.UnsafeOnly))
             {
                 var span = node.GetSpan() ?? default;
@@ -830,7 +873,7 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 ReportUnsafeOnlySite(target, fn.Name.Text, span, isOperator ? "operator" : "function", fn.Syntax?.Signature.Identifier.GetSpan(), fn.Syntax?.GetSource());
                 break;
 
-            case MethodSymbol method when method.Flags.HasFlag(FunctionFlags.UnsafeOnly):
+            case FunctionSymbol method when method.Flags.HasFlag(FunctionFlags.UnsafeOnly):
                 ReportUnsafeOnlySite(target, method.Name.Text, span, isOperator ? "operator" : "method", method.Syntax?.Signature.Identifier.GetSpan(), method.Syntax?.GetSource());
                 break;
 
@@ -858,7 +901,7 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
         TextSpan? declSpan,
         SourceText? declSource)
     {
-        var handle = ResolutionContext.GetHandle(target);
+        var handle = ResolutionContext.FindHandleInScope(target);
         if (!reportedSites.Add((span.Start, span.Length, handle)))
             return;
 

@@ -18,13 +18,13 @@ public sealed class AliasAndReferenceCombinationsTests
         public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
         [IntrinsicType("Never")]
         public struct Never;
 
@@ -54,7 +54,7 @@ public sealed class AliasAndReferenceCombinationsTests
         {
             data: uint8[];
             [IntrinsicFunction("Str.<s>")]
-            public literal s(v: str) -> Str&'static;
+            public literal s<v: str> -> Str&'static;
         }
 
         [IntrinsicType("Reference")]
@@ -71,7 +71,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -97,7 +97,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutablePointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -367,7 +367,7 @@ public sealed class AliasAndReferenceCombinationsTests
         var rParam = compilation.Context.GetParameterSymbol(fn.Parameters[0])!;
         var sLocal = Assert.Single(fn.LocalVariables, v => v.Name.Text == "s");
         var container = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Container");
-        var containerHandle = ResolutionContext.GetHandle(container);
+        var containerHandle = ResolutionContext.FindHandleInScope(container);
         var faField = Assert.Single(compilation.Context.FieldSymbols, f => f.Parent == containerHandle && f.Name.ToString() == "fa");
 
         var sAlias = Assert.IsType<AliasSemanticType>(sLocal.Type.SpecialType);
@@ -390,7 +390,7 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.Empty(neverSymbol.BaseTypes);
 
         var structSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
-        var structHandle = ResolutionContext.GetHandle(structSymbol);
+        var structHandle = ResolutionContext.FindHandleInScope(structSymbol);
         Assert.DoesNotContain(neverSymbol.BaseTypes, b => b.Handle == structHandle);
     }
 
@@ -495,7 +495,7 @@ public sealed class AliasAndReferenceCombinationsTests
             {
                 public val: int8;
 
-                public literal u8(b: char)
+                public literal u8<b: char>
                 {
                     let bc: ByteChar = default;
                     return bc;
@@ -514,7 +514,7 @@ public sealed class AliasAndReferenceCombinationsTests
 
         var charSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Char");
         var structSymbol = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
-        var structHandle = ResolutionContext.GetHandle(structSymbol);
+        var structHandle = ResolutionContext.FindHandleInScope(structSymbol);
         Assert.Contains(charSymbol.BaseTypes, b => b.Handle == structHandle);
     }
 
@@ -543,8 +543,8 @@ public sealed class AliasAndReferenceCombinationsTests
         var structSym = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Struct");
         var enumSym = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.ToString() == "Enum");
 
-        var structHandle = ResolutionContext.GetHandle(structSym);
-        var enumHandle = ResolutionContext.GetHandle(enumSym);
+        var structHandle = ResolutionContext.FindHandleInScope(structSym);
+        var enumHandle = ResolutionContext.FindHandleInScope(enumSym);
 
         Assert.Contains(strSym.BaseTypes, b => b.Handle == structHandle);
         Assert.NotNull(sliceSym);
@@ -948,9 +948,9 @@ public sealed class AliasAndReferenceCombinationsTests
 
         var ctx = validComp.Context!;
         var doubleFn = Assert.Single(ctx.FunctionSymbols, f => f.Name.Text == "DoubleAlias");
-        Assert.Equal("func(int32&) -> int32", doubleFn.Type.ToDisplayString(ctx));
+        Assert.Equal("func(&int32) -> int32", doubleFn.Type.ToDisplayString(ctx));
         var mutateFn = Assert.Single(ctx.FunctionSymbols, f => f.Name.Text == "MutatePair");
-        Assert.Equal("func(Pair mut&, int32) -> int32", mutateFn.Type.ToDisplayString(ctx));
+        Assert.Equal("func(mut &Pair, int32) -> int32", mutateFn.Type.ToDisplayString(ctx));
 
         var invalidSource = CompilerTestBed.FullPrelude + """
             public trait Addition<TResult, TRight>
@@ -970,6 +970,7 @@ public sealed class AliasAndReferenceCombinationsTests
             }
 
             public func TakeByAlias(x: &int32) -> int32 { return x + x; }
+            public func TakeByMutAlias(x: mut &int32) -> int32 { x = 1; return x; }
             public func BadWrite(x: &int32) -> () { x = 5; }
             public func BadMove(x: &NoCopy) -> NoCopy { return x; }
             public func BadUnsafe(x: *int32) -> int32 { return x; }
@@ -981,10 +982,11 @@ public sealed class AliasAndReferenceCombinationsTests
                 public func Hit(x: &int32) -> () {}
             }
 
-            public func BadCall() -> int32
+            public func DirectAliasCalls() -> int32
             {
                 let v: int32 = 7;
-                return TakeByAlias(v);
+                let a: int32 = TakeByAlias(v);
+                return a + TakeByMutAlias(v);
             }
             """;
 
@@ -992,7 +994,7 @@ public sealed class AliasAndReferenceCombinationsTests
         Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH2038");
         Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH1005");
         Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH0532");
-        Assert.Contains(invalidComp.Diagnostics, d => d.Code == "MH2004" || d.Code == "MH2005");
+        Assert.DoesNotContain(invalidComp.Diagnostics, d => d.Code is "MH2004" or "MH2005");
         Assert.Equal(2, invalidComp.Diagnostics.Count(d => d.Code == "MH0592"));
     }
 }

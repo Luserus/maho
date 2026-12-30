@@ -45,6 +45,9 @@ public sealed class LlvmIrBuilder
     /// <summary>Appends raw text without indentation or trailing newline.</summary>
     public void Raw(string text) => sb.Append(text);
 
+    /// <summary>Inserts raw text at the specified character index (used to hoist temporary allocas into <c>entry</c>).</summary>
+    public void InsertAt(int index, string text) => sb.Insert(index, text);
+
     /// <summary>Returns the complete emitted LLVM IR text.</summary>
     public override string ToString() => sb.ToString();
 

@@ -183,6 +183,277 @@ public static partial class MiryoCommandLine
         }
     }
 
+    private readonly record struct BatchSessionKey(
+        string MahocPath,
+        string? ServerPath,
+        string? CompilerPackagePath,
+        string ToolchainVersion,
+        string CompilerArgsKey,
+        bool CheckOnly,
+        bool StopAtIl,
+        bool ShowTimings,
+        bool UseColors,
+        bool UseRelativePaths,
+        bool AllowManaged,
+        bool GlobalUnsafeEnabled,
+        bool WarningsAsErrors,
+        string? TargetOS,
+        string? TargetArch,
+        string? Optimization,
+        string DefinesKey)
+    {
+        public static BatchSessionKey Create(
+            string mahocPath,
+            string? serverPath,
+            string? compilerPackagePath,
+            string toolchainVersion,
+            MahoProject project,
+            bool checkOnly,
+            bool stopAtIl,
+            bool showTimings,
+            bool useColors,
+            bool useRelativePaths) => new(
+                mahocPath,
+                serverPath,
+                compilerPackagePath,
+                toolchainVersion,
+                string.Join('\0', project.CompilerArgs),
+                checkOnly,
+                stopAtIl,
+                showTimings,
+                useColors,
+                useRelativePaths,
+                project.AllowManaged,
+                project.GlobalUnsafeEnabled,
+                project.WarningsAsErrors,
+                project.TargetOS,
+                project.TargetArch,
+                project.Optimization,
+                string.Join('\0', project.Defines));
+    }
+
+    private sealed class MahocBatchSession : IDisposable
+    {
+        private readonly NamedPipeServerStream pipe;
+        private readonly Process process;
+        private readonly StreamWriter stdinWriter;
+        private readonly StreamReader pipeReader;
+        private readonly Task<string> stderrTask;
+        private readonly Task readLoop;
+        private readonly object writeLock = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<MahocBatchJobResponse>> pending = new();
+        private int nextJobId;
+        private int disposed;
+
+        private MahocBatchSession(NamedPipeServerStream pipe, Process process, StreamReader pipeReader)
+        {
+            this.pipe = pipe;
+            this.process = process;
+            stdinWriter = process.StandardInput;
+            this.pipeReader = pipeReader;
+            stderrTask = process.StandardError.ReadToEndAsync();
+            readLoop = Task.Run(ReadResponsesLoop);
+        }
+
+        public static MahocBatchSession? TryStart(string mahocPath)
+        {
+            string pipeName = $"miryo-batch-{Guid.NewGuid():N}";
+            var pipe = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            try
+            {
+                var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, ["--batch", $"--result-pipe={pipeName}"]);
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+
+                var proc = Process.Start(psi);
+                if (proc is null)
+                {
+                    pipe.Dispose();
+                    return null;
+                }
+
+                // Drain stdout asynchronously so it can never block the batch process.
+                _ = proc.StandardOutput.ReadToEndAsync();
+
+                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+                Task connect = pipe.WaitForConnectionAsync(cts.Token);
+                Task exit = proc.WaitForExitAsync();
+                if (Task.WhenAny(connect, exit).GetAwaiter().GetResult() == exit)
+                {
+                    proc.Dispose();
+                    pipe.Dispose();
+                    return null;
+                }
+                connect.GetAwaiter().GetResult();
+                var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+                return new MahocBatchSession(pipe, proc, reader);
+            }
+            catch
+            {
+                pipe.Dispose();
+                return null;
+            }
+        }
+
+        private void ReadResponsesLoop()
+        {
+            try
+            {
+                string? line;
+                while ((line = pipeReader.ReadLine()) is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                        continue;
+
+                    var resp = JsonSerializer.Deserialize(line, MiryoCompactJsonContext.Default.MahocBatchJobResponse);
+                    if (resp is not null && pending.TryRemove(resp.Id, out var tcs))
+                        tcs.TrySetResult(resp);
+                }
+            }
+            catch (Exception ex)
+            {
+                FailAllPending(ex);
+                return;
+            }
+
+            FailAllPending(new IOException("mahoc --batch exited unexpectedly before completing all jobs."));
+        }
+
+        private void FailAllPending(Exception ex)
+        {
+            foreach (var kv in pending)
+            {
+                if (pending.TryRemove(kv.Key, out var tcs))
+                    tcs.TrySetException(ex);
+            }
+        }
+
+        public MahocBatchJobResponse Execute(string[] args, string[] sourcePaths)
+        {
+            int id = System.Threading.Interlocked.Increment(ref nextJobId);
+            var tcs = new TaskCompletionSource<MahocBatchJobResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pending[id] = tcs;
+
+            string json = JsonSerializer.Serialize(new MahocBatchJobRequest(id, args, sourcePaths), MiryoCompactJsonContext.Default.MahocBatchJobRequest);
+            try
+            {
+                lock (writeLock)
+                {
+                    stdinWriter.WriteLine(json);
+                    stdinWriter.Flush();
+                }
+            }
+            catch (Exception ex)
+            {
+                pending.TryRemove(id, out _);
+                throw new IOException($"Failed to submit job to mahoc --batch: {ex.Message}", ex);
+            }
+
+            return tcs.Task.GetAwaiter().GetResult();
+        }
+
+        public void Dispose()
+        {
+            if (System.Threading.Interlocked.Exchange(ref disposed, 1) != 0)
+                return;
+
+            try { stdinWriter.Close(); } catch { }
+            try { readLoop.Wait(5000); } catch { }
+            try { process.WaitForExit(5000); } catch { }
+            try { pipeReader.Dispose(); } catch { }
+            try { pipe.Dispose(); } catch { }
+            try { process.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Submits a single isolated project job to a running <see cref="MahocBatchSession"/>.
+    /// </summary>
+    private static ProjectCompilationResult CompileProjectInBatch(
+        MahocBatchSession session,
+        MahoProject project,
+        string outputDir,
+        bool checkOnly,
+        bool stopAtIl,
+        bool showTimings,
+        bool useColors,
+        bool useRelativePaths,
+        string? serverPath,
+        string? compilerPackagePath,
+        IReadOnlyDictionary<string, string>? compiledKeysByProjectFile = null,
+        IReadOnlyDictionary<string, MahoProject>? knownProjects = null,
+        string? emitMetaPath = null,
+        string? emitIlPath = null)
+    {
+        var compileTimer = Stopwatch.StartNew();
+        var mahocArgs = new List<string>
+        {
+            $"--color={(useColors ? "always" : "never")}",
+            $"--diagnostic-paths={(useRelativePaths ? "relative" : "full")}"
+        };
+
+        if (checkOnly)
+            mahocArgs.Add("--check");
+        else if (emitIlPath is not null || stopAtIl)
+            mahocArgs.Add("--emit-il");
+
+        if (emitMetaPath is not null)
+            mahocArgs.Add("--emit-meta");
+
+        if (showTimings)
+            mahocArgs.Add("--profile");
+
+        string effectiveOutputDir = emitMetaPath ?? emitIlPath ?? outputDir;
+        mahocArgs.Add("-o");
+        mahocArgs.Add(effectiveOutputDir);
+
+        AppendProjectCompilerArgs(mahocArgs, project, compiledKeysByProjectFile, knownProjects);
+
+        if (serverPath is not null)
+            mahocArgs.Add($"--server-path={serverPath}");
+
+        if (compilerPackagePath is not null)
+            mahocArgs.Add($"--compiler-package={compilerPackagePath}");
+
+        long argBuildTicks = compileTimer.Elapsed.Ticks;
+        var stepTimer = Stopwatch.StartNew();
+        MahocBatchJobResponse response = session.Execute([.. mahocArgs], [.. project.SourceFiles]);
+        long waitTicks = stepTimer.Elapsed.Ticks;
+        compileTimer.Stop();
+
+        var s = response.Summary;
+        bool laterStagesNotImplemented = s.PipelineError?.Contains("lowering and code-generation", StringComparison.OrdinalIgnoreCase) == true;
+        MiryoProjectTimings? miryoTimings = showTimings
+            ? new MiryoProjectTimings(
+                ConfigTicks: 0,
+                ToolchainTicks: 0,
+                ArgBuildTicks: argBuildTicks,
+                SpawnTicks: 0,
+                WaitForPipeTicks: waitTicks,
+                PipeReadTicks: 0,
+                ExitWaitTicks: 0,
+                ParseResultTicks: 0,
+                WallTicks: compileTimer.Elapsed.Ticks)
+            : null;
+
+        return new ProjectCompilationResult
+        {
+            Success = !s.HasErrors && response.ExitCode == 0,
+            CompileElapsed = TimeSpan.FromTicks(s.ElapsedTicks),
+            ExitCode = response.ExitCode,
+            ErrorCount = s.ErrorCount,
+            WarningCount = s.WarningCount,
+            InfoCount = s.InfoCount,
+            Output = string.Empty,
+            Diagnostics = response.Diagnostics,
+            LaterStagesNotImplemented = laterStagesNotImplemented,
+            CompilationKey = s.CompilationKey,
+            Profile = s.Profile,
+            MiryoTimings = miryoTimings
+        };
+    }
+
     /// <summary>
     /// Invokes <c>mahoc</c> for a single workspace project, streaming source paths via stdin and reading
     /// structured compilation metrics from a named result pipe.
@@ -393,7 +664,11 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, invocation.Arguments);
+        string[] mahocArgs = invocation.Arguments;
+        if (invocation.ProfileMode != MiryoProfileMode.None && !mahocArgs.Contains("--profile", StringComparer.OrdinalIgnoreCase))
+            mahocArgs = [.. mahocArgs, "--profile"];
+
+        var psi = MiryoConfiguration.CreateProcessStartInfo(mahocPath, mahocArgs);
         psi.RedirectStandardOutput = false;
         psi.RedirectStandardError = false;
 
@@ -579,13 +854,10 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        string effectiveVer = hasExplicitCliVersion
-            ? invocation!.TargetVersion
-            : (runProject.ToolchainVersion is not null ? MahoPaths.NormalizeVersion(runProject.ToolchainVersion) : defaultRuntimeVer);
         string baseBinDir = runProject.BinDirectory ?? runWorkspace?.BinDirectory ?? Path.Combine(runProject.ProjectDirectory, "bin");
         string artifactDir = outputDir is not null
             ? Path.GetFullPath(outputDir)
-            : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease, effectiveVer));
+            : Path.Combine(baseBinDir, GetBuildBinSubdir(isRelease));
         string exePath = MiryoNativeLinker.GetArtifactPath(artifactDir, runProject.ProjectName, runProject.Configuration.ArtifactName);
 
         if (!File.Exists(exePath))
@@ -654,6 +926,7 @@ public static partial class MiryoCommandLine
 
         bool stdio = false;
         bool jsonOutput = false;
+        bool applyEdits = false;
         bool showHelp = false;
         var positional = new List<string>();
 
@@ -667,6 +940,9 @@ public static partial class MiryoCommandLine
                     break;
                 case "--json":
                     jsonOutput = true;
+                    break;
+                case "--apply":
+                    applyEdits = true;
                     break;
                 case "-h" or "--help" or "help":
                     showHelp = true;
@@ -706,7 +982,16 @@ public static partial class MiryoCommandLine
             return 0;
         }
 
-        return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, useColors, stdout, stderr);
+        string first = positional[0].ToLowerInvariant();
+        if (first is "shutdown" or "restart")
+        {
+            string? ver = positional.Count >= 2 ? positional[1] : null;
+            return ExecuteServerLifecycle(first, ver, colorMode, stdout, stderr, toolchain);
+        }
+        if (first == "stdio")
+            return RunLspStdioSession(invocation.TargetVersion, mahoHome);
+
+        return ExecuteOneShotLsQuery(invocation.TargetVersion, mahoHome, positional, jsonOutput, applyEdits, useColors, stdout, stderr);
     }
 
     /// <summary> Resolves a source file's project context and prints compact JSON to stdout for <c>server-manager lsp</c>. </summary>
@@ -768,6 +1053,7 @@ public static partial class MiryoCommandLine
         string mahoHome,
         List<string> positional,
         bool jsonOutput,
+        bool applyEdits,
         bool useColors,
         TextWriter stdout,
         TextWriter stderr)
@@ -779,7 +1065,10 @@ public static partial class MiryoCommandLine
             "hover" => "textDocument/hover",
             "definition" or "def" => "textDocument/definition",
             "references" or "refs" => "textDocument/references",
+            "prepare-rename" => "textDocument/prepareRename",
+            "rename" => "textDocument/rename",
             "symbols" or "document-symbols" => "textDocument/documentSymbol",
+            "codelens" or "code-lens" => "textDocument/codeLens",
             "completion" or "completions" => "textDocument/completion",
             "signature" or "signature-help" => "textDocument/signatureHelp",
             "diagnostics" or "check" => "tooling/analyze",
@@ -893,6 +1182,62 @@ public static partial class MiryoCommandLine
         if (lspMethod == "tooling/analyze")
         {
             stdout.WriteLine(JsonSerializer.Serialize(response.Files ?? [], Miryo.Toolchain.MiryoJsonContext.Default.CompilerServerFileResultArray));
+            return 0;
+        }
+
+        if (lspMethod == "textDocument/rename")
+        {
+            if (positional.Count < 5 || string.IsNullOrWhiteSpace(positional[4]))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: 'rename' requires <file> <line> <col> <newName> [--apply].");
+                return 1;
+            }
+            string newName = positional[4];
+            if (response.Result is not { ValueKind: JsonValueKind.Array } arr || arr.GetArrayLength() == 0)
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: no symbol found to rename at {filePath}:{line}:{col}.");
+                return 1;
+            }
+
+            var editsByFile = new Dictionary<string, List<(int Start, int Length)>>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<(string File, int Start, int Length)>();
+            int totalEdits = 0;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (!item.TryGetProperty("filePath", out var fp) || fp.GetString() is not { } fpStr || !item.TryGetProperty("span", out var span))
+                    continue;
+                string full = Path.GetFullPath(fpStr);
+                int start = span.TryGetProperty("start", out var sp) ? sp.GetInt32() : -1;
+                int length = span.TryGetProperty("length", out var lp) ? lp.GetInt32() : -1;
+                if (start < 0 || length < 0 || !seen.Add((full, start, length)))
+                    continue;
+                if (!editsByFile.TryGetValue(full, out var list))
+                {
+                    list = [];
+                    editsByFile[full] = list;
+                }
+                list.Add((start, length));
+                totalEdits++;
+            }
+
+            if (applyEdits)
+            {
+                foreach (var (editFile, edits) in editsByFile)
+                {
+                    string text = File.ReadAllText(editFile);
+                    edits.Sort(static (a, b) => b.Start.CompareTo(a.Start));
+                    foreach (var (start, length) in edits)
+                    {
+                        if (start >= 0 && start + length <= text.Length)
+                            text = string.Concat(text.AsSpan(0, start), newName, text.AsSpan(start + length));
+                    }
+                    File.WriteAllText(editFile, text);
+                }
+                stdout.WriteLine($"renamed {totalEdits} occurrence(s) across {editsByFile.Count} file(s) to '{newName}'.");
+                return 0;
+            }
+
+            stdout.WriteLine(JsonSerializer.Serialize(response.Result.Value, Miryo.Toolchain.MiryoJsonContext.Default.JsonElement));
             return 0;
         }
 
@@ -1132,23 +1477,31 @@ public static partial class MiryoCommandLine
     /// <summary> Writes CLI usage information for <c>miryo ls</c> to <paramref name="writer"/>. </summary>
     private static void PrintLsUsage(TextWriter writer)
     {
-        writer.WriteLine("Usage: miryo ls [--stdio | <query> <file> [line column]] [options]");
+        writer.WriteLine("Usage: miryo ls [--stdio | stdio | shutdown | restart | <query> <file> [line col [args]]] [options]");
         writer.WriteLine();
-        writer.WriteLine("Modes:");
-        writer.WriteLine("  --stdio                          Run LSP 3.17 JSON-RPC 2.0 server over stdin/stdout (routed through maho-server)");
-        writer.WriteLine("  semantic-tokens <file>           Emit semantic highlighting tokens for <file>");
-        writer.WriteLine("  hover <file> <line> <col>        Inspect symbol hover details at 1-based position");
-        writer.WriteLine("  definition <file> <line> <col>   Resolve go-to-definition location");
-        writer.WriteLine("  references <file> <line> <col>   Find all symbol references across the project");
-        writer.WriteLine("  symbols <file>                   List hierarchical document outline symbols");
-        writer.WriteLine("  completion <file> <line> <col>   List completions at position");
-        writer.WriteLine("  signature <file> <line> <col>    Inspect call signature help at position");
-        writer.WriteLine("  diagnostics <file>               Emit project diagnostics as JSON");
+        writer.WriteLine("Server lifecycle:");
+        writer.WriteLine("  --stdio, stdio                        Run LSP 3.17 JSON-RPC 2.0 server over stdin/stdout");
+        writer.WriteLine("  shutdown [version]                    Stop all language/compiler daemons owned by this user");
+        writer.WriteLine("  restart [version]                     Restart language/compiler daemon(s) from the current executable");
+        writer.WriteLine();
+        writer.WriteLine("Queries & refactoring:");
+        writer.WriteLine("  semantic-tokens <file>                Emit semantic highlighting tokens for <file>");
+        writer.WriteLine("  hover <file> <line> <col>             Inspect symbol hover details at 1-based position");
+        writer.WriteLine("  definition|def <file> <line> <col>    Resolve go-to-definition location");
+        writer.WriteLine("  references|refs <file> <line> <col>   Find all symbol references across the project");
+        writer.WriteLine("  symbols <file>                        List hierarchical document outline symbols");
+        writer.WriteLine("  codelens <file>                       List CodeLens reference summaries for <file>");
+        writer.WriteLine("  completion <file> <line> <col>        List completions at position");
+        writer.WriteLine("  signature <file> <line> <col>         Inspect call signature help at position");
+        writer.WriteLine("  prepare-rename <file> <line> <col>    Check if symbol at position is renameable and return its span");
+        writer.WriteLine("  rename <file> <line> <col> <newName>  Preview rename edits (pass --apply to write changes to disk)");
+        writer.WriteLine("  diagnostics|check <file>              Emit project diagnostics as JSON");
         writer.WriteLine();
         writer.WriteLine("Options:");
-        writer.WriteLine("  --json                           Force JSON formatted output");
-        writer.WriteLine("  --color[=<mode>]                 Control ANSI colored output (auto, always, never)");
-        writer.WriteLine("  -h, --help                       Show this help text");
+        writer.WriteLine("  --apply                               Apply edits for 'rename' directly to disk");
+        writer.WriteLine("  --json                                Force JSON formatted output");
+        writer.WriteLine("  --color[=<mode>]                      Control ANSI colored output (auto, always, never)");
+        writer.WriteLine("  -h, --help                            Show this help text");
     }
 
     /// <summary>
@@ -2747,7 +3100,7 @@ public static partial class MiryoCommandLine
             stdout.WriteLine(EnvironmentUpdater.ConfigureMiryoEnvironment(miryoHomeRoot, remove: true, homeDirOverride: homeDirOverride));
 
         // Always remove the Maho toolchain managed under ~/.miryo (maho/ + Maho shims) without asking separately.
-        if (Directory.Exists(Path.Combine(miryoHomeRoot, "maho")))
+        if (Directory.Exists(Path.Combine(miryoHomeRoot, "maho")) || Directory.Exists(Path.Combine(miryoHomeRoot, "shims")))
         {
             var sdkClean = MiryoBootstrap.CleanupSdkDirectory(miryoHomeRoot);
             if (sdkClean.RemovedPaths.Count > 0)

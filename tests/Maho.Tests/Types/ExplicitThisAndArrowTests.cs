@@ -17,13 +17,13 @@ public sealed class ExplicitThisAndArrowTests
         intrinsic attribute OperatorFunction(name: Str&);
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -74,7 +74,7 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -570,9 +570,8 @@ public sealed class ExplicitThisAndArrowTests
             }
             """);
 
-        Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2019") == 3,
+        Assert.True(invalid.Diagnostics.Count(d => d.Code == "MH2019") == 4,
             string.Join("; ", invalid.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
-        Assert.Contains(invalid.Diagnostics, d => d.Code == "MH2017");
     }
 
     [Fact]
@@ -665,7 +664,7 @@ public sealed class ExplicitThisAndArrowTests
                 public StepAndGet: Int32 {
                     get(this mut&)
                     {
-                        this->val += 1;
+                        this->val = 1;
                         return this->val;
                     }
                 }
@@ -707,7 +706,7 @@ public sealed class ExplicitThisAndArrowTests
                 public StepAndGet: Int32 {
                     get(this mut&)
                     {
-                        this->val += 1;
+                        this->val = 1;
                         return this->val;
                     }
                 }

@@ -7,6 +7,7 @@ using Miryo;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class LanguageServerTests
 {
     private static string GetIntegrationDemoMainPath() =>
@@ -135,6 +136,7 @@ public sealed class LanguageServerTests
                 var tokenModifiers = legend.GetProperty("tokenModifiers").EnumerateArray().Select(e => e.GetString()!).ToArray();
                 Assert.Equal(SemanticTokensEncoder.TokenTypes, tokenTypes);
                 Assert.Equal(SemanticTokensEncoder.TokenModifiers, tokenModifiers);
+                Assert.Equal("utf-16", caps.GetProperty("positionEncoding").GetString());
                 Assert.False(caps.GetProperty("codeLensProvider").GetProperty("resolveProvider").GetBoolean());
             }
 
@@ -456,6 +458,51 @@ public sealed class LanguageServerTests
     /// <summary>
     /// Simple in-memory blocking byte stream for in-process LSP JSON-RPC testing without external OS pipes.
     /// </summary>
+    [Theory]
+    [InlineData(new[] { "utf-16" }, "utf-16")]
+    [InlineData(new[] { "utf-8", "utf-16" }, "utf-8")]
+    [InlineData(new[] { "utf-16", "utf-8" }, "utf-8")]
+    public async Task LspStdioHost_NegotiatesPositionEncoding(string[] clientEncodings, string expected)
+    {
+        using var clientToServer = new BlockingPipeStream();
+        using var serverToClient = new BlockingPipeStream();
+
+        var host = new LspStdioHost("0.3", mahoHome: null, _ => null, clientToServer, serverToClient);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task<int> hostTask = Task.Run(() => host.RunAsync(cts.Token), cts.Token);
+        var client = new LspTransport(serverToClient, clientToServer);
+
+        try
+        {
+            await WriteJsonAsync(client, new
+            {
+                jsonrpc = "2.0",
+                id = 1,
+                method = "initialize",
+                @params = new
+                {
+                    capabilities = new
+                    {
+                        general = new { positionEncodings = clientEncodings }
+                    }
+                }
+            }, cts.Token);
+
+            using var initResp = await ReadUntilMethodOrIdAsync(client, expectedId: 1, null, cts.Token);
+            var caps = initResp.RootElement.GetProperty("result").GetProperty("capabilities");
+            Assert.Equal(expected, caps.GetProperty("positionEncoding").GetString());
+
+            await WriteJsonAsync(client, new { jsonrpc = "2.0", id = 2, method = "shutdown" }, cts.Token);
+            using var _ = await ReadUntilMethodOrIdAsync(client, expectedId: 2, null, cts.Token);
+            await WriteJsonAsync(client, new { jsonrpc = "2.0", method = "exit" }, cts.Token);
+            Assert.Equal(0, await hostTask);
+        }
+        finally
+        {
+            cts.Cancel();
+        }
+    }
+
     private sealed class BlockingPipeStream : Stream
     {
         private readonly BlockingCollection<byte[]> chunks = new();

@@ -27,25 +27,25 @@ public sealed class ConstantFoldingTests
         }
 
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
 
         [IntrinsicType("Int16")]
-        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16(v: int); }
+        public struct int16 { [IntrinsicFunction("Int16.<i16>")] public literal i16<v: int>; }
 
         [IntrinsicType("UInt16")]
-        public struct uint16 { [IntrinsicFunction("UInt16.<u16>")] public literal u16(v: int); }
+        public struct uint16 { [IntrinsicFunction("UInt16.<u16>")] public literal u16<v: int>; }
 
         [IntrinsicType("Int64")]
-        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64(v: int); }
+        public struct int64 { [IntrinsicFunction("Int64.<i64>")] public literal i64<v: int>; }
 
         [IntrinsicType("UInt64")]
-        public struct uint64 { [IntrinsicFunction("UInt64.<u64>")] public literal u64(v: int); }
+        public struct uint64 { [IntrinsicFunction("UInt64.<u64>")] public literal u64<v: int>; }
 
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
 
         [IntrinsicType("Slice")]
         public struct Slice<T, D : int = 1>;
@@ -97,7 +97,7 @@ public sealed class ConstantFoldingTests
         public struct Str
         {
             public data: uint8[];
-            [IntrinsicFunction("Str.<s>")] public literal s(v: str) -> Str&'static;
+            [IntrinsicFunction("Str.<s>")] public literal s<v: str> -> Str&'static;
         }
 
         public extension Str& : Add<Str&>, Eq<Str&>
@@ -136,7 +136,7 @@ public sealed class ConstantFoldingTests
             [IntrinsicFunction("Int32.LessThanOrEqual(Int32, Int32)")] func Le.Le(this, r: int32) -> bool;
             [IntrinsicFunction("Int32.GreaterThan(Int32, Int32)")] func Gt.Gt(this, r: int32) -> bool;
             [IntrinsicFunction("Int32.GreaterThanOrEqual(Int32, Int32)")] func Ge.Ge(this, r: int32) -> bool;
-            [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int);
+            [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>;
         }
 
         [IntrinsicType("Never")]

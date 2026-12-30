@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Assignment clause that pairs an assignment operator with its initializer expression. </summary>
-internal sealed class AssignmentClause : SyntaxNode
+internal sealed class AssignmentClause : CompositeSyntaxNode
 {
     /// <summary> Assignment operator token. </summary>
     public Token AssignmentOperator { get; }

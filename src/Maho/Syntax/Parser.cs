@@ -67,22 +67,27 @@ internal sealed partial class Parser
         ("::", TokenKind.ColonColon),
         ("<<<", TokenKind.LessThanLessThanLessThanSigns),
         ("...", TokenKind.DotDotDot),
+        ("..=", TokenKind.DotDotEquals),
+        ("..", TokenKind.DotDot),
         ("==", TokenKind.EqualsEquals),
         ("!=", TokenKind.ExclamationEquals),
         ("=>", TokenKind.EqualsGreaterThan),
+        ("<<=", TokenKind.LessThanLessThanEquals),
+        (">>=", TokenKind.GreaterThanGreaterThanEquals),
         ("<<", TokenKind.LessThanLessThanSigns),
         (">>", TokenKind.GreaterThanGreaterThanSigns),
         ("<=", TokenKind.LessThanEquals),
         (">=", TokenKind.GreaterThanEquals),
         ("&&", TokenKind.AmpersandAmpersand),
         ("||", TokenKind.VerticalBarVerticalBar),
-        ("++", TokenKind.PlusPlus),
-        ("--", TokenKind.MinusMinus),
         ("+=", TokenKind.PlusEquals),
         ("-=", TokenKind.MinusEquals),
         ("*=", TokenKind.AsteriskEquals),
         ("/=", TokenKind.ForwardSlashEquals),
         ("%=", TokenKind.PercentageEquals),
+        ("&=", TokenKind.AmpersandEquals),
+        ("|=", TokenKind.VerticalBarEquals),
+        ("^=", TokenKind.CaretEquals),
         ("->", TokenKind.MinusGreaterThan),
         ("+", TokenKind.Plus),
         ("-", TokenKind.Minus),
@@ -117,10 +122,6 @@ internal sealed partial class Parser
         { TokenKind.VerticalBarVerticalBar, new OperatorEntry(TokenKind.VerticalBarVerticalBar, OperatorRole.Infix, 20, 21) },
         { TokenKind.Equals, new OperatorEntry(TokenKind.Equals, OperatorRole.Infix, 10, 9) }, // Right associative
 
-        // NEW: Increment/decrement (prefix + postfix)
-        { TokenKind.PlusPlus, new OperatorEntry(TokenKind.PlusPlus, OperatorRole.Prefix | OperatorRole.Postfix, 85, 86) },
-        { TokenKind.MinusMinus, new OperatorEntry(TokenKind.MinusMinus, OperatorRole.Prefix | OperatorRole.Postfix, 85, 86) },
-
         // NEW: Prefix-only unary operators
         { TokenKind.ExclamationMark, new OperatorEntry(TokenKind.ExclamationMark, OperatorRole.Prefix | OperatorRole.Postfix, 85, 86) },
         { TokenKind.Tilde, new OperatorEntry(TokenKind.Tilde, OperatorRole.Prefix, 85, 86) },
@@ -131,7 +132,9 @@ internal sealed partial class Parser
         // NEW: Bitwise operators
         { TokenKind.Ampersand, new OperatorEntry(TokenKind.Ampersand, OperatorRole.Prefix | OperatorRole.Infix, 50, 51) },
         { TokenKind.VerticalBar, new OperatorEntry(TokenKind.VerticalBar, OperatorRole.Infix, 45, 46) },
-        { TokenKind.Caret, new OperatorEntry(TokenKind.Caret, OperatorRole.Infix, 48, 49) },
+        { TokenKind.Caret, new OperatorEntry(TokenKind.Caret, OperatorRole.Prefix | OperatorRole.Infix, 48, 49, prefixBp: 85) },
+        { TokenKind.DotDot, new OperatorEntry(TokenKind.DotDot, OperatorRole.Prefix | OperatorRole.Infix | OperatorRole.Postfix, 42, 43, prefixBp: 43) },
+        { TokenKind.DotDotEquals, new OperatorEntry(TokenKind.DotDotEquals, OperatorRole.Prefix | OperatorRole.Infix, 42, 43, prefixBp: 43) },
 
         // NEW: Shift operators
         { TokenKind.LessThanLessThanSigns, new OperatorEntry(TokenKind.LessThanLessThanSigns, OperatorRole.Infix, 55, 56) },
@@ -146,6 +149,11 @@ internal sealed partial class Parser
         { TokenKind.AsteriskEquals, new OperatorEntry(TokenKind.AsteriskEquals, OperatorRole.Infix, 10, 9) },
         { TokenKind.ForwardSlashEquals, new OperatorEntry(TokenKind.ForwardSlashEquals, OperatorRole.Infix, 10, 9) },
         { TokenKind.PercentageEquals, new OperatorEntry(TokenKind.PercentageEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.AmpersandEquals, new OperatorEntry(TokenKind.AmpersandEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.VerticalBarEquals, new OperatorEntry(TokenKind.VerticalBarEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.CaretEquals, new OperatorEntry(TokenKind.CaretEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.LessThanLessThanEquals, new OperatorEntry(TokenKind.LessThanLessThanEquals, OperatorRole.Infix, 10, 9) },
+        { TokenKind.GreaterThanGreaterThanEquals, new OperatorEntry(TokenKind.GreaterThanGreaterThanEquals, OperatorRole.Infix, 10, 9) },
     };
 
     private static readonly OperatorTrieNode operatorTrie;
@@ -203,7 +211,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Throw
         and not MatchingKeywordKind.Try and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
         and not MatchingKeywordKind.True and not MatchingKeywordKind.False
-        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.This and not MatchingKeywordKind.Self
+        and not MatchingKeywordKind.Default and not MatchingKeywordKind.This and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Trait
@@ -225,7 +233,7 @@ internal sealed partial class Parser
         and not MatchingKeywordKind.Throw
         and not MatchingKeywordKind.Try and not MatchingKeywordKind.Catch and not MatchingKeywordKind.Finally
         and not MatchingKeywordKind.True and not MatchingKeywordKind.False
-        and not MatchingKeywordKind.Null and not MatchingKeywordKind.Default and not MatchingKeywordKind.Self
+        and not MatchingKeywordKind.Default and not MatchingKeywordKind.Self
         and not MatchingKeywordKind.Func
         and not MatchingKeywordKind.Struct and not MatchingKeywordKind.Class
         and not MatchingKeywordKind.Enum and not MatchingKeywordKind.Union and not MatchingKeywordKind.Trait
@@ -865,8 +873,18 @@ internal sealed partial class Parser
     /// <summary>Parses either a type argument, a <c>Type as Trait</c> conformance argument, or a compile-time expression argument.</summary>
     private TypeSyntax ParseGenericArgument()
     {
-        if (IsLiteralTokenKind(CurrentToken.Kind))
+        if (IsLiteralTokenKind(CurrentToken.Kind) || CurrentToken.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False)
             return new LiteralGenericArgument(new LiteralExpression(Consume()));
+
+        if (CurrentToken.Kind is TokenKind.Minus &&
+            Peek().Kind is TokenKind.Integer or TokenKind.Float or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat)
+        {
+            var minusTok = Consume();
+            var litTok = Consume();
+            var combinedSpan = new TextSpan(minusTok.Span.Start, litTok.Span.End - minusTok.Span.Start);
+            var negTok = Token.Create(litTok.Source, combinedSpan, litTok.Kind, minusTok.LeadingTrivia, litTok.TrailingTrivia, litTok.MatchingKind, "-" + litTok.Value, litTok.IsEscapedIdentifier);
+            return new LiteralGenericArgument(new LiteralExpression(negTok));
+        }
 
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && Peek().Kind is TokenKind.LeftBrace)
             return new ConstGenericArgument(ParseConstExpression());
@@ -916,7 +934,7 @@ internal sealed partial class Parser
         }
 
         var tokenSource = token.Source ?? fallbackText;
-        if ((uint)token.Span.Start >= (uint)tokenSource.Length || !currentNode.Next.TryGetValue(tokenSource[token.Span.Start], out var matched))
+        if ((uint)token.Span.Start >= (uint)tokenSource.Length || !currentNode.Next.TryGetValue((char)tokenSource[token.Span.Start], out var matched))
             return false;
 
         nextNode = matched;
@@ -945,8 +963,8 @@ internal sealed partial class Parser
 
             if (prevToken is not null && ((prevToken.Source ?? text) != tokenSource ||
                                           prevToken.Span.End != token.Span.Start ||
-                                          prevToken.TrailingTrivia.Length > 0 ||
-                                          token.LeadingTrivia.Length > 0))
+                                          prevToken.HasTrailingTrivia ||
+                                          token.HasLeadingTrivia))
                 break; // trivia or source boundary between operator characters
 
             if (!TryStepOperatorTrie(token, text, node, out node))
@@ -981,7 +999,7 @@ internal sealed partial class Parser
 
         Token last = token;
 
-        return new Token(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first.LeadingTrivia, last.TrailingTrivia);
+        return Token.CreateMerged(first.Source ?? text, new TextSpan(first.Span.Start, last.Span.End - first.Span.Start), kind, first, last);
     }
 
     /// <summary> Parses a top-level statement, reporting a diagnostic when top-level statements are not enabled by a pragma. </summary>

@@ -1,0 +1,39 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Reusable generation-counted barrier synchronizing a fixed number of participants.
+public struct Barrier
+{
+    internal target: UInt32;
+    internal count: AtomicUInt32;
+    internal generation: AtomicUInt32;
+
+    public func New(parties: UInt32) -> Barrier
+    {
+        return new Barrier
+        {
+            target = if (parties == 0) { 1 } else { parties },
+            count = AtomicUInt32.New(0),
+            generation = AtomicUInt32.New(0)
+        };
+    }
+
+    public func Wait(this mut&) -> Bool
+    {
+        let gen: UInt32 = this->generation.Load(MemoryOrder.Acquire);
+        let arrived: UInt32 = this->count.FetchAdd(1, MemoryOrder.AcqRel) + 1;
+        if (arrived >= this->target)
+        {
+            this->count.Store(0, MemoryOrder.Relaxed);
+            let _g: UInt32 = this->generation.FetchAdd(1, MemoryOrder.Release);
+            return true;
+        }
+        while (this->generation.Load(MemoryOrder.Acquire) == gen)
+        {
+            Thread.Yield();
+        }
+        return false;
+    }
+}
+

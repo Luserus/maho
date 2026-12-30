@@ -73,7 +73,7 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -463,7 +463,7 @@ public sealed class IndirectMemberAccessTests
 
             public const func ReadVal() -> Int32
             {
-                let h: Holder = Holder { inner = Inner { val = 42 } };
+                let h: Holder = new Holder { inner = new Inner { val = 42 } };
                 return h.val;
             }
 

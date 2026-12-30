@@ -1,0 +1,160 @@
+namespace Std.Runtime;
+
+// Controls how a spawned child process connects its standard I/O stream.
+public enum StdioMode with UInt32
+{
+    Inherit = 0,
+    Null = 1,
+    Piped = 2
+}
+
+// Low-level current-process control and inspection utilities.
+public struct Process
+{
+    [Inline(InlineMode.Never)]
+    public func Exit(code: Int32) -> Never
+    {
+        unsafe { SysExit(code); }
+    }
+
+    [Inline(InlineMode.Never)]
+    public func Abort() -> Never
+    {
+        unsafe { SysAbort(); }
+    }
+
+    [Inline(InlineMode.Aggressive)]
+    public func Id() -> UInt64
+    {
+        unsafe { return SysProcessId(); }
+    }
+
+    public func CurrentDirRaw(outBuf: UInt8[] mut&) -> Result<NUInt, SysError>
+    {
+        unsafe
+        {
+            let mut n: NUInt = 0;
+            let err: SysError = SysCurrentDir(outBuf as UInt8 mut*, outBuf->Length, (&n) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<NUInt, SysError>.Ok(n),
+                _ => Result<NUInt, SysError>.Err(err)
+            };
+        }
+    }
+
+    public func SetCurrentDir(path: Str&) -> Result<(), SysError>
+    {
+        let bytes: UInt8[]& = path as UInt8[]&;
+        unsafe
+        {
+            let err: SysError = SysSetCurrentDir(bytes as UInt8*, bytes->Length);
+            return match (err)
+            {
+                Ok => Result<(), SysError>.Ok(()),
+                _ => Result<(), SysError>.Err(err)
+            };
+        }
+    }
+
+    public func IsTerminal(kind: StreamKind) -> Bool
+    {
+        unsafe
+        {
+            let mut h: NUInt = 0;
+            let err: SysError = SysStdHandle(kind, (&h) as NUInt mut*);
+            return match (err)
+            {
+                Ok =>
+                {
+                    let mut isTty: Bool = false;
+                    let _tErr: SysError = SysIsTerminal(h, (&isTty) as Bool mut*);
+                    isTty
+                },
+                _ => false
+            };
+        }
+    }
+
+    public func Pipe() -> Result<(NUInt, NUInt), SysError>
+    {
+        unsafe
+        {
+            let mut r: NUInt = 0;
+            let mut w: NUInt = 0;
+            let err: SysError = SysPipe((&r) as NUInt mut*, (&w) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<(NUInt, NUInt), SysError>.Ok((r, w)),
+                _ => Result<(NUInt, NUInt), SysError>.Err(err)
+            };
+        }
+    }
+
+    public func Wait(processHandle: NUInt) -> Result<Int32, SysError>
+    {
+        unsafe
+        {
+            let mut code: Int32 = 0;
+            let err: SysError = SysProcessWait(processHandle, (&code) as Int32 mut*);
+            return match (err)
+            {
+                Ok => Result<Int32, SysError>.Ok(code),
+                _ => Result<Int32, SysError>.Err(err)
+            };
+        }
+    }
+
+    public func Kill(processHandle: NUInt) -> Result<(), SysError>
+    {
+        unsafe
+        {
+            let err: SysError = SysProcessKill(processHandle);
+            return match (err)
+            {
+                Ok => Result<(), SysError>.Ok(()),
+                _ => Result<(), SysError>.Err(err)
+            };
+        }
+    }
+
+    public func TryWait(processHandle: NUInt) -> Result<Optional<Int32>, SysError>
+    {
+        unsafe
+        {
+            let mut exited: Bool = false;
+            let mut code: Int32 = 0;
+            let err: SysError = SysProcessTryWait(processHandle, (&exited) as Bool mut*, (&code) as Int32 mut*);
+            return match (err)
+            {
+                Ok => if (exited) { Result<Optional<Int32>, SysError>.Ok(Optional<Int32>.Some(code)) } else { Result<Optional<Int32>, SysError>.Ok(Optional<Int32>.None) },
+                _ => Result<Optional<Int32>, SysError>.Err(err)
+            };
+        }
+    }
+
+    public func CurrentExePathRaw(outBuf: UInt8[] mut&) -> Result<NUInt, SysError>
+    {
+        unsafe
+        {
+            let mut n: NUInt = 0;
+            let err: SysError = SysCurrentExePath(outBuf as UInt8 mut*, outBuf->Length, (&n) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<NUInt, SysError>.Ok(n),
+                _ => Result<NUInt, SysError>.Err(err)
+            };
+        }
+    }
+
+    public unsafeonly func SpawnRaw(config: SysSpawnConfig*) -> Result<NUInt, SysError>
+    {
+        let mut pid: NUInt = 0;
+        let err: SysError = SysProcessSpawn(config, (&pid) as NUInt mut*);
+        return match (err)
+        {
+            Ok => Result<NUInt, SysError>.Ok(pid),
+            _ => Result<NUInt, SysError>.Err(err)
+        };
+    }
+}

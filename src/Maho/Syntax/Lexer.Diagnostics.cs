@@ -6,9 +6,19 @@ namespace Maho.Syntax;
 /// <summary> Diagnostic helpers for lexer recovery and invalid-token reporting. </summary>
 internal sealed partial class Lexer
 {
-    /// <summary> Reports one invalid token and preserves its original source slice. </summary>
-    private void ReportBadToken(int start) =>
-        diagnostics.ReportBadToken(new TextSpan(start, 1), DiagnosticText.SourceSpan(text, new TextSpan(start, 1)));
+    /// <summary> Reports one invalid token and preserves its original source byte slice. </summary>
+    private void ReportBadToken(int start, int length = 1)
+    {
+        var span = new TextSpan(start, length);
+        diagnostics.ReportBadToken(span, DiagnosticText.SourceSpan(text, span));
+    }
+
+    /// <summary> Reports an invalid UTF-8 byte sequence at <paramref name="start"/>. </summary>
+    private void ReportInvalidUtf8(int start, int length)
+    {
+        var span = new TextSpan(start, length);
+        diagnostics.ReportBadToken(span, DiagnosticText.SourceSpan(text, span));
+    }
 
     /// <summary> Reports unterminated string and character literals using the current token kind. </summary>
     private void ReportUnterminatedLiteral(int start, TokenKind tokenKind)

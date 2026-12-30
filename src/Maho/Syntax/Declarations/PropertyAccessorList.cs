@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Brace-delimited property body containing one or more accessors. </summary>
-internal sealed class PropertyAccessorList : SyntaxNode
+internal sealed class PropertyAccessorList : CompositeSyntaxNode
 {
     /// <summary> Opening brace token. </summary>
     public Token OpenBrace { get; }

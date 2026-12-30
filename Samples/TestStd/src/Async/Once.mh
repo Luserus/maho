@@ -1,0 +1,40 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Ensures a one-time initialization step executes at most once across callers.
+// State: 0 = incomplete, 1 = running, 2 = complete.
+public struct Once
+{
+    internal state: AtomicUInt32;
+
+    public func New() -> Once
+    {
+        return new Once { state = AtomicUInt32.New(0) };
+    }
+
+    public func IsCompleted(this&) -> Bool => this->state.Load(MemoryOrder.Acquire) == 2;
+
+    public func Begin(this mut&) -> Bool
+    {
+        let mut exp: UInt32 = 0;
+        unsafe
+        {
+            if (this->state.CompareExchange(&mut exp, 1, MemoryOrder.Acquire, MemoryOrder.Relaxed))
+            {
+                return true;
+            }
+        }
+        while (this->state.Load(MemoryOrder.Acquire) == 1)
+        {
+            Thread.Yield();
+        }
+        return false;
+    }
+
+    public func Complete(this mut&) -> ()
+    {
+        this->state.Store(2, MemoryOrder.Release);
+    }
+}
+

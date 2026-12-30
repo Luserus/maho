@@ -40,7 +40,7 @@ public class ToolingQueryTests : IDisposable
 
         var comp = MahoCompiler.AnalyzeFiles([preludePath, srcPath]);
         if (comp.HasErrors)
-            Assert.Fail(string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code} at {d.SourcePath}:{d.Span.StartLocation.Line}: {d.Message}")));
+            Assert.Fail(string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code} at {d.SourcePath}:{d.Span.StartLocation.Line}: {d.Message}")));
         var model = comp.GetSemanticModel(srcPath);
         return (comp, model!, srcPath);
     }
@@ -127,9 +127,9 @@ public class ToolingQueryTests : IDisposable
         // Position on 'Multiply' definition (Line 1, Col 7)
         var refs = model.FindReferences(1, 7, includeDeclaration: true);
         Assert.True(refs.Count >= 3); // Declaration + 2 callers
-        Assert.Contains(refs, r => r.IsDeclaration);
-        Assert.Contains(refs, r => !r.IsDeclaration && r.Span.StartLocation.Line == 8);
-        Assert.Contains(refs, r => !r.IsDeclaration && r.Span.StartLocation.Line == 13);
+        Assert.Contains(refs, static r => r.IsDeclaration);
+        Assert.Contains(refs, static r => !r.IsDeclaration && r.Span.StartLocation.Line == 8);
+        Assert.Contains(refs, static r => !r.IsDeclaration && r.Span.StartLocation.Line == 13);
     }
 
     [Fact]
@@ -180,14 +180,14 @@ public class ToolingQueryTests : IDisposable
         var symbols = model.GetDocumentSymbols();
         Assert.NotEmpty(symbols);
 
-        var structSym = Assert.Single(symbols, s => s.Name == "Vector2");
+        var structSym = Assert.Single(symbols, static s => s.Name == "Vector2");
         Assert.Equal("struct", structSym.Kind);
         Assert.NotNull(structSym.Children);
-        Assert.Contains(structSym.Children, c => c.Name == "X" && c.Kind == "field");
-        Assert.Contains(structSym.Children, c => c.Name == "Y" && c.Kind == "field");
-        Assert.Contains(structSym.Children, c => c.Name == "Length" && c.Kind == "method");
+        Assert.Contains(structSym.Children, static c => c.Name == "X" && c.Kind == "field");
+        Assert.Contains(structSym.Children, static c => c.Name == "Y" && c.Kind == "field");
+        Assert.Contains(structSym.Children, static c => c.Name == "Length" && c.Kind == "method");
 
-        Assert.Contains(symbols, s => s.Name == "GlobalHelper" && s.Kind == "function");
+        Assert.Contains(symbols, static s => s.Name == "GlobalHelper" && s.Kind == "function");
     }
 
     [Fact]
@@ -223,8 +223,8 @@ public class ToolingQueryTests : IDisposable
 
         var symbols = model!.GetDocumentSymbols();
         AssertValidSymbols(symbols);
-        var validStruct = Assert.Single(symbols, s => s.Name == "ValidStruct");
-        Assert.Contains(validStruct.Children!, c => c.Name == "OK");
+        var validStruct = Assert.Single(symbols, static s => s.Name == "ValidStruct");
+        Assert.Contains(validStruct.Children!, static c => c.Name == "OK");
     }
 
     [Fact]
@@ -245,9 +245,9 @@ public class ToolingQueryTests : IDisposable
         // Inside Main body
         var completions = model.GetCompletions(5, 5);
         Assert.NotEmpty(completions);
-        Assert.Contains(completions, c => c.Label == "Helper" && c.Kind == "function");
-        Assert.Contains(completions, c => c.Label == "return" && c.Kind == "keyword");
-        Assert.Contains(completions, c => c.Label == "let" && c.Kind == "keyword");
+        Assert.Contains(completions, static c => c.Label == "Helper" && c.Kind == "function");
+        Assert.Contains(completions, static c => c.Label == "return" && c.Kind == "keyword");
+        Assert.Contains(completions, static c => c.Label == "let" && c.Kind == "keyword");
     }
 
     [Fact]
@@ -293,7 +293,7 @@ public class ToolingQueryTests : IDisposable
 
         var tokens = model.GetSemanticTokens();
         Assert.NotEmpty(tokens);
-        Assert.Contains(tokens, t => t.TokenType == "function" || t.TokenType == "type" || t.TokenType == "variable" || t.TokenType == "parameter");
+        Assert.Contains(tokens, static t => t.TokenType == "function" || t.TokenType == "type" || t.TokenType == "variable" || t.TokenType == "parameter");
     }
 
     [Fact]
@@ -456,12 +456,12 @@ public class ToolingQueryTests : IDisposable
         var hoverArrow = model.GetHover(arrowLine, dashCol);
         Assert.NotNull(hoverArrow);
         Assert.Contains("Box.Arrow", hoverArrow!.DisplayString);
-        Assert.Contains("Delegate<", hoverArrow.QualifiedType);
+        Assert.Contains("Method<", hoverArrow.QualifiedType);
 
         var hoverMember = model.GetHover(arrowLine, dashCol + 2);
         Assert.NotNull(hoverMember);
         Assert.Equal("func Point.GetX(this&) -> int32", hoverMember!.DisplayString);
-        Assert.Equal("Delegate<int32, Reference<Point>>", hoverMember.QualifiedType);
+        Assert.Equal("Method<int32, Reference<Point>>", hoverMember.QualifiedType);
 
         var refs = model.FindReferences(arrowLine, dashCol);
         Assert.Contains(refs, r => !r.IsDeclaration && r.Span.StartLocation.Line == arrowLine);
@@ -693,9 +693,9 @@ public class ToolingQueryTests : IDisposable
             public struct char : Sized;
             public struct LitKindDemo
             {
-                public literal km(v: int) => default;
-                public literal txt(v: str) => default;
-                public literal ch(v: char) => default;
+                public literal km<v: int> => default;
+                public literal txt<v: str> => default;
+                public literal ch<v: char> => default;
             }
             public func TakeCharStruct(c: char) -> () { }
             """;
@@ -788,43 +788,43 @@ public class ToolingQueryTests : IDisposable
 
         var (sLine, sCol) = PosAfter(code, "let a = sVal.");
         var sItems = model.GetCompletions(sLine, sCol);
-        Assert.Contains(sItems, c => c.Label == "visible" && c.Kind == "field");
-        Assert.Contains(sItems, c => c.Label == "Show" && c.Kind == "method");
-        Assert.Contains(sItems, c => c.Label == "Extra" && c.Kind == "method");
-        Assert.DoesNotContain(sItems, c => c.Label == "hidden");
-        Assert.DoesNotContain(sItems, c => c.Label == "Hide");
-        Assert.DoesNotContain(sItems, c => c.Label == "Make");
-        Assert.DoesNotContain(sItems, c => c.Label == "Add");
+        Assert.Contains(sItems, static c => c.Label == "visible" && c.Kind == "field");
+        Assert.Contains(sItems, static c => c.Label == "Show" && c.Kind == "method");
+        Assert.Contains(sItems, static c => c.Label == "Extra" && c.Kind == "method");
+        Assert.DoesNotContain(sItems, static c => c.Label == "hidden");
+        Assert.DoesNotContain(sItems, static c => c.Label == "Hide");
+        Assert.DoesNotContain(sItems, static c => c.Label == "Make");
+        Assert.DoesNotContain(sItems, static c => c.Label == "Add");
 
         var (refDotLine, refDotCol) = PosAfter(code, "let rDot = sRef.");
         var refDotItems = model.GetCompletions(refDotLine, refDotCol);
-        Assert.Contains(refDotItems, c => c.Label == "raw" && c.Kind == "field");
-        Assert.Contains(refDotItems, c => c.Label == "metadata" && c.Kind == "field");
-        Assert.DoesNotContain(refDotItems, c => c.Label == "Add");
+        Assert.Contains(refDotItems, static c => c.Label == "raw" && c.Kind == "field");
+        Assert.Contains(refDotItems, static c => c.Label == "metadata" && c.Kind == "field");
+        Assert.DoesNotContain(refDotItems, static c => c.Label == "Add");
 
         var (refArrLine, refArrCol) = PosAfter(code, "let rArrow = sRef->");
         var refArrItems = model.GetCompletions(refArrLine, refArrCol);
-        Assert.Contains(refArrItems, c => c.Label == "visible" && c.Kind == "field");
-        Assert.Contains(refArrItems, c => c.Label == "Show" && c.Kind == "method");
-        Assert.DoesNotContain(refArrItems, c => c.Label == "hidden");
-        Assert.DoesNotContain(refArrItems, c => c.Label == "Add");
+        Assert.Contains(refArrItems, static c => c.Label == "visible" && c.Kind == "field");
+        Assert.Contains(refArrItems, static c => c.Label == "Show" && c.Kind == "method");
+        Assert.DoesNotContain(refArrItems, static c => c.Label == "hidden");
+        Assert.DoesNotContain(refArrItems, static c => c.Label == "Add");
 
         var (selfLine, selfCol) = PosAfter(code, "return this->hidden");
         var selfItems = model.GetCompletions(selfLine, selfCol - "hidden".Length);
-        Assert.Contains(selfItems, c => c.Label == "hidden" && c.Kind == "field");
-        Assert.Contains(selfItems, c => c.Label == "Hide" && c.Kind == "method");
+        Assert.Contains(selfItems, static c => c.Label == "hidden" && c.Kind == "field");
+        Assert.Contains(selfItems, static c => c.Label == "Hide" && c.Kind == "method");
 
         var (ifaceLine, ifaceCol) = PosAfter(code, "<Secret as Adder>.");
         var ifaceItems = model.GetCompletions(ifaceLine, ifaceCol);
-        Assert.Contains(ifaceItems, c => c.Label == "Add" && c.Kind == "method");
+        Assert.Contains(ifaceItems, static c => c.Label == "Add" && c.Kind == "method");
 
         var (arrowLine, arrowCol) = PosAfter(code, "let p = b->");
         var arrowItems = model.GetCompletions(arrowLine, arrowCol);
-        Assert.Contains(arrowItems, c => c.Label == "visible" && c.Kind == "field");
-        Assert.Contains(arrowItems, c => c.Label == "Show" && c.Kind == "method");
-        Assert.DoesNotContain(arrowItems, c => c.Label == "hidden");
-        Assert.DoesNotContain(arrowItems, c => c.Label == "Add");
-        Assert.DoesNotContain(arrowItems, c => c.Label == "Drop");
+        Assert.Contains(arrowItems, static c => c.Label == "visible" && c.Kind == "field");
+        Assert.Contains(arrowItems, static c => c.Label == "Show" && c.Kind == "method");
+        Assert.DoesNotContain(arrowItems, static c => c.Label == "hidden");
+        Assert.DoesNotContain(arrowItems, static c => c.Label == "Add");
+        Assert.DoesNotContain(arrowItems, static c => c.Label == "Drop");
     }
 
     [Fact]
@@ -861,20 +861,20 @@ public class ToolingQueryTests : IDisposable
 
         var (cLine, cCol) = PosAfter(code, "let c = Counter.");
         var counterItems = model.GetCompletions(cLine, cCol);
-        Assert.Contains(counterItems, c => c.Label == "Zero" && c.Kind == "method");
-        Assert.DoesNotContain(counterItems, c => c.Label == "secretCount");
-        Assert.DoesNotContain(counterItems, c => c.Label == "val");
+        Assert.Contains(counterItems, static c => c.Label == "Zero" && c.Kind == "method");
+        Assert.DoesNotContain(counterItems, static c => c.Label == "secretCount");
+        Assert.DoesNotContain(counterItems, static c => c.Label == "val");
 
         var (eLine, eCol) = PosAfter(code, "let e = Color.");
         var colorItems = model.GetCompletions(eLine, eCol);
-        Assert.Contains(colorItems, c => c.Label == "Red" && c.Kind == "enumMember");
-        Assert.Contains(colorItems, c => c.Label == "Green" && c.Kind == "enumMember");
+        Assert.Contains(colorItems, static c => c.Label == "Red" && c.Kind == "enumMember");
+        Assert.Contains(colorItems, static c => c.Label == "Green" && c.Kind == "enumMember");
 
         var (retLine, retCol) = PosAfter(code, "func RetType() -> ");
         var retItems = model.GetCompletions(retLine, retCol);
-        Assert.Contains(retItems, c => c.Label == "Counter" && c.Kind == "struct");
-        Assert.Contains(retItems, c => c.Label == "Color" && c.Kind == "enum");
-        Assert.DoesNotContain(retItems, c => c.Label == "Zero");
+        Assert.Contains(retItems, static c => c.Label == "Counter" && c.Kind == "struct");
+        Assert.Contains(retItems, static c => c.Label == "Color" && c.Kind == "enum");
+        Assert.DoesNotContain(retItems, static c => c.Label == "Zero");
     }
 
     [Fact]
@@ -937,22 +937,22 @@ public class ToolingQueryTests : IDisposable
 
         var (wLine, wCol) = PosAfter(modBSource, "let a: int32 = w.");
         var wItems = modelB.GetCompletions(wLine, wCol);
-        Assert.Contains(wItems, c => c.Label == "ok" && c.Kind == "field");
-        Assert.Contains(wItems, c => c.Label == "PublicOp" && c.Kind == "method");
-        Assert.DoesNotContain(wItems, c => c.Label == "modOnly");
-        Assert.DoesNotContain(wItems, c => c.Label == "secret");
-        Assert.DoesNotContain(wItems, c => c.Label == "InternalOp");
-        Assert.DoesNotContain(wItems, c => c.Label == "PrivateOp");
-        Assert.DoesNotContain(wItems, c => c.Label == "Add");
+        Assert.Contains(wItems, static c => c.Label == "ok" && c.Kind == "field");
+        Assert.Contains(wItems, static c => c.Label == "PublicOp" && c.Kind == "method");
+        Assert.DoesNotContain(wItems, static c => c.Label == "modOnly");
+        Assert.DoesNotContain(wItems, static c => c.Label == "secret");
+        Assert.DoesNotContain(wItems, static c => c.Label == "InternalOp");
+        Assert.DoesNotContain(wItems, static c => c.Label == "PrivateOp");
+        Assert.DoesNotContain(wItems, static c => c.Label == "Add");
 
         var (nLine, nCol) = PosAfter(modBSource, "let b: int32 = n.");
         var nItems = modelB.GetCompletions(nLine, nCol);
-        Assert.DoesNotContain(nItems, c => c.Label == "Add");
+        Assert.DoesNotContain(nItems, static c => c.Label == "Add");
 
         var (tLine, tCol) = PosAfter(modBSource, "func RetWidget() -> ");
         var tItems = modelB.GetCompletions(tLine, tCol);
-        Assert.Contains(tItems, c => c.Label == "PublicWidget");
-        Assert.DoesNotContain(tItems, c => c.Label == "HiddenInternal");
+        Assert.Contains(tItems, static c => c.Label == "PublicWidget");
+        Assert.DoesNotContain(tItems, static c => c.Label == "HiddenInternal");
     }
 
     [Fact]
@@ -979,15 +979,15 @@ public class ToolingQueryTests : IDisposable
 
         var (l1, c1) = PosAfter(code, "    lo");
         var items1 = model.GetCompletions(l1, c1);
-        Assert.Contains(items1, c => c.Label == "localOne" && c.Kind == "variable");
-        Assert.Contains(items1, c => c.Label == "helper" && c.Kind == "variable");
-        Assert.Contains(items1, c => c.Label == "paramVal" && c.Kind == "variable");
-        Assert.DoesNotContain(items1, c => c.Label == "localTwo");
+        Assert.Contains(items1, static c => c.Label == "localOne" && c.Kind == "variable");
+        Assert.Contains(items1, static c => c.Label == "helper" && c.Kind == "variable");
+        Assert.Contains(items1, static c => c.Label == "paramVal" && c.Kind == "variable");
+        Assert.DoesNotContain(items1, static c => c.Label == "localTwo");
 
         var (l2, c2) = PosAfter(code, "    loc");
         var items2 = model.GetCompletions(l2, c2);
-        Assert.Contains(items2, c => c.Label == "localOne" && c.Kind == "variable");
-        Assert.Contains(items2, c => c.Label == "localTwo" && c.Kind == "variable");
+        Assert.Contains(items2, static c => c.Label == "localOne" && c.Kind == "variable");
+        Assert.Contains(items2, static c => c.Label == "localTwo" && c.Kind == "variable");
 
         // Top-level statements file (#pragma toplevel enable)
         string topCode = "#pragma toplevel enable;\n" + CompilerTestBed.FullPrelude + """
@@ -998,7 +998,7 @@ public class ToolingQueryTests : IDisposable
         var topModel = topComp.GetSemanticModel(topComp.SyntaxTrees[0])!;
         var (tl, tc) = PosAfter(topCode, "\ntop");
         var topItems = topModel.GetCompletions(tl, tc);
-        Assert.Contains(topItems, c => c.Label == "topAlpha" && c.Kind == "variable");
+        Assert.Contains(topItems, static c => c.Label == "topAlpha" && c.Kind == "variable");
     }
 
     [Fact]
@@ -1029,7 +1029,7 @@ public class ToolingQueryTests : IDisposable
             """;
 
         var comp = Compilation.FromSource(code, "embedded_ret.mh");
-        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
 
         var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
 
@@ -1182,7 +1182,7 @@ public class ToolingQueryTests : IDisposable
             """;
 
         var comp = Compilation.FromSource(code, "generic_hover.mh");
-        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code} L{d.Span.StartLocation.Line}: {d.Message}")));
         var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
 
         var (stL, stC) = PosAfter(code, "struct Tab");
@@ -1257,21 +1257,21 @@ public class ToolingQueryTests : IDisposable
         var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
 
         var (lInt, cInt) = PosAfter(code, "12.");
-        Assert.Contains(model.GetCompletions(lInt, cInt), i => i.Label == "Abs" && i.Kind == "method");
+        Assert.Contains(model.GetCompletions(lInt, cInt), static i => i.Label == "Abs" && i.Kind == "method");
 
         var (lWide, cWide) = PosAfter(code, "y: int64 = 12.");
         var wideItems = model.GetCompletions(lWide, cWide);
-        Assert.Contains(wideItems, i => i.Label == "ToWide" && i.Kind == "method");
-        Assert.DoesNotContain(wideItems, i => i.Label == "Abs");
+        Assert.Contains(wideItems, static i => i.Label == "ToWide" && i.Kind == "method");
+        Assert.DoesNotContain(wideItems, static i => i.Label == "Abs");
 
         var (lFloat, cFloat) = PosAfter(code, "1.5.");
-        Assert.Contains(model.GetCompletions(lFloat, cFloat), i => i.Label == "Floor" && i.Kind == "method");
+        Assert.Contains(model.GetCompletions(lFloat, cFloat), static i => i.Label == "Floor" && i.Kind == "method");
 
         var (lStr, cStr) = PosAfter(code, "\"hi\".");
-        Assert.Contains(model.GetCompletions(lStr, cStr), i => i.Label == "ByteLen" && i.Kind == "method");
+        Assert.Contains(model.GetCompletions(lStr, cStr), static i => i.Label == "ByteLen" && i.Kind == "method");
 
         var (lChar, cChar) = PosAfter(code, "'a'.");
-        Assert.Contains(model.GetCompletions(lChar, cChar), i => i.Label == "IsDigit" && i.Kind == "method");
+        Assert.Contains(model.GetCompletions(lChar, cChar), static i => i.Label == "IsDigit" && i.Kind == "method");
     }
 
     [Fact]
@@ -1321,7 +1321,7 @@ public class ToolingQueryTests : IDisposable
                 ReferencedAliases = ["global,ExtMod"]
             },
             referencedCompilations: [depComp]);
-        Assert.False(appComp.HasErrors, string.Join("; ", appComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(appComp.HasErrors, string.Join("; ", appComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
 
         var model = appComp.GetSemanticModel(appComp.SyntaxTrees[0])!;
 
@@ -1347,19 +1347,19 @@ public class ToolingQueryTests : IDisposable
         // 3. Completion suggests 'global' and active extern aliases (not raw internal ModuleName), keeps distinct type kinds, and hides __Closure_
         var (compLine, compCol) = PosAfter(appCode, "let a = ");
         var items = model.GetCompletions(compLine, compCol);
-        Assert.Contains(items, i => i.Label == "global");
-        Assert.DoesNotContain(items, i => i.Label == "AppMod" && i.Kind == "module");
-        Assert.Contains(items, i => i.Label == "ExtMod" && i.Kind == "module");
-        Assert.DoesNotContain(items, i => i.Label.StartsWith("__Closure_", StringComparison.Ordinal));
-        Assert.Contains(items, i => i.Label == "LocalBox" && i.Kind == "struct");
-        Assert.Contains(items, i => i.Label == "LocalColor" && i.Kind == "enum");
-        Assert.Contains(items, i => i.Label == "LocalTrait" && i.Kind == "trait");
+        Assert.Contains(items, static i => i.Label == "global");
+        Assert.DoesNotContain(items, static i => i.Label == "AppMod" && i.Kind == "module");
+        Assert.Contains(items, static i => i.Label == "ExtMod" && i.Kind == "module");
+        Assert.DoesNotContain(items, static i => i.Label.StartsWith("__Closure_", StringComparison.Ordinal));
+        Assert.Contains(items, static i => i.Label == "LocalBox" && i.Kind == "struct");
+        Assert.Contains(items, static i => i.Label == "LocalColor" && i.Kind == "enum");
+        Assert.Contains(items, static i => i.Label == "LocalTrait" && i.Kind == "trait");
 
         // 4. global:: completion suggests root namespaces from both current and global-referenced modules
         var (gCompLine, gCompCol) = PosAfter(appCode, "let a = global::");
         var gItems = model.GetCompletions(gCompLine, gCompCol);
-        Assert.Contains(gItems, i => i.Label == "Demo" && i.Kind == "namespace");
-        Assert.Contains(gItems, i => i.Label == "ExtNs" && i.Kind == "namespace");
+        Assert.Contains(gItems, static i => i.Label == "Demo" && i.Kind == "namespace");
+        Assert.Contains(gItems, static i => i.Label == "ExtNs" && i.Kind == "namespace");
 
         // 5. Unresolved module qualifier or unresolved member must report compiler errors instead of silently compiling
         string badCode = appCode.Replace("let b = global::ExtNs.ExtType.Ping();", "let b = AppMod::Demo.Helper();");
@@ -1409,7 +1409,7 @@ public class ToolingQueryTests : IDisposable
             """;
 
         var comp = Compilation.FromSource(code);
-        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
         var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
 
         var (arrLine, arrCol) = PosAfter(code, "let arr = [1");
@@ -1426,7 +1426,7 @@ public class ToolingQueryTests : IDisposable
             }
             """;
         var badComp = Compilation.FromSource(badLen);
-        Assert.Contains(badComp.Diagnostics, d => d.Code == "MH2003");
+        Assert.Contains(badComp.Diagnostics, static d => d.Code == "MH2003");
     }
 
     [Fact]
@@ -1504,7 +1504,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Equal("Reference<int32>", model.GetHover(rL, rC)?.DisplayString);
 
         var (mrL, mrC) = PosIn(code, "mutRef: int32 mut&", "mutRef: int32 mut".Length);
-        Assert.Equal("MutableReference<int32>", model.GetHover(mrL, mrC)?.DisplayString);
+        Assert.Equal("MutReference<int32>", model.GetHover(mrL, mrC)?.DisplayString);
 
         var (pL, pC) = PosIn(code, "rawPtr: int32*", "rawPtr: int32".Length);
         Assert.Equal("Pointer<int32>", model.GetHover(pL, pC)?.DisplayString);
@@ -1542,7 +1542,7 @@ public class ToolingQueryTests : IDisposable
     {
         string stdSrc = CompilerTestBed.FullPrelude;
         var stdComp = Compilation.FromSource(stdSrc, "Std.mh", new CompilationOptions { ModuleName = "Std" });
-        Assert.False(stdComp.HasErrors, string.Join("\n", stdComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(stdComp.HasErrors, string.Join("\n", stdComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
 
         string appSrc = """
             using Std;
@@ -1556,7 +1556,7 @@ public class ToolingQueryTests : IDisposable
                     return new Distance { meters = km };
                 }
 
-                public literal km(v: int) => Distance.FromKm(v);
+                public literal km<v: int> => Distance.FromKm(v);
             }
 
             public func TakeText(s: Str&) -> () { }
@@ -1570,10 +1570,10 @@ public class ToolingQueryTests : IDisposable
             """;
 
         var appComp = Compilation.FromSource(appSrc, "App.mh", new CompilationOptions { ModuleName = "App" }, referencedCompilations: [stdComp]);
-        Assert.False(appComp.HasErrors, string.Join("\n", appComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.False(appComp.HasErrors, string.Join("\n", appComp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
 
         // 1. Semantically, literal functions have 0 runtime parameters and a compile-time generic parameter.
-        var kmMethod = Assert.Single(appComp.Context.MethodSymbols, m => m.Name.Text == "km");
+        var kmMethod = Assert.Single(appComp.Context.FunctionSymbols, static m => m.Name.Text == "km");
         Assert.Empty(kmMethod.Parameters);
         var kmGpHandle = Assert.Single(kmMethod.GenericParameters);
         var kmGp = appComp.Context.GetGenericParameterSymbol(kmGpHandle);
@@ -1583,7 +1583,7 @@ public class ToolingQueryTests : IDisposable
         var kmFnType = Assert.IsType<FunctionSemanticType>(kmMethod.Type.SpecialType);
         Assert.Empty(kmFnType.ParameterTypes);
 
-        var strLitMethod = Assert.Single(stdComp.Context.MethodSymbols, m => m.Flags.HasFlag(FunctionFlags.Literal) && m.Name.Text == "s");
+        var strLitMethod = Assert.Single(stdComp.Context.FunctionSymbols, static m => m.Flags.HasFlag(FunctionFlags.Literal) && m.Name.Text == "s");
         Assert.Empty(strLitMethod.Parameters);
         var strGp = stdComp.Context.GetGenericParameterSymbol(Assert.Single(strLitMethod.GenericParameters));
         Assert.Equal(GenericParameterKind.Str, strGp!.ParameterKind);
@@ -1689,6 +1689,12 @@ public class ToolingQueryTests : IDisposable
                 func Add(this, rhs: TRight) -> TRet;
             }
 
+            public trait MyAddAssign<TRight>
+            {
+                [OperatorFunction("AdditionAssignment")]
+                func AddAssign(this mut&, rhs: TRight) -> ();
+            }
+
             public trait MyImplicit<TFrom, TTo>
             {
                 [OperatorFunction("ImplicitCast")]
@@ -1712,13 +1718,18 @@ public class ToolingQueryTests : IDisposable
                 }
             }
 
-            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
+            public struct BoxedInt : MyAdd<BoxedInt, BoxedInt>, MyAddAssign<BoxedInt>, MyImplicit<int32, BoxedInt>, HasDefault, DefaultNeg<BoxedInt>
             {
                 public Value: int32;
 
                 func MyAdd.Add(this, rhs: BoxedInt) -> BoxedInt
                 {
                     return new BoxedInt { Value = this.Value };
+                }
+
+                func MyAddAssign.AddAssign(this mut&, rhs: BoxedInt) -> ()
+                {
+                    this->Value = rhs.Value;
                 }
 
                 func MyImplicit.Cast(value: int32) -> BoxedInt
@@ -1779,12 +1790,15 @@ public class ToolingQueryTests : IDisposable
             return src[..idx].Count(c => c == '\n') + 1;
         }
 
-        // 1. Operator usage ('+' and '+=') increments BoxedInt.MyAdd.Add (including inside CallSelf: 'Peek() + x'),
+        // 1. Operator usage ('+') increments BoxedInt.MyAdd.Add, and ('+=') increments BoxedInt.MyAddAssign.AddAssign,
         //    NOT explicitly-implemented trait MyAdd.Add
         var implAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyAdd.Add"));
-        Assert.Equal("2 references", implAddLens.Title);
+        Assert.Equal("1 reference", implAddLens.Title);
         Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a + b;"));
-        Assert.Contains(implAddLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a += b;"));
+
+        var implAddAssignLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func MyAddAssign.AddAssign"));
+        Assert.Equal("1 reference", implAddAssignLens.Title);
+        Assert.Contains(implAddAssignLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "a += b;"));
 
         var ifaceAddLens = Assert.Single(appLenses, l => l.Span.StartLocation.Line == LineOf(appSrc, "func Add(this"));
         Assert.Equal("0 references", ifaceAddLens.Title);
@@ -1825,9 +1839,9 @@ public class ToolingQueryTests : IDisposable
         Assert.Contains(referenceStructLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "func Peek(this&)"));
 
         // 4. Free function calls increment Function.Callable.Invoke, while this->Method(), Method(),
-        //    trait default bound calls, and delegates increment Delegate.Callable.Invoke
+        //    trait default bound calls, and methods increment Method.Callable.Invoke
         int fnInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Function.Invoke(TParams...)\")]") + 1;
-        int delInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Delegate.Invoke(TParams...)\")]") + 1;
+        int delInvokeLine = LineOf(CompilerTestBed.FullPrelude, "[IntrinsicFunction(\"Method.Invoke(TParams...)\")]") + 1;
 
         var fnInvokeLens = Assert.Single(preludeLenses, l => l.Span.StartLocation.Line == fnInvokeLine);
         Assert.Contains(fnInvokeLens.Locations, l => l.FilePath == appPath && l.Span.StartLocation.Line == LineOf(appSrc, "AcceptRef(&a)"));
@@ -1920,18 +1934,18 @@ public class ToolingQueryTests : IDisposable
         Assert.NotNull(argHover);
         Assert.Equal("int32", argHover!.DisplayString);
 
-        // 2. Method calls this->InvokeOne(x), InvokeOne(first), add.Bump(5): '(' and ')' resolve Delegate.Callable.Invoke
+        // 2. Method calls this->InvokeOne(x), InvokeOne(first), add.Bump(5): '(' and ')' resolve Method.Callable.Invoke
         foreach (string marker in new[] { "this->InvokeOne", "return InvokeOne", "add.Bump" })
         {
             var (mOpenL, mOpenC) = PosAfter(code, marker);
             var mHover = model.GetHover(mOpenL, mOpenC);
             Assert.NotNull(mHover);
-            Assert.Contains("Delegate", mHover!.DisplayString);
+            Assert.Contains("Method", mHover!.DisplayString);
             Assert.Contains("Invoke", mHover.DisplayString);
 
             var mDef = model.FindDefinition(mOpenL, mOpenC);
             Assert.NotNull(mDef);
-            Assert.Equal("Delegate", mDef!.ContainerName);
+            Assert.Equal("Method", mDef!.ContainerName);
         }
 
         // 3. Callable object call add(5): '(' and ')' resolve Adder.Callable.Invoke
@@ -2345,17 +2359,17 @@ public class ToolingQueryTests : IDisposable
         Assert.NotEmpty(intTokens);
         Assert.NotEmpty(floatTokens);
         Assert.NotEmpty(strTokens);
-        Assert.All(intTokens, t => Assert.Equal("keyword", t.TokenType));
-        Assert.All(floatTokens, t => Assert.Equal("keyword", t.TokenType));
-        Assert.All(strTokens, t => Assert.Equal("keyword", t.TokenType));
+        Assert.All(intTokens, static t => Assert.Equal("keyword", t.TokenType));
+        Assert.All(floatTokens, static t => Assert.Equal("keyword", t.TokenType));
+        Assert.All(strTokens, static t => Assert.Equal("keyword", t.TokenType));
 
         // Lifetime tokens ('a / 'static) highlight as typeParameter and do not disturb subsequent tokens
         var ltTokens = TokensFor(tokens, "'a", code);
         var staticLtTokens = TokensFor(tokens, "'static", code);
         Assert.NotEmpty(ltTokens);
         Assert.NotEmpty(staticLtTokens);
-        Assert.All(ltTokens, t => Assert.Equal("typeParameter", t.TokenType));
-        Assert.All(staticLtTokens, t => Assert.Equal("typeParameter", t.TokenType));
+        Assert.All(ltTokens, static t => Assert.Equal("typeParameter", t.TokenType));
+        Assert.All(staticLtTokens, static t => Assert.Equal("typeParameter", t.TokenType));
     }
 
     [Fact]
@@ -2386,8 +2400,388 @@ public class ToolingQueryTests : IDisposable
         {
             var (line, col) = PosAfter(code, marker);
             var items = model.GetCompletions(line, col);
-            Assert.Contains(items, c => c.Label == "CustomWidget" && c.Kind == "struct");
-            Assert.Contains(items, c => c.Label == "int32" && c.Kind == "struct");
+            Assert.Contains(items, static c => c.Label == "CustomWidget" && c.Kind == "struct");
+            Assert.Contains(items, static c => c.Label == "int32" && c.Kind == "struct");
         }
+    }
+
+    [Fact]
+    public void CollectionExpression_Hover_ShowsTargetTypeAndWithTraitMethod()
+    {
+        string code = CompilerTestBed.FullPrelude + """
+            public trait CollectionAdd<T>
+            {
+                [OperatorFunction("CollectionAdd")]
+                func Add(this mut&, item: T) -> ();
+            }
+
+            public trait CollectionWith<TArgs...>
+            {
+                [OperatorFunction("CollectionWith")]
+                func With(this mut&, args: TArgs...) -> ();
+            }
+
+            public struct MyVec<T> : CollectionAdd<T>, CollectionWith<int32>
+            {
+                func CollectionAdd.Add(this mut&, item: T) -> () { let _ = item; }
+                func CollectionWith.With(this mut&, args: int32) -> () { let _ = args; }
+            }
+
+            public func Test() -> ()
+            {
+                let v: MyVec<int32> = [] with(16);
+                let _ = v;
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "col_hover.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        // Hover on `[` inside `[] with(16)`
+        var (bracketLine, bracketCol) = PosAfter(code, "MyVec<int32> = ");
+        var bracketHover = model.GetHover(bracketLine, bracketCol + 1);
+        Assert.NotNull(bracketHover);
+        Assert.Contains("MyVec", bracketHover!.DisplayString);
+
+        // Hover on `with` inside `[] with(16)`
+        var (withLine, withCol) = PosAfter(code, "MyVec<int32> = [] ");
+        var withHover = model.GetHover(withLine, withCol + 1);
+        Assert.NotNull(withHover);
+        Assert.Contains("With", withHover!.DisplayString);
+    }
+
+    [Fact]
+    public void GetSignatureHelp_InstanceMethodAndConstructor_OmitsReceiverFromParameters()
+    {
+        string code = CompilerTestBed.FullPrelude + """
+            public struct Builder : Constructor<int32, int32>
+            {
+                public value: int32;
+
+                func Constructor.Init(this mut&, start: int32, step: int32) -> ()
+                {
+                    let _ = step;
+                    this.value = start;
+                }
+
+                public func AddPair(this mut&, a: int32, b: int32) -> int32
+                {
+                    let _ = a;
+                    let _ = b;
+                    return this.value;
+                }
+            }
+
+            public func Test() -> int32
+            {
+                let mut b = new Builder(1, 2);
+                return b.AddPair(10, 20);
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "sig_recv.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        // Inside `b.AddPair(10, 20)` on first arg `10`
+        var (m1Line, m1Col) = PosAfter(code, "b.AddPair(");
+        var m1Sig = model.GetSignatureHelp(m1Line, m1Col + 1);
+        Assert.NotNull(m1Sig);
+        Assert.Contains("this:", m1Sig!.Signatures[0].Label);
+        Assert.Equal(2, m1Sig.Signatures[0].Parameters.Count);
+        Assert.StartsWith("a:", m1Sig.Signatures[0].Parameters[0].Label);
+        Assert.StartsWith("b:", m1Sig.Signatures[0].Parameters[1].Label);
+        Assert.Equal(0, m1Sig.ActiveParameter);
+
+        // Inside `b.AddPair(10, 20)` on second arg `20`
+        var (m2Line, m2Col) = PosAfter(code, "b.AddPair(10, ");
+        var m2Sig = model.GetSignatureHelp(m2Line, m2Col + 1);
+        Assert.NotNull(m2Sig);
+        Assert.Equal(1, m2Sig!.ActiveParameter);
+
+        // Inside `new Builder(1, 2)` on first arg `1`
+        var (cLine, cCol) = PosAfter(code, "new Builder(");
+        var cSig = model.GetSignatureHelp(cLine, cCol + 1);
+        Assert.NotNull(cSig);
+        Assert.Equal(2, cSig!.Signatures[0].Parameters.Count);
+        Assert.StartsWith("start:", cSig.Signatures[0].Parameters[0].Label);
+        Assert.Equal(0, cSig.ActiveParameter);
+    }
+
+    [Fact]
+    public void GetCompletions_ExpressionContext_OrdersLocalsMethodsFunctionsNestedThenGlobalTypes()
+    {
+        string code = CompilerTestBed.FullPrelude + """
+            public func GlobalFn() -> () { }
+
+            public struct GlobalType
+            {
+                public struct NestedType { }
+
+                public func InstanceMethod(this&) -> ()
+                {
+                    let localVar: int32 = 1;
+                    let _ = localVar;
+                }
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "comp_order.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        var (line, col) = PosAfter(code, "let _ = ");
+        var items = model.GetCompletions(line, col + 1);
+        int Idx(string label) => items.ToList().FindIndex(i => i.Label == label);
+
+        int localIdx = Idx("localVar");
+        int methodIdx = Idx("InstanceMethod");
+        int globalFnIdx = Idx("GlobalFn");
+        int nestedTypeIdx = Idx("NestedType");
+        int globalTypeIdx = Idx("GlobalType");
+
+        Assert.True(localIdx >= 0 && methodIdx >= 0 && globalFnIdx >= 0 && nestedTypeIdx >= 0 && globalTypeIdx >= 0,
+            $"Missing items: local={localIdx}, method={methodIdx}, fn={globalFnIdx}, nested={nestedTypeIdx}, global={globalTypeIdx}");
+        Assert.True(localIdx < methodIdx, $"Expected localVar ({localIdx}) before InstanceMethod ({methodIdx})");
+        Assert.True(methodIdx < globalFnIdx, $"Expected InstanceMethod ({methodIdx}) before GlobalFn ({globalFnIdx})");
+        Assert.True(globalFnIdx < nestedTypeIdx, $"Expected GlobalFn ({globalFnIdx}) before NestedType ({nestedTypeIdx})");
+        Assert.True(nestedTypeIdx < globalTypeIdx, $"Expected NestedType ({nestedTypeIdx}) before GlobalType ({globalTypeIdx})");
+    }
+
+    [Fact]
+    public void GetCompletions_AfterIncrementalBodyEdit_RetainsParametersAndLocals()
+    {
+        string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"maho_inc_comp_{System.Guid.NewGuid():N}.mh");
+        try
+        {
+            string v1 = CompilerTestBed.FullPrelude + """
+                public func TestInc(num: int32, flag: bool) -> int32
+                {
+                    let val: int32 = num;
+                    if (flag)
+                        return val;
+                    return 0;
+                }
+                """;
+            string v2 = v1.Replace("if (flag)", "if (n)");
+            File.WriteAllText(path, v1);
+
+            var comp1 = Compilation.FromReferences([path], []);
+            Assert.False(comp1.HasErrors, string.Join("; ", comp1.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+
+            var overrides = new Dictionary<string, string>(StringComparer.Ordinal) { [path] = v2 };
+            var comp2 = Compilation.FromReferences([path], [], cachedCompilation: comp1, sourceOverrides: overrides);
+            var model2 = comp2.GetSemanticModel(comp2.SyntaxTrees[0])!;
+
+            var (line, col) = PosAfter(v2, "if (");
+            var items = model2.GetCompletions(line, col + 1);
+            Assert.Contains(items, static i => i.Label == "num" && i.Kind == "variable");
+            Assert.Contains(items, static i => i.Label == "val" && i.Kind == "variable");
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GenericInstanceAndFunction_Hover_SubstitutesConcreteTypes()
+    {
+        string code = CompilerTestBed.FullPrelude + """
+            public struct Wrapper<T>
+            {
+                public value: T;
+
+                public func Get(this&) -> T => this.value;
+            }
+
+            public func Identity<U>(item: U) -> U => item;
+
+            public func Test(b: Wrapper<int32>) -> int32
+            {
+                let x = b.Get();
+                return Identity(x);
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "gen_hover.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        // Hover on `Get` in `b.Get()` -> substitutes T with int32
+        var (getLine, getCol) = PosAfter(code, "b.");
+        var getHover = model.GetHover(getLine, getCol + 1);
+        Assert.NotNull(getHover);
+        Assert.Contains("-> int32", getHover!.DisplayString);
+        Assert.DoesNotContain("-> T", getHover.DisplayString);
+
+        // Hover on `Identity` in `Identity(x)` -> substitutes U with int32
+        var (idLine, idCol) = PosAfter(code, "return Id");
+        var idHover = model.GetHover(idLine, idCol);
+        Assert.NotNull(idHover);
+        Assert.Contains("<int32>", idHover!.DisplayString);
+        Assert.Contains("item: int32", idHover.DisplayString);
+        Assert.Contains("-> int32", idHover.DisplayString);
+        Assert.DoesNotContain("<U>", idHover.DisplayString);
+    }
+
+    [Fact]
+    public void ExtensionIndexerRangeAndFunctionInvoke_Hover_SubstitutesConcreteTypes()
+    {
+        string code = CompilerTestBed.FullPrelude + """
+            public struct RangeFull;
+            public struct MyRange<T> { public start: T; public end: T; }
+            public struct MyRangeIter<T> { public cur: T; }
+            public struct MyText;
+
+            public extension<R> MyText : IndexerGetter<R, int32>
+            {
+                func IndexerGetter.Get(this&, index: R) -> int32 => 0;
+            }
+
+            public extension<T> MyRange<T>
+            {
+                public func Iterate(this&) -> MyRangeIter<T> => new MyRangeIter<T> { cur = this.start };
+            }
+
+            public func CallSites(t: MyText, r: MyRange<int32>, f: Function<int32, int32, bool>) -> int32
+            {
+                let _a = t[new RangeFull {}];
+                let _it = r.Iterate();
+                return f(1, true);
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "ext_fn_hover.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        // 1. Extension-generic indexer `t[...]` substitutes R -> RangeFull
+        var (idxLine, idxCol) = PosAfter(code, "let _a = t");
+        var idxHover = model.GetHover(idxLine, idxCol);
+        Assert.NotNull(idxHover);
+        Assert.Contains("RangeFull", idxHover!.DisplayString);
+        Assert.DoesNotContain("index: R)", idxHover.DisplayString);
+        Assert.Contains("RangeFull", idxHover.QualifiedType ?? "");
+
+        // 2. Extension-generic range method `r.Iterate()` substitutes T -> int32
+        var (itLine, itCol) = PosAfter(code, "let _it = r.");
+        var itHover = model.GetHover(itLine, itCol);
+        Assert.NotNull(itHover);
+        Assert.Contains("MyRangeIter<int32>", itHover!.DisplayString);
+        Assert.DoesNotContain("<T>", itHover.DisplayString);
+
+        // 3. `Function.Invoke` on `(` of `f(1, true)` substitutes TReturn & flattened TParams...
+        var (fnLine, fnCol) = PosAfter(code, "return f");
+        var fnHover = model.GetHover(fnLine, fnCol);
+        Assert.NotNull(fnHover);
+        Assert.Contains("int32", fnHover!.DisplayString);
+        Assert.Contains("bool", fnHover.DisplayString);
+        Assert.Contains("-> int32", fnHover.DisplayString);
+        Assert.DoesNotContain("TReturn", fnHover.DisplayString);
+        Assert.DoesNotContain("TParams", fnHover.DisplayString);
+        Assert.DoesNotContain("(", fnHover.QualifiedType ?? "");
+    }
+
+    [Fact]
+    public void PropertyBackingField_AndContextualFieldValue_HoverAndResolve()
+    {
+        string code = CompilerTestBed.FullPrelude + """
+            public struct Counter
+            {
+                public Auto: int32 { get; set; }
+
+                public Clamped: int32
+                {
+                    get => field;
+                    set
+                    {
+                        let r: int32 mut& = &mut field;
+                        *r = value;
+                    }
+                }
+
+                public EscapedLocal: int32
+                {
+                    get
+                    {
+                        let @field = 7;
+                        return @field;
+                    }
+                }
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "prop_field_value.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var ctx = comp.Context!;
+
+        var autoProp = ctx.PropertySymbols.First(static p => p.Name.Text == "Auto");
+        Assert.True(autoProp.HasBacking);
+        Assert.NotNull(autoProp.BackingField);
+        Assert.Equal("<field:Auto>", ctx.GetFieldSymbol(autoProp.BackingField!.Value)!.Name.Text);
+
+        var clampedProp = ctx.PropertySymbols.First(static p => p.Name.Text == "Clamped");
+        Assert.True(clampedProp.HasBacking);
+        Assert.NotNull(clampedProp.BackingField);
+        Assert.Equal("<field:Clamped>", ctx.GetFieldSymbol(clampedProp.BackingField!.Value)!.Name.Text);
+        Assert.NotNull(clampedProp.SetterValueParameter);
+
+        var escapedProp = ctx.PropertySymbols.First(static p => p.Name.Text == "EscapedLocal");
+        Assert.False(escapedProp.HasBacking);
+        Assert.Null(escapedProp.BackingField);
+
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        // Hover on `field` inside `get => field;` -> `(field)`
+        var (getFieldL, getFieldC) = PosAfter(code, "get => fi");
+        var getFieldHover = model.GetHover(getFieldL, getFieldC);
+        Assert.NotNull(getFieldHover);
+        Assert.StartsWith("(field) ", getFieldHover!.DisplayString);
+        Assert.Contains("int32", getFieldHover.DisplayString);
+
+        // Hover on `field` inside `&mut field;` -> `(field)`
+        var (mutFieldL, mutFieldC) = PosAfter(code, "&mut fi");
+        var mutFieldHover = model.GetHover(mutFieldL, mutFieldC);
+        Assert.NotNull(mutFieldHover);
+        Assert.StartsWith("(field) ", mutFieldHover!.DisplayString);
+
+        // Hover on `value` inside `*r = value;` -> `(parameter)`
+        var (valL, valC) = PosAfter(code, "*r = va");
+        var valHover = model.GetHover(valL, valC);
+        Assert.NotNull(valHover);
+        Assert.StartsWith("(parameter) value: int32", valHover!.DisplayString);
+
+        // Hover on escaped `@field` inside `return @field;` -> `(local)`
+        var (shL, shC) = PosAfter(code, "return @fi");
+        var shHover = model.GetHover(shL, shC);
+        Assert.NotNull(shHover);
+        Assert.StartsWith("(local) field: int32", shHover!.DisplayString);
+
+        // Unescaped shadowing `let field = 7;` inside a property accessor is rejected with MH2021
+        var shadowBad = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public struct BadShadow
+            {
+                public X: int32
+                {
+                    get
+                    {
+                        let field = 7;
+                        return field;
+                    }
+                }
+            }
+            """, "bad_shadow_field.mh");
+        Assert.Contains(shadowBad.Diagnostics, static d => d.Code == "MH2021");
+
+        // Trait property using contextual `field` reports MH2020
+        var bad = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public trait Bad
+            {
+                X: int32 { get => field; }
+            }
+            """, "bad_prop_field.mh");
+        Assert.Contains(bad.Diagnostics, static d => d.Code == "MH2020");
     }
 }

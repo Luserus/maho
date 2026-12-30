@@ -2,6 +2,7 @@ using Miryo;
 
 namespace Maho.Tests;
 
+[Collection("ProcessState")]
 public sealed class MiryoTests
 {
     [Fact]
@@ -71,6 +72,19 @@ public sealed class MiryoTests
         Assert.Contains(MiryoCommandLine.VersionString, sw.ToString());
     }
 
+    private const string StandardTemplatesConfig = """
+        [templates]
+        bin_template = "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"{entry_file}\"\nImplicitTopLevel: true\n"
+        lib_template = "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"{entry_file}\"\nImplicitTopLevel: false\n"
+        bin_source_path = "Program.mh"
+        bin_source = "println(\"Hello from {project_name}!\");\n"
+        lib_source_path = "Lib.mh"
+        lib_source = "public struct {module_name};\n"
+        workspace_template = "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n"
+        workspace_root_template = "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n"
+        gitignore = "bin/\nobj/\n"
+        """;
+
     [Fact]
     public void MiryoCommandLine_NewCommand_ScaffoldsBinaryProject()
     {
@@ -81,6 +95,7 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
+            File.WriteAllText(Path.Combine(tempDir, "miryo.config"), StandardTemplatesConfig);
             using var sw = new StringWriter();
             int exitCode = MiryoCommandLine.Run(["new", "bin", "SampleApp"], sw, sw);
             Assert.Equal(0, exitCode);
@@ -88,7 +103,7 @@ public sealed class MiryoTests
             string projDir = Path.Combine(tempDir, "SampleApp");
             Assert.True(Directory.Exists(projDir));
             Assert.True(File.Exists(Path.Combine(projDir, "SampleApp.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
+            Assert.True(File.Exists(Path.Combine(projDir, "Program.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
 
             string mhprContent = File.ReadAllText(Path.Combine(projDir, "SampleApp.mrpr"));
@@ -112,6 +127,7 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
+            File.WriteAllText(Path.Combine(tempDir, "miryo.config"), StandardTemplatesConfig);
             using var sw = new StringWriter();
             int exitCode = MiryoCommandLine.Run(["new", "lib", "SampleLib"], sw, sw);
             Assert.Equal(0, exitCode);
@@ -119,7 +135,7 @@ public sealed class MiryoTests
             string projDir = Path.Combine(tempDir, "SampleLib");
             Assert.True(Directory.Exists(projDir));
             Assert.True(File.Exists(Path.Combine(projDir, "SampleLib.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Lib.mh")));
+            Assert.True(File.Exists(Path.Combine(projDir, "Lib.mh")));
             Assert.True(File.Exists(Path.Combine(projDir, ".gitignore")));
         }
         finally
@@ -130,7 +146,7 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_NewCommand_WhenConfigNotFound_OutputsWarningAndUsesDefaults()
+    public void MiryoCommandLine_NewCommand_WhenConfigNotFound_ReturnsError()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_NewWarn_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -139,17 +155,14 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
-            using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "bin", "WarnApp"], sw, sw);
-            Assert.Equal(0, exitCode);
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "WarnApp"], swOut, swErr);
+            Assert.Equal(1, exitCode);
 
-            string output = sw.ToString();
+            string output = swErr.ToString();
             Assert.Contains("Configuration file 'miryo.config' not found. Run 'miryo sdk install' or 'miryo config refresh' to download it.", output);
-            Assert.Contains("Created Maho application project 'WarnApp' successfully.", output);
-
-            string projDir = Path.Combine(tempDir, "WarnApp");
-            Assert.True(File.Exists(Path.Combine(projDir, "WarnApp.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
+            Assert.False(Directory.Exists(Path.Combine(tempDir, "WarnApp")));
         }
         finally
         {
@@ -205,7 +218,7 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_NewCommand_ExplicitMissingConfig_OutputsWarningAndUsesDefaults()
+    public void MiryoCommandLine_NewCommand_ExplicitMissingConfig_ReturnsError()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_NewMissing_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -216,19 +229,15 @@ public sealed class MiryoTests
             Directory.SetCurrentDirectory(tempDir);
             string missingConfig = Path.Combine(tempDir, "non_existent.config");
 
-            using var sw = new StringWriter();
-            int exitCode = MiryoCommandLine.Run(["new", "bin", "FallbackApp", $"--config={missingConfig}"], sw, sw);
-            Assert.Equal(0, exitCode);
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int exitCode = MiryoCommandLine.Run(["new", "bin", "FallbackApp", $"--config={missingConfig}"], swOut, swErr);
+            Assert.Equal(1, exitCode);
 
-            string output = sw.ToString();
+            string output = swErr.ToString();
             Assert.Contains("Configuration file", output);
             Assert.Contains("not found. Run 'miryo sdk install' or 'miryo config refresh' to download miryo.config.", output);
-            Assert.Contains("Created Maho application project 'FallbackApp' successfully.", output);
-
-            string projDir = Path.Combine(tempDir, "FallbackApp");
-            Assert.True(Directory.Exists(projDir));
-            Assert.True(File.Exists(Path.Combine(projDir, "FallbackApp.mrpr")));
-            Assert.True(File.Exists(Path.Combine(projDir, "src", "Program.mh")));
+            Assert.False(Directory.Exists(Path.Combine(tempDir, "FallbackApp")));
         }
         finally
         {
@@ -308,7 +317,7 @@ public sealed class MiryoTests
             Assert.Equal(0, exitCode);
             string output = swOut.ToString();
             Assert.Contains("succeeded |", output);
-            Assert.Contains("build succeeded in", output);
+            Assert.Contains("check succeeded in", output);
             Assert.Contains("errors: 0, warnings: 0", output);
             Assert.DoesNotContain("compilation failed due to", output);
             Assert.DoesNotContain("compilation failed due to", swErr.ToString());
@@ -351,12 +360,12 @@ public sealed class MiryoTests
             string errOutput = swErr.ToString();
 
             // Pipeline stages
-            Assert.Contains("Analyzing project configuration...", output);
-            Assert.Contains("Compiling project...", output);
+            Assert.Contains("Loaded project", output);
+            Assert.Contains("Compiled project", output);
             Assert.Contains("failed    |", output);
 
-            // End build status and stats
-            Assert.Contains("build failed in", output);
+            // End check status and stats
+            Assert.Contains("check failed in", output);
             Assert.Contains("errors: 1, warnings: 0", output);
 
             // Stderr should contain diagnostics under compiler:, but NOT "compilation failed due to"
@@ -373,14 +382,14 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_CheckCommand_IsUnknownCommand()
+    public void MiryoCommandLine_CheckCommand_IsSupported()
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["check"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["check", "--bogus"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
-        Assert.Contains("unknown command 'check'", swErr.ToString());
+        Assert.Contains("unknown option '--bogus' for 'miryo check'", swErr.ToString());
     }
 
     [Fact]
@@ -388,6 +397,8 @@ public sealed class MiryoTests
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_Clean_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
+        File.WriteAllText(Path.Combine(tempDir, "App.mhpr"), "EntryFile : \"Program.mh\";\n");
+        File.WriteAllText(Path.Combine(tempDir, "Program.mh"), "");
         Directory.CreateDirectory(Path.Combine(tempDir, "bin"));
         Directory.CreateDirectory(Path.Combine(tempDir, "obj"));
 
@@ -399,6 +410,54 @@ public sealed class MiryoTests
 
             Assert.False(Directory.Exists(Path.Combine(tempDir, "bin")));
             Assert.False(Directory.Exists(Path.Combine(tempDir, "obj")));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoCommandLine_Clean_WithoutProjectOrWorkspace_FailsAndPreservesBinObj()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_CleanNoProj_" + Guid.NewGuid().ToString("N"));
+        string binDir = Path.Combine(tempDir, "bin");
+        string objDir = Path.Combine(tempDir, "obj");
+        Directory.CreateDirectory(binDir);
+        Directory.CreateDirectory(objDir);
+
+        try
+        {
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int exitCode = MiryoCommandLine.Run(["clean", tempDir, "--color=never"], swOut, swErr);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("no Maho project or workspace found", swErr.ToString());
+            Assert.True(Directory.Exists(binDir));
+            Assert.True(Directory.Exists(objDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void MiryoCommandLine_Clean_RefusesToDeleteProjectRoot()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_CleanRoot_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        File.WriteAllText(Path.Combine(tempDir, "App.mhpr"), "EntryFile : \"Program.mh\";\nBinDirectory : \".\";\n");
+        File.WriteAllText(Path.Combine(tempDir, "Program.mh"), "");
+
+        try
+        {
+            using var swOut = new StringWriter();
+            using var swErr = new StringWriter();
+            int exitCode = MiryoCommandLine.Run(["clean", tempDir, "--color=never"], swOut, swErr);
+            Assert.Equal(1, exitCode);
+            Assert.Contains("refusing to delete project/workspace root", swErr.ToString());
+            Assert.True(Directory.Exists(tempDir));
         }
         finally
         {
@@ -503,15 +562,15 @@ public sealed class MiryoTests
     }
 
     [Fact]
-    public void MiryoCommandLine_CompilerServer_RespectsColorNever()
+    public void MiryoCommandLine_LsInvalidSubcommand_RespectsColorNever()
     {
         using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        int exitCode = MiryoCommandLine.Run(["compiler-server", "invalid", "--color=never"], swOut, swErr);
+        int exitCode = MiryoCommandLine.Run(["ls", "invalid", "--color=never"], swOut, swErr);
 
         Assert.Equal(1, exitCode);
         string errOutput = swErr.ToString();
-        Assert.StartsWith("error: invalid arguments for compiler-server.", errOutput);
+        Assert.StartsWith("error: unknown ls subcommand 'invalid'.", errOutput);
         Assert.DoesNotContain("\u001b[", errOutput, StringComparison.Ordinal);
     }
 
@@ -541,6 +600,7 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
+            File.WriteAllText(Path.Combine(tempDir, "miryo.config"), StandardTemplatesConfig);
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
 
@@ -584,6 +644,7 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
+            File.WriteAllText(Path.Combine(tempDir, "miryo.config"), StandardTemplatesConfig);
 
             // Standalone workspace can be promoted to root with --add-gitignore
             string standaloneDir = Path.Combine(tempDir, "Standalone");
@@ -764,14 +825,83 @@ public sealed class MiryoTests
             // Space-separated long options reject with '=' guidance.
             using var swOutSpace = new StringWriter();
             using var swErrSpace = new StringWriter();
-            int spaceExit = MiryoCommandLine.Run(["build", "--profile", "release", projDir], swOutSpace, swErrSpace);
+            int spaceExit = MiryoCommandLine.Run(["build", "--config", "miryo.config", projDir], swOutSpace, swErrSpace);
             Assert.Equal(1, spaceExit);
             Assert.Contains("requires '=' syntax", swErrSpace.ToString());
-            Assert.Contains("--profile=<value>", swErrSpace.ToString());
+            Assert.Contains("--config=<value>", swErrSpace.ToString());
         }
         finally
         {
             Directory.SetCurrentDirectory(originalCwd);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void NewProject_DefaultsFlat_WithSrcFlagCreatesSrc_AndWorkspaceCreatesSrc()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "miryo_new_layout_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string tmplConfig = Path.Combine(tempDir, "templates.config");
+            File.WriteAllText(tmplConfig, StandardTemplatesConfig);
+
+            // Workspace creates top-level src/.
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "workspace", "MyWs", $"--path={tempDir}", $"--config={tmplConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(tempDir, "MyWs", "MyWs.mrws")));
+                Assert.True(Directory.Exists(Path.Combine(tempDir, "MyWs", "src")));
+            }
+
+            string wsSrc = Path.Combine(tempDir, "MyWs", "src");
+
+            // Default bin project is flat (no inner src/).
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "bin", "FlatApp", $"--path={wsSrc}", $"--config={tmplConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(wsSrc, "FlatApp", "Program.mh")));
+                Assert.False(Directory.Exists(Path.Combine(wsSrc, "FlatApp", "src")));
+                Assert.Contains("EntryFile: \"Program.mh\"", File.ReadAllText(Path.Combine(wsSrc, "FlatApp", "FlatApp.mrpr")));
+            }
+
+            // --with-src creates src/Program.mh and sets EntryFile accordingly.
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "bin", "SrcApp", "--with-src", $"--path={tempDir}", $"--config={tmplConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(tempDir, "SrcApp", "src", "Program.mh")));
+                Assert.Contains("EntryFile: \"src/Program.mh\"", File.ReadAllText(Path.Combine(tempDir, "SrcApp", "SrcApp.mrpr")));
+            }
+
+            // Default lib project is flat; --with-src puts Lib.mh under src/.
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "lib", "FlatLib", $"--path={wsSrc}", $"--config={tmplConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(wsSrc, "FlatLib", "Lib.mh")));
+                Assert.False(Directory.Exists(Path.Combine(wsSrc, "FlatLib", "src")));
+                Assert.Contains("EntryFile: \"Lib.mh\"", File.ReadAllText(Path.Combine(wsSrc, "FlatLib", "FlatLib.mrpr")));
+            }
+
+            using (var o = new StringWriter())
+            using (var e = new StringWriter())
+            {
+                int rc = MiryoCommandLine.Run(["new", "lib", "SrcLib", "--with-src", $"--path={tempDir}", $"--config={tmplConfig}"], o, e);
+                Assert.Equal(0, rc);
+                Assert.True(File.Exists(Path.Combine(tempDir, "SrcLib", "src", "Lib.mh")));
+                Assert.Contains("EntryFile: \"src/Lib.mh\"", File.ReadAllText(Path.Combine(tempDir, "SrcLib", "SrcLib.mrpr")));
+            }
+        }
+        finally
+        {
             Directory.Delete(tempDir, true);
         }
     }

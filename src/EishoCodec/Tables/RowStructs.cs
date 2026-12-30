@@ -6,7 +6,7 @@ namespace EishoCodec.Tables;
 // Tier 1 — Core Source-of-Truth Tables (0x01..0x20)
 // ============================================================================
 
-[StructLayout(LayoutKind.Explicit, Size = 56)]
+[StructLayout(LayoutKind.Explicit, Size = 80)]
 public struct ModuleDefRow
 {
     [FieldOffset(0)] public uint NameStr;
@@ -22,6 +22,10 @@ public struct ModuleDefRow
     [FieldOffset(40)] public uint MemberFuncEnd;
     [FieldOffset(44)] public uint ExtensionFuncEnd;
     [FieldOffset(48)] public ulong ConcreteIlEnd;
+    [FieldOffset(56)] public uint OriginScopeStr;
+    [FieldOffset(60)] public uint Reserved;
+    [FieldOffset(64)] public ulong GlobalIdLo;
+    [FieldOffset(72)] public ulong GlobalIdHi;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 16)]
@@ -193,6 +197,14 @@ public struct AliasDefRow
     [FieldOffset(8)] public AliasFlags Flags;
     [FieldOffset(12)] public uint TargetTypeBlob;
     [FieldOffset(16)] public uint FirstGenericParam;
+}
+
+[StructLayout(LayoutKind.Explicit, Size = 12)]
+public struct ConstSpecRow
+{
+    [FieldOffset(0)] public MetaToken OwnerType;
+    [FieldOffset(4)] public MetaToken ConstToken;
+    [FieldOffset(8)] public uint InstantiationBlob;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 20)]

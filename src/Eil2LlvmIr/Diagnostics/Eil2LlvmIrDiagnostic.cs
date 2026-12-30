@@ -44,5 +44,7 @@ public static class DiagnosticCodes
     public const string IrVerificationFailed = "EI1009";
     public const string DynamicFeatureDeferred = "EI1010";
     public const string EhUnsupported = "EI1011";
+    public const string ReflectionMetadataStripped = "EI1012";
+    public const string ReflectionEmitUnavailable = "EI1013";
 }
 

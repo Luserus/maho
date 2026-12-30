@@ -3,7 +3,7 @@ using Maho.Syntax;
 namespace Maho.Syntax;
 
 /// <summary> Represents the template body of a macro arm, preserving token structure for hygiene and substitution. </summary>
-internal sealed class MacroTemplateSyntax : SyntaxNode
+internal sealed class MacroTemplateSyntax : CompositeSyntaxNode
 {
     /// <summary> The token stream comprising the macro template. </summary>
     public TokenStream Tokens { get; }

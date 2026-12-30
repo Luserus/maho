@@ -150,7 +150,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         var barSym = compilation.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
-        var barHandle = ResolutionContext.GetHandle(barSym);
+        var barHandle = ResolutionContext.FindHandleInScope(barSym);
         var fooConfs = compilation.Context.Conformances
             .Where(c => c.TargetType.ToDisplayString(compilation.Context) == "Foo" && c.TraitHandle == barHandle)
             .ToList();
@@ -195,7 +195,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
 
         Assert.False(shadowsOuter.HasErrors);
         var barSym = shadowsOuter.Context.TypeSymbols.Single(t => t.Name.Text == "Bar");
-        var barHandle = ResolutionContext.GetHandle(barSym);
+        var barHandle = ResolutionContext.FindHandleInScope(barSym);
         var fooConfs = shadowsOuter.Context.Conformances
             .Where(c => c.TargetType.ToDisplayString(shadowsOuter.Context) == "Foo" && c.TraitHandle == barHandle)
             .ToList();
@@ -383,7 +383,7 @@ public sealed class ScopedConformanceAndModuleResolutionTests
         Assert.False(modCDisambig.HasErrors, string.Join("\n", modCDisambig.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var pairSym = modCDisambig.Context.TypeSymbols.Single(t => t.Name.Text == "PairHolders");
-        var pairScope = pairSym.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(pairSym))!;
+        var pairScope = pairSym.EnclosingScope.GetChildScope(ResolutionContext.FindHandleInScope(pairSym))!;
         var firstField = pairScope.Symbols.Values.OfType<FieldSymbol>().Single(f => f.Name.Text == "first");
         var secondField = pairScope.Symbols.Values.OfType<FieldSymbol>().Single(f => f.Name.Text == "second");
         Assert.NotEqual(firstField.Type, secondField.Type);

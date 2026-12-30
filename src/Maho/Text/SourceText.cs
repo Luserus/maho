@@ -1,34 +1,57 @@
 using System;
+using System.Buffers;
 using System.IO;
-using System.IO.MemoryMappedFiles;
+using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace Maho.Text;
+
 /// <summary>
-/// Represents the source text of the program.
-/// Supports two load modes:
-///   Eager       — file is decoded immediately into a string at construction time.
-///   LazyCached  — file is decoded into a string on first access then cached.
+/// Represents UTF-8 encoded Maho source text backed by an immutable eager byte buffer.
+/// Leading UTF-8 BOMs (<c>EF BB BF</c>) are stripped on load so all <see cref="TextSpan"/>
+/// offsets are zero-based UTF-8 byte indices into the post-BOM content.
 /// </summary>
-internal sealed class SourceText : IDisposable
+internal sealed class SourceText
 {
-    private string? cachedText;                         // decoded string, null until loaded in LazyCached mode
-    private readonly MemoryMappedFile? mmf;             // memory-mapped file, kept open for LazyCached lazy decode
-    private readonly MemoryMappedViewAccessor? accessor;
-    private readonly long fileLength;                   // raw byte length of the file
-    private readonly SourceTextLoadMode loadMode;
-    private TextLine[]? lazyLines;                      // line table, parsed on first access
+    internal static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    internal static readonly UTF8Encoding LossyUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+
+    private readonly byte[] bytes;
+    private TextLine[]? lazyLines;
+    private string? lazyHash;
+    private Maho.Syntax.SyntaxTrivia[]? triviaBuffer;
+
+    /// <summary> Attaches the flat per-file trivia buffer produced by the lexer (idempotent across concurrent re-lexes). </summary>
+    internal Maho.Syntax.SyntaxTrivia[] AttachTriviaBuffer(Maho.Syntax.SyntaxTrivia[] buffer) =>
+        Interlocked.CompareExchange(ref triviaBuffer, buffer, null) ?? buffer;
+
+    /// <summary> Returns a zero-allocation span over a slice of the attached flat trivia buffer. </summary>
+    internal ReadOnlySpan<Maho.Syntax.SyntaxTrivia> GetTriviaSpan(int start, int length)
+    {
+        var buf = Volatile.Read(ref triviaBuffer);
+        if (buf is null || length <= 0 || (uint)start >= (uint)buf.Length || start + length > buf.Length)
+            return [];
+        return buf.AsSpan(start, length);
+    }
+
+    /// <summary> Materializes a <see cref="Maho.Syntax.SyntaxTrivia"/> array slice from the attached flat trivia buffer. </summary>
+    internal Maho.Syntax.SyntaxTrivia[] GetTriviaSlice(int start, int length)
+    {
+        var span = GetTriviaSpan(start, length);
+        return span.IsEmpty ? [] : span.ToArray();
+    }
 
     // --- Public properties ---
 
-    /// <summary> All lines in the source text. Parsed lazily on first access. </summary>
-    public TextLine[] Lines => lazyLines ?? ParseLines();
+    /// <summary> All lines in the source text (byte-offset spans). Parsed lazily on first access. </summary>
+    public TextLine[] Lines => lazyLines ??= ParseLines();
 
-    /// <summary> Character length of the source text. </summary>
-    public int Length => EnsureText().Length;
+    /// <summary> Length of the post-BOM source text in UTF-8 bytes. </summary>
+    public int Length => bytes.Length;
 
-    /// <summary> Character at the given position. </summary>
-    public char this[int position] => EnsureText()[position];
+    /// <summary> UTF-8 byte at the given zero-based byte offset. </summary>
+    public byte this[int position] => bytes[position];
 
     /// <summary> Optional file path this source was loaded from. </summary>
     public string? FilePath { get; }
@@ -36,172 +59,165 @@ internal sealed class SourceText : IDisposable
     /// <summary> File write time recorded when loaded from disk, or null for in-memory text. </summary>
     public DateTime? LastWriteTimeUtc { get; set; }
 
-    /// <summary> File size in bytes recorded when loaded from disk, or null for in-memory text. </summary>
+    /// <summary> Original file size in bytes recorded when loaded from disk, or null for in-memory text. </summary>
     public long? FileLength { get; set; }
 
-    private string? lazyHash;
-    /// <summary> SHA256 content hash of the source text. </summary>
-    public string ContentHash => lazyHash ??= ComputeHash();
+    /// <summary> Whether a leading UTF-8 BOM (<c>EF BB BF</c>) was present and stripped on load. </summary>
+    public bool HadUtf8Bom { get; }
 
-    /// <summary>Computes the uppercase hex SHA-256 hash of the UTF-8 encoded source text.</summary>
-    private string ComputeHash()
-    {
-        var bytes = Encoding.UTF8.GetBytes(EnsureText());
-        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
-    }
+    /// <summary> SHA-256 hex content hash of the post-BOM UTF-8 bytes. </summary>
+    public string ContentHash => lazyHash ??= Convert.ToHexString(SHA256.HashData(bytes));
 
     // --- Constructors ---
 
-    /// <summary> Loads source text from a file. </summary>
+    /// <summary> Eagerly loads a source file into an immutable UTF-8 byte buffer, stripping any leading UTF-8 BOM. </summary>
     public SourceText(SourceFile sourceFile)
     {
         FilePath = sourceFile.FilePath;
 
-        if (!File.Exists(sourceFile.FilePath))
+        var fi = new FileInfo(sourceFile.FilePath);
+        if (!fi.Exists)
             throw new FileNotFoundException("Source file not found", sourceFile.FilePath);
 
-        loadMode = sourceFile.LoadMode;
-
-        var fi = new FileInfo(sourceFile.FilePath);
-        fileLength = fi.Length;
         FileLength = fi.Length;
         LastWriteTimeUtc = fi.LastWriteTimeUtc;
 
-        if (fileLength == 0)
+        if (fi.Length == 0)
         {
-            // Empty files bypass the memory-mapped path entirely so downstream code still sees a
-            // fully initialized text object with a consistent empty-line table.
-            cachedText = string.Empty;
+            bytes = [];
             lazyLines = [];
             return;
         }
 
-        mmf = MemoryMappedFile.CreateFromFile(
-            sourceFile.FilePath, FileMode.Open, null, 0L, MemoryMappedFileAccess.Read);
-        accessor = mmf.CreateViewAccessor(0, fileLength, MemoryMappedFileAccess.Read);
-
-        if (loadMode is SourceTextLoadMode.Eager)
+        byte[] raw = File.ReadAllBytes(sourceFile.FilePath);
+        if (HasUtf8Bom(raw))
         {
-            // Eager mode pays the decode cost once up front and immediately releases the OS-backed
-            // mapping so the rest of analysis works against a normal managed string.
-            cachedText = DecodeFromAccessor();
-            lazyLines = ParseLines();
-            accessor.Dispose();
-            mmf.Dispose();
+            HadUtf8Bom = true;
+            bytes = raw.AsSpan(3).ToArray();
         }
-        // LazyCached keeps the mapping alive until somebody actually asks for decoded characters.
+        else
+        {
+            bytes = raw;
+        }
     }
 
-    /// <summary> Wraps an already-decoded in-memory string. Always eager. </summary>
+    /// <summary> Wraps an in-memory string by encoding it as UTF-8 and stripping any leading U+FEFF BOM. </summary>
     public SourceText(string text, string? filePath = null)
     {
         FilePath = filePath;
-        if (filePath != null && File.Exists(filePath))
+        if (filePath is not null)
         {
             try
             {
                 var fi = new FileInfo(filePath);
-                LastWriteTimeUtc = fi.LastWriteTimeUtc;
-                FileLength = fi.Length;
+                if (fi.Exists)
+                {
+                    LastWriteTimeUtc = fi.LastWriteTimeUtc;
+                    FileLength = fi.Length;
+                }
             }
             catch { }
         }
-        cachedText = text ?? string.Empty;
-        loadMode = SourceTextLoadMode.Eager;
-        lazyLines = ParseLines();
+
+        if (string.IsNullOrEmpty(text))
+        {
+            bytes = [];
+            lazyLines = [];
+            return;
+        }
+
+        if (text[0] == '\uFEFF')
+        {
+            HadUtf8Bom = true;
+            text = text[1..];
+        }
+
+        bytes = LossyUtf8.GetBytes(text);
     }
 
-    /// <summary> Returns a non-allocating character view over one source span. </summary>
-    public ReadOnlySpan<char> AsSpan(TextSpan span)
+    /// <summary> Wraps an already-read UTF-8 byte buffer, stripping any leading UTF-8 BOM. </summary>
+    public SourceText(byte[] utf8Bytes, string? filePath = null)
     {
-        if (span.Length == 0)
-            return [];
-
-        return EnsureText().AsSpan(span.Start, span.Length);
+        FilePath = filePath;
+        if (HasUtf8Bom(utf8Bytes))
+        {
+            HadUtf8Bom = true;
+            bytes = utf8Bytes.AsSpan(3).ToArray();
+        }
+        else
+        {
+            bytes = utf8Bytes;
+        }
     }
 
-    /// <summary>Returns the full decoded source text.</summary>
-    public override string ToString() => EnsureText();
+    /// <summary> Returns <see langword="true"/> when <paramref name="data"/> begins with the 3-byte UTF-8 BOM (<c>EF BB BF</c>). </summary>
+    public static bool HasUtf8Bom(ReadOnlySpan<byte> data) =>
+        data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF;
 
-    /// <summary>Returns the substring of the source text covered by <paramref name="span"/>.</summary>
+    /// <summary> Returns a non-allocating UTF-8 byte view over the entire post-BOM source text. </summary>
+    public ReadOnlySpan<byte> AsBytes() => bytes;
+
+    /// <summary> Returns a non-allocating UTF-8 byte view over one source span. </summary>
+    public ReadOnlySpan<byte> AsSpan(TextSpan span) =>
+        span.Length == 0 ? [] : bytes.AsSpan(span.Start, span.Length);
+
+    /// <summary> Returns a non-allocating UTF-8 byte view over <paramref name="length"/> bytes starting at <paramref name="start"/>. </summary>
+    public ReadOnlySpan<byte> AsSpan(int start, int length) =>
+        length == 0 ? [] : bytes.AsSpan(start, length);
+
+    /// <summary> Decodes the full UTF-8 source buffer into a UTF-16 <see cref="string"/> on demand (replacing invalid bytes with U+FFFD for display). </summary>
+    public override string ToString() => bytes.Length == 0 ? string.Empty : LossyUtf8.GetString(bytes);
+
+    /// <summary> Decodes the UTF-8 byte slice covered by <paramref name="span"/> into a UTF-16 <see cref="string"/>. </summary>
     public string ToString(TextSpan span)
     {
         if (span.Length == 0)
             return string.Empty;
 
-        return EnsureText().Substring(span.Start, span.Length);
+        return LossyUtf8.GetString(bytes.AsSpan(span.Start, span.Length));
     }
 
-    // --- Private helpers ---
+    // --- Line parsing (UTF-8 byte offsets) ---
 
-    /// <summary>
-    /// Returns the decoded text, decoding from the memory-mapped file if this is
-    /// LazyCached and the text hasn't been decoded yet.
-    /// </summary>
-    private string EnsureText()
-    {
-        if (cachedText is not null)
-            return cachedText;
-
-        // The first text read in LazyCached mode flips the object into a normal cached-string view.
-        cachedText = DecodeFromAccessor();
-        return cachedText;
-    }
-
-    /// <summary> Reads the entire file from the memory-mapped accessor and decodes as UTF-8. </summary>
-    private string DecodeFromAccessor()
-    {
-        var buffer = new byte[fileLength];
-        accessor!.ReadArray(0, buffer, 0, (int)fileLength);
-        return Encoding.UTF8.GetString(buffer);
-    }
-
-    // --- Line parsing ---
-
-    /// <summary>Builds and caches the line table for the decoded source text, preserving a trailing empty line if needed.</summary>
+    /// <summary> Builds the line table directly over UTF-8 bytes, preserving a trailing empty line. </summary>
     private TextLine[] ParseLines()
     {
-        var text = EnsureText();
-        int lineCount = CountLines(text);
+        ReadOnlySpan<byte> span = bytes;
+        int lineCount = CountLines(span);
         TextLine[] lines = new TextLine[lineCount];
         int position = 0;
         int lineStart = 0;
         int lineIndex = 0;
 
-        while (position < text.Length)
+        while (position < span.Length)
         {
-            int breakWidth = GetLineBreakWidth(text, position);
-
+            int breakWidth = GetLineBreakWidth(span, position);
             if (breakWidth == 0)
             {
                 position++;
                 continue;
             }
 
-            AddLine(lines, ref lineIndex, position, lineStart, breakWidth);
+            lines[lineIndex++] = new TextLine(this, lineStart, position - lineStart, position - lineStart + breakWidth);
             position += breakWidth;
             lineStart = position;
         }
 
-        // Keep the trailing unterminated line addressable; diagnostics rely on this behavior
         if (position >= lineStart)
-            AddLine(lines, ref lineIndex, position, lineStart, 0);
+            lines[lineIndex] = new TextLine(this, lineStart, position - lineStart, position - lineStart);
 
-        lazyLines = lines;
-        return lazyLines;
+        return lines;
     }
 
-    /// <summary>Counts the number of lines in <paramref name="text"/> using the same line-break rules as <see cref="ParseLines"/>.</summary>
-    private static int CountLines(string text)
+    private static int CountLines(ReadOnlySpan<byte> span)
     {
         int position = 0;
         int lineStart = 0;
         int lineCount = 0;
 
-        while (position < text.Length)
+        while (position < span.Length)
         {
-            int breakWidth = GetLineBreakWidth(text, position);
-
+            int breakWidth = GetLineBreakWidth(span, position);
             if (breakWidth == 0)
             {
                 position++;
@@ -219,41 +235,25 @@ internal sealed class SourceText : IDisposable
         return lineCount;
     }
 
-    /// <summary>Populates the next <see cref="TextLine"/> entry in <paramref name="lines"/> and advances <paramref name="lineIndex"/>.</summary>
-    private void AddLine(TextLine[] lines, ref int lineIndex, int position, int start, int breakWidth)
+    private static int GetLineBreakWidth(ReadOnlySpan<byte> span, int position)
     {
-        int length = position - start;
-        int lengthIncludingBreak = length + breakWidth;
-        lines[lineIndex++] = new TextLine(this, start, length, lengthIncludingBreak);
-    }
-
-    /// <summary>Returns the character width of a line break at <paramref name="position"/> (2 for CRLF, 1 for CR/LF, or 0).</summary>
-    private static int GetLineBreakWidth(string text, int position)
-    {
-        char ch = text[position];
-        char next = position + 1 < text.Length ? text[position + 1] : '\0';
-
-        if (ch == '\r' && next == '\n') return 2;  // CRLF
-        if (ch == '\r' || ch == '\n') return 1;    // CR or LF
-
+        byte b = span[position];
+        if (b == (byte)'\n')
+            return 1;
+        if (b == (byte)'\r')
+            return position + 1 < span.Length && span[position + 1] == (byte)'\n' ? 2 : 1;
         return 0;
     }
 
     // --- Line index lookup ---
 
-    /// <summary>
-    /// Returns the zero-based line index for the given character position
-    /// using binary search over the line table.
-    /// </summary>
+    /// <summary> Returns the zero-based line index for the given UTF-8 byte offset using binary search. </summary>
     public int GetLineIndex(int position)
     {
-        var lines = Lines; // Forces line parsing once, then reuses the cached table for all lookups.
-
+        var lines = Lines;
         int lower = 0;
         int upper = lines.Length - 1;
 
-        // Offset-to-line lookup is on hot paths for diagnostics and spans, so use binary search
-        // rather than scanning the line table from the start.
         while (lower <= upper)
         {
             int index = lower + ((upper - lower) >> 1);
@@ -267,10 +267,33 @@ internal sealed class SourceText : IDisposable
         return Math.Max(0, lower - 1);
     }
 
-    /// <summary>Releases any open memory-mapped file view and handle held for lazy decoding.</summary>
-    void IDisposable.Dispose()
+    // --- Encoding conversion helpers (for LSP UTF-16 fallback & diagnostics) ---
+
+    /// <summary> Compares a UTF-8 byte span with a UTF-16 char span for exact Unicode equality without allocating. </summary>
+    public static bool Utf8EqualsUtf16(ReadOnlySpan<byte> utf8, ReadOnlySpan<char> utf16)
     {
-        accessor?.Dispose();
-        mmf?.Dispose();
+        int i = 0;
+        int j = 0;
+        while (i < utf8.Length && j < utf16.Length)
+        {
+            byte b = utf8[i];
+            if (b < 0x80)
+            {
+                if (b != utf16[j])
+                    return false;
+                i++;
+                j++;
+                continue;
+            }
+
+            if (Rune.DecodeFromUtf8(utf8[i..], out var r8, out int c8) != OperationStatus.Done ||
+                Rune.DecodeFromUtf16(utf16[j..], out var r16, out int c16) != OperationStatus.Done ||
+                r8 != r16)
+                return false;
+
+            i += c8;
+            j += c16;
+        }
+        return i == utf8.Length && j == utf16.Length;
     }
 }

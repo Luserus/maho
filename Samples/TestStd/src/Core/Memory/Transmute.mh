@@ -1,0 +1,14 @@
+namespace Std.Memory;
+
+/// <summary>
+/// Safe compile-time and runtime bit-reinterpretation between equal-width integer and floating-point scalar types.
+/// </summary>
+[IntrinsicFunction("Memory.Transmute")]
+public const func Transmute<TSrc, TDst>(value: TSrc) -> TDst;
+
+/// <summary>
+/// Zero-cost unchecked bit-reinterpretation between any two equal-sized types.
+/// </summary>
+[IntrinsicFunction("Memory.ReinterpAs")]
+public unsafeonly func ReinterpAs<TSrc, TDst>(value: TSrc) -> TDst;
+

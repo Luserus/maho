@@ -56,8 +56,8 @@ internal readonly struct LifetimeRef : IEquatable<LifetimeRef>
         LifetimeKind.Inferred => "'_",
         LifetimeKind.Elided => $"'_{ElidedSlot}",
         LifetimeKind.Param when context is not null && ParameterHandle != default
-            => context.GetGenericParameterSymbol(ParameterHandle)?.Name.Text ?? $"'gp{ParameterHandle.ID.Value}",
-        LifetimeKind.Param => $"'gp{ParameterHandle.ID.Value}",
+            => context.GetGenericParameterSymbol(ParameterHandle)?.Name.Text ?? $"'gp{ParameterHandle.RowIndex}",
+        LifetimeKind.Param => $"'gp{ParameterHandle.RowIndex}",
         _ => string.Empty
     };
 

@@ -1,0 +1,44 @@
+namespace Std;
+
+// Core numeric classification and generic math traits — independent of Std.Text and heap allocation.
+public unsealed trait Numeric :
+    Addition<self, self>,
+    Subtraction<self, self>,
+    Multiplication<self, self>,
+    Division<self, self>,
+    Remainder<self, self>,
+    Equality<Bool, self>,
+    Inequality<Bool, self>,
+    LessThan<Bool, self>,
+    LessThanOrEqual<Bool, self>,
+    GreaterThan<Bool, self>,
+    GreaterThanOrEqual<Bool, self>
+{
+    const Zero: self;
+    const One: self;
+}
+
+public unsealed trait Integer :
+    Numeric,
+    BitwiseAnd<self, self>,
+    BitwiseOr<self, self>,
+    BitwiseXor<self, self>,
+    BitwiseNot<self>,
+    LeftShift<self, self>,
+    RightShift<self, self>
+{
+    static BitWidth: UInt32 { get; }
+}
+
+public unsealed trait SignedInteger : Integer, UnaryNegation<self> { }
+
+public unsealed trait UnsignedInteger : Integer { }
+
+public unsealed trait FloatingPoint : Numeric, UnaryNegation<self>
+{
+    const NaN: self;
+    const Half: self;
+    const MaxExactTrunc: self;
+    func FromInt64(value: Int64) -> self;
+    func ToInt64(this) -> Int64;
+}

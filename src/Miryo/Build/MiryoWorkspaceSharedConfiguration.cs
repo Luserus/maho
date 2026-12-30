@@ -20,6 +20,9 @@ public sealed class MiryoWorkspaceSharedConfiguration
     /// <summary> Default unified bin directory inherited by inner workspaces and projects. </summary>
     public string? BinDirectory { get; init; }
 
+    /// <summary> Default intermediate object/cache directory inherited by inner workspaces and projects. </summary>
+    public string? ObjDirectory { get; init; }
+
     /// <summary> Default implicit top-level setting for member projects. </summary>
     public bool? ImplicitTopLevel { get; init; }
 
@@ -32,7 +35,7 @@ public sealed class MiryoWorkspaceSharedConfiguration
     /// <summary> Default warnings-as-errors flag for member projects. </summary>
     public bool? WarningsAsErrors { get; init; }
 
-    /// <summary> Default optimization level for member projects. </summary>
+    /// <summary> Default optimization preference (<c>Blended</c>, <c>Size</c>, <c>Speed</c>) or explicit LLVM level (<c>O0</c>–<c>O3</c>, <c>Os</c>, <c>Oz</c>) for member projects. </summary>
     public string? Optimization { get; init; }
 
     /// <summary> Shared conditional compilation defines merged into member projects. </summary>

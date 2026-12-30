@@ -8,11 +8,8 @@ namespace Maho.Resolution;
 internal sealed class SymbolSink
 {
     public List<AttributeSymbol> AttributeSymbols { get; } = [];
-    public List<NestedAttributeSymbol> NestedAttributeSymbols { get; } = [];
     public List<TypeSymbol> TypeSymbols { get; } = [];
-    public List<NestedTypeSymbol> NestedTypeSymbols { get; } = [];
     public List<FunctionSymbol> FunctionSymbols { get; } = [];
-    public List<MethodSymbol> MethodSymbols { get; } = [];
     public List<GlobalVariableSymbol> GlobalVariableSymbols { get; } = [];
     public List<ConstantSymbol> ConstantSymbols { get; } = [];
     public List<FieldSymbol> FieldSymbols { get; } = [];

@@ -31,6 +31,8 @@ internal enum TypeRefKind : byte
     Untagged,
     /// <summary>Dynamic existential type modifier (<c>dyn T</c>).</summary>
     Dyn,
+    /// <summary>Return-position-only opaque concrete type modifier (<c>some Trait</c>).</summary>
+    Opaque,
     /// <summary>Function pointer type (<c>func(params) -&gt; ReturnType</c>).</summary>
     Function,
     /// <summary>Compile-time literal type (uncollapsed integer, float, string, or char literal).</summary>

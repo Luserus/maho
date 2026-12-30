@@ -225,7 +225,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
     }
 
     [Fact]
-    public void Assignment_DispatchesExplicitOperatorWhenImplemented_ElsePrimitiveCopyOrMove()
+    public void Assignment_OperatorFunctionIsRemoved_ReportsUnknownOperator()
     {
         var compilation = CompilerTestBed.CompileWithPrelude("""
             public trait Assign<TRhs>
@@ -233,26 +233,10 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 [OperatorFunction("Assignment")]
                 func Assign(this mut&, rhs: TRhs) -> ();
             }
-
-            public struct CustomTarget : Assign<int32>
-            {
-                public value: int32;
-                func Assign.Assign(this mut&, rhs: int32) -> ()
-                {
-                    this->value = rhs;
-                }
-            }
-
-            public func Test() -> ()
-            {
-                let mut t: CustomTarget = new CustomTarget { value = 0 };
-                t = 42;
-                let mut n: int32 = 1;
-                n = 2;
-            }
             """);
 
-        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.True(compilation.HasErrors);
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0560" && d.Message.Contains("Assignment", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -405,7 +389,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Str")] public struct Str;
             [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("MutableReference")] public struct MutableReference<T> where T : Layout;
+            [IntrinsicType("MutableReference")] public struct MutReference<T> where T : Layout;
 
             [IntrinsicType("Optional")]
             public enum Optional<T, A>

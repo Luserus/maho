@@ -115,10 +115,10 @@ public sealed record CompilerOptions
 /// <summary>Client-side named-pipe timing measurements captured during one server exchange.</summary>
 public readonly record struct CompilerIpcTimings(long ConnectTicks, long RoundTripTicks);
 
-/// <summary>Wire DTO representing elapsed <see cref="TimeSpan"/> ticks for a single compiler stage or pass.</summary>
-public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category);
+/// <summary>Wire DTO representing elapsed <see cref="TimeSpan"/> ticks and managed allocations for a single compiler stage or pass.</summary>
+public sealed record CompilerStageTiming(string Name, long ElapsedTicks, string Category, long AllocatedBytes = 0);
 
-/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, future codegen, and IPC timings.</summary>
+/// <summary>Wire DTO aggregating I/O, syntax, semantic, sub-stage, codegen, GC allocation, and IPC timings.</summary>
 public sealed record CompilerProfileReport(
     long FileIOTicks,
     long LexingTicks,
@@ -133,7 +133,11 @@ public sealed record CompilerProfileReport(
     long IpcRoundTripTicks,
     long ResultPipeTicks,
     bool CacheHit,
-    CompilerStageTiming[] Stages);
+    CompilerStageTiming[] Stages,
+    long AllocatedBytes = 0,
+    int Gen0Collections = 0,
+    int Gen1Collections = 0,
+    int Gen2Collections = 0);
 
 /// <summary>One-based line and column coordinates within a source file.</summary>
 public readonly record struct CompilerTextLocation(int Line, int Column);
@@ -210,7 +214,8 @@ public sealed record CompilerServerRequest(
     string[]? WatchPaths = null,
     string? EmitMetaPath = null,
     CompilerEmitOptions? EmitOptions = null,
-    string? EmitIlPath = null);
+    string? EmitIlPath = null,
+    CompilerBackendOptions? BackendOptions = null);
 
 /// <summary>Per-file analysis result payload carrying diagnostics and any fatal analysis error.</summary>
 public sealed record CompilerServerFileResult(string SourcePath,
@@ -247,7 +252,9 @@ public sealed record CompilerToolingRequest(
     CompilerOptions? Options = null,
     bool CheckOnly = true,
     IReadOnlyDictionary<string, string>? SourceOverrides = null,
-    string[]? WatchPaths = null);
+    string[]? WatchPaths = null,
+    string? ParameterTypeVerbosity = null,
+    string? ReturnTypeVerbosity = null);
 
 /// <summary>Response envelope for tooling queries, carrying optional updated file diagnostics.</summary>
 public sealed record CompilerToolingResponse(
@@ -276,7 +283,13 @@ public sealed record CompilerWatchEvent(
 /// <summary>
 /// Tracks live daemon endpoints for the current user.
 /// </summary>
-public sealed record CompilerServerRegistration(string PipeName, string CompilerVersion, string CompilerFingerprint);
+public sealed record CompilerServerRegistration(
+    string PipeName,
+    string CompilerVersion,
+    string CompilerFingerprint,
+    long BinaryWriteTimeTicks = 0,
+    string? BinaryPath = null,
+    int ProcessId = 0);
 
 /// <summary>Manages per-user temporary registration files for live compiler daemon endpoints.</summary>
 public static class CompilerServerRegistry
@@ -288,6 +301,13 @@ public static class CompilerServerRegistry
             string userHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Environment.UserName))).ToLowerInvariant()[..16];
             return Path.Combine(Path.GetTempPath(), "maho", "compiler-servers", userHash);
         }
+    }
+
+    /// <summary>Returns the per-pipe OS lock file path used to enforce a single live daemon instance per pipe.</summary>
+    public static string GetLockFilePath(string pipeName)
+    {
+        Directory.CreateDirectory(DirectoryPath);
+        return Path.Combine(DirectoryPath, $"{pipeName}.lock");
     }
 
     /// <summary>Persists a daemon registration entry under the current user's temporary registry directory.</summary>
@@ -308,6 +328,38 @@ public static class CompilerServerRegistry
 
         if (File.Exists(path))
             File.Delete(path);
+    }
+
+    /// <summary>Removes the daemon registration file for <paramref name="pipeName"/> only if it belongs to <paramref name="processId"/>.</summary>
+    public static void UnregisterIfOwned(string pipeName, int processId)
+    {
+        string path = Path.Combine(DirectoryPath, pipeName + ".json");
+        if (!File.Exists(path))
+            return;
+
+        try
+        {
+            var reg = JsonSerializer.Deserialize(File.ReadAllText(path), MahoServerJsonContext.Default.CompilerServerRegistration);
+            if (reg is null || reg.ProcessId == processId || reg.ProcessId <= 0)
+                File.Delete(path);
+        }
+        catch (IOException) { }
+        catch (JsonException) { try { File.Delete(path); } catch { } }
+    }
+
+    /// <summary>Reads the registration for <paramref name="pipeName"/> if present and valid.</summary>
+    public static CompilerServerRegistration? TryGetRegistration(string pipeName)
+    {
+        string path = Path.Combine(DirectoryPath, pipeName + ".json");
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            return JsonSerializer.Deserialize(File.ReadAllText(path), MahoServerJsonContext.Default.CompilerServerRegistration);
+        }
+        catch (IOException) { return null; }
+        catch (JsonException) { return null; }
     }
 
     /// <summary>Reads all valid daemon registrations for the current user, deleting any corrupted JSON entries.</summary>

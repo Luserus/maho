@@ -1,0 +1,38 @@
+namespace Std;
+
+/// Runtime type descriptor matching the compiler's 32-byte TypeInfo layout ({ id, size, align, drop_fn }).
+[IntrinsicType("TypeInfo")]
+public struct TypeInfo
+{
+    public id: UInt64;
+    public size: NUInt;
+    public align: NUInt;
+    public dropFn: NUInt;
+
+    [IntrinsicFunction("TypeInfo.Of()")]
+    public func Of<T>() -> TypeInfo&'static where T : Layout;
+}
+
+public extension<T> T where T : Layout, Struct, Unmanaged
+{
+    [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
+    public func GetTypeInfo(this&) -> TypeInfo&'static;
+}
+
+public extension<T> T where T : Layout, Struct, Managed
+{
+    [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
+    public func GetTypeInfo(ref this) -> TypeInfo&'static;
+}
+
+public extension<T> T where T : Class
+{
+    [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
+    public func GetTypeInfo(this) -> TypeInfo&'static;
+}
+
+public extension Object
+{
+    [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
+    public func GetTypeInfo(this) -> TypeInfo&'static;
+}

@@ -1,0 +1,79 @@
+using Std.Runtime;
+
+namespace Std.Memory;
+
+internal struct RefCountBox<T> where T : Struct, Sized
+{
+    public count: NUInt;
+    public value: T;
+}
+
+// Single-threaded reference-counted smart pointer (non-atomic).
+public struct RefCount<T, A = GlobalAllocator> : Destructor, Clone, Deref<T&> where T : Struct, Sized where A : Allocator, Struct
+{
+    internal boxPtr: RefCountBox<T> mut*;
+    internal alloc: A;
+
+    public StrongCount: NUInt
+    {
+        get
+        {
+            if (this->boxPtr.address == 0)
+                return 0;
+            unsafe { return this->boxPtr->count; }
+        }
+    }
+
+    public func New(val: T) -> RefCount<T, GlobalAllocator> where A : Constructor<>
+    {
+        let allocInst: GlobalAllocator = new GlobalAllocator();
+        return RefCount<T, GlobalAllocator>.NewIn(val, allocInst);
+    }
+
+    public func NewIn(val: T, alloc: A) -> RefCount<T, A>
+    {
+        let size: NUInt = Metadata<RefCountBox<T>>.SizeOf();
+        let align: NUInt = Metadata<RefCountBox<T>>.AlignOf();
+        let raw: Struct mut* = alloc.Allocate(size, align);
+        unsafe
+        {
+            let ptr: RefCountBox<T> mut* = PtrFromAddressMut::<RefCountBox<T>>(raw.address);
+            WriteUninit::<RefCountBox<T>>(ptr, new RefCountBox<T> { count = 1, value = val });
+            return new RefCount<T, A> { boxPtr = ptr, alloc = alloc };
+        }
+    }
+
+    func Deref.Deref(this&) -> T&
+    {
+        unsafe { return &this->boxPtr->value; }
+    }
+
+    func Clone.Clone(this&) -> RefCount<T, A>
+    {
+        if (this->boxPtr.address != 0)
+        {
+            unsafe { this->boxPtr->count = this->boxPtr->count + 1; }
+        }
+        return new RefCount<T, A> { boxPtr = this->boxPtr, alloc = this->alloc };
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->boxPtr.address == 0)
+            return;
+
+        unsafe
+        {
+            let next: NUInt = this->boxPtr->count - 1;
+            this->boxPtr->count = next;
+            if (next == 0)
+            {
+                DropInPlace::<T>((&this->boxPtr->value) as T mut*);
+                let size: NUInt = Metadata<RefCountBox<T>>.SizeOf();
+                let align: NUInt = Metadata<RefCountBox<T>>.AlignOf();
+                this->alloc.Deallocate(this->boxPtr as Struct*, size, align);
+            }
+            this->boxPtr = PtrFromAddressMut::<RefCountBox<T>>(0);
+        }
+    }
+}

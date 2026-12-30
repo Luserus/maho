@@ -1,0 +1,158 @@
+using Std.Runtime;
+
+namespace Std.Memory;
+
+// Stateless, zero-sized, thread-safe OS page allocator backed directly by SysVirtualAlloc/SysVirtualFree.
+// Every Allocate pairs 1-to-1 with Deallocate (zero leaks). Handles alignment > pageSize via an over-aligned header.
+public struct PageHeapAllocator : Constructor<>, Allocator
+{
+    func Constructor.Init(this mut&) -> () { }
+
+    func PageSize() -> NUInt
+    {
+        unsafe
+        {
+            let pg: NUInt = SysPageSize();
+            if (pg == 0)
+                return 4096;
+            return pg;
+        }
+    }
+
+    func AlignUp(value: NUInt, alignment: NUInt) -> NUInt
+    {
+        return ((value + alignment) - 1) & ~(alignment - 1);
+    }
+
+    public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 1;
+        if ((align & (align - 1)) != 0)
+        {
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
+        };
+
+        let mut reqSize: NUInt = size;
+        if (reqSize == 0)
+            reqSize = 1;
+
+        let pg: NUInt = PageHeapAllocator.PageSize();
+        unsafe
+        {
+            if (align <= pg)
+            {
+                let mapSize: NUInt = PageHeapAllocator.AlignUp(reqSize, pg);
+                let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0);
+                let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), mapSize, MemProt.ReadWrite, (&mapped) as (Struct mut*) mut*);
+                if (err != SysError.Ok)
+                    return PtrFromAddressMut::<Struct>(0);
+                return mapped;
+            }
+            else
+            {
+                // Reserve enough room so at least 16 bytes precede the aligned address for { mapSize, rawBase }.
+                let hdrBytes: NUInt = 16;
+                let mapSize: NUInt = PageHeapAllocator.AlignUp(reqSize + align + hdrBytes, pg);
+                let mut mapped: Struct mut* = PtrFromAddressMut::<Struct>(0);
+                let err: SysError = SysVirtualAlloc(PtrFromAddressMut::<Struct>(0), mapSize, MemProt.ReadWrite, (&mapped) as (Struct mut*) mut*);
+                if (err != SysError.Ok || mapped.address == 0)
+                    return PtrFromAddressMut::<Struct>(0);
+
+                let alignedAddr: NUInt = PageHeapAllocator.AlignUp(mapped.address + hdrBytes, align);
+                let baseSlot: NUInt mut* = PtrFromAddressMut::<NUInt>(alignedAddr - 8);
+                let sizeSlot: NUInt mut* = PtrFromAddressMut::<NUInt>(alignedAddr - 16);
+                *baseSlot = mapped.address;
+                *sizeSlot = mapSize;
+                return PtrFromAddressMut::<Struct>(alignedAddr);
+            }
+        }
+    }
+
+    // Anonymous OS virtual memory mappings are guaranteed zero-filled on allocation.
+    [Inline(InlineMode.Always)]
+    public func AllocateZeroed(this&, size: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        return this->Allocate(size, alignment);
+    }
+
+    public func Deallocate(this&, ptr: Struct*, size: NUInt, alignment: NUInt) -> ()
+    {
+        if (ptr.address == 0)
+            return;
+
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 1;
+
+        let mut reqSize: NUInt = size;
+        if (reqSize == 0)
+            reqSize = 1;
+
+        let pg: NUInt = PageHeapAllocator.PageSize();
+        unsafe
+        {
+            if (align <= pg)
+            {
+                let mapSize: NUInt = PageHeapAllocator.AlignUp(reqSize, pg);
+                SysVirtualFree(PtrFromAddressMut::<Struct>(ptr.address), mapSize);
+            }
+            else
+            {
+                let baseSlot: NUInt* = PtrFromAddress::<NUInt>(ptr.address - 8);
+                let sizeSlot: NUInt* = PtrFromAddress::<NUInt>(ptr.address - 16);
+                let rawBase: NUInt = *baseSlot;
+                let mapSize: NUInt = *sizeSlot;
+                SysVirtualFree(PtrFromAddressMut::<Struct>(rawBase), mapSize);
+            }
+        }
+    }
+
+    public func Reallocate(this&, ptr: Struct mut*, oldSize: NUInt, newSize: NUInt, alignment: NUInt) -> Struct mut*
+    {
+        if (ptr.address == 0)
+            return this->Allocate(newSize, alignment);
+        if (newSize == 0)
+        {
+            this->Deallocate(ptr as Struct*, oldSize, alignment);
+            unsafe { return PtrFromAddressMut::<Struct>(0); }
+        };
+
+        let mut align: NUInt = alignment;
+        if (align == 0)
+            align = 1;
+
+        let mut effOld: NUInt = oldSize;
+        if (effOld == 0)
+            effOld = 1;
+
+        let pg: NUInt = PageHeapAllocator.PageSize();
+        if (align <= pg)
+        {
+            let oldMap: NUInt = PageHeapAllocator.AlignUp(effOld, pg);
+            let newMap: NUInt = PageHeapAllocator.AlignUp(newSize, pg);
+            if (newMap == oldMap)
+                return ptr;
+        }
+        else if (newSize <= oldSize)
+        {
+            // Over-aligned blocks store their exact mapSize in the header, so shrinking in place does not leak.
+            return ptr;
+        };
+
+        let next: Struct mut* = this->Allocate(newSize, align);
+        if (next.address != 0)
+        {
+            let mut copyLen: NUInt = oldSize;
+            if (newSize < copyLen)
+                copyLen = newSize;
+            if (copyLen > 0)
+            {
+                unsafe { MemoryCopy(next, ptr as Struct*, copyLen); }
+            };
+            this->Deallocate(ptr as Struct*, oldSize, align);
+        };
+        return next;
+    }
+}

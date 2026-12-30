@@ -55,6 +55,7 @@ internal sealed class CompileTimeLiteralType : SemanticType
             CompileTimeLiteralKind.Float => "float literal",
             CompileTimeLiteralKind.Str => "string literal",
             CompileTimeLiteralKind.Char => "char literal",
+            CompileTimeLiteralKind.Bool => "bool literal",
             _ => "literal"
         };
     }

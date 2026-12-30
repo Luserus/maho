@@ -17,13 +17,13 @@ public sealed class DynCoercionTests
         public trait Unsized : Layout;
 
         [IntrinsicType("UInt8")]
-        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8(v: int); }
+        public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
         [IntrinsicType("Int8")]
-        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8(v: int); }
+        public struct int8 { [IntrinsicFunction("Int8.<i8>")] public literal i8<v: int>; }
         [IntrinsicType("Int32")]
-        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32(v: int); }
+        public struct Int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
         [IntrinsicType("NUInt")]
-        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu(v: int); }
+        public struct nuint { [IntrinsicFunction("NUInt.<nu>")] public literal nu<v: int>; }
 
         public trait Arrow<TReturn>
         {
@@ -54,7 +54,7 @@ public sealed class DynCoercionTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -304,16 +304,16 @@ public sealed class DynCoercionTests
         var testAliasSym = comp.Context.FunctionSymbols.First(f => f.Name.Text == "TestLocalAlias");
         var localAlias = Assert.Single(testAliasSym.LocalVariables, v => v.Name.Text == "localAlias");
         var aliasType = Assert.IsType<AliasSemanticType>(localAlias.Type.SpecialType);
-        Assert.Equal(ResolutionContext.GetHandle(greeterTypeSym), aliasType.TargetType.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(greeterTypeSym), aliasType.TargetType.Handle);
 
         var testRefSym = comp.Context.FunctionSymbols.First(f => f.Name.Text == "TestRef");
         var paramRef = comp.Context.GetParameterSymbol(testRefSym.Parameters[0])!;
         var refType = Assert.IsType<ReferenceSemanticType>(paramRef.Type.SpecialType);
-        Assert.Equal(ResolutionContext.GetHandle(greetableSym), refType.ElementType.Handle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(greetableSym), refType.ElementType.Handle);
 
         // Verify struct base type is trait bound, NOT dyn
         var greeterSym = comp.Context.TypeSymbols.First(t => t.Name.Text == "Greeter");
-        var ifaceBase = greeterSym.BaseTypes.First(b => b.Handle == ResolutionContext.GetHandle(greetableSym));
+        var ifaceBase = greeterSym.BaseTypes.First(b => b.Handle == ResolutionContext.FindHandleInScope(greetableSym));
         Assert.False(ifaceBase.SpecialType is DynSemanticType);
     }
 
@@ -336,7 +336,7 @@ public sealed class DynCoercionTests
         Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         var executeFn = comp.Context.FunctionSymbols.First(f => f.Name.Text == "Execute");
-        var tParam = comp.Context.GenericParameterSymbols[executeFn.GenericParameters[0].ID];
+        var tParam = comp.Context.GenericParameterSymbols[executeFn.GenericParameters[0].RowIndex];
         Assert.Single(tParam.Constraints);
         Assert.False(tParam.Constraints[0].SpecialType is DynSemanticType);
     }

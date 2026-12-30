@@ -39,6 +39,7 @@ public static class EilIntrinsicOps
     public const uint TypeOptional = 0x001A;
     public const uint TypeSlice = 0x001B;
     public const uint TypeArray = 0x001C;
+    public const uint TypeF128 = 0x001D;
 
     // 0x0100..0x01FF — Integer ALU
     public const uint AddWrap = 0x0100;
@@ -67,6 +68,13 @@ public static class EilIntrinsicOps
     public const uint MinU = 0x0117;
     public const uint MaxS = 0x0118;
     public const uint MaxU = 0x0119;
+    public const uint AddAssignWrap = 0x0120;
+    public const uint SubAssignWrap = 0x0121;
+    public const uint MulAssignWrap = 0x0122;
+    public const uint DivAssignS = 0x0123;
+    public const uint DivAssignU = 0x0124;
+    public const uint RemAssignS = 0x0125;
+    public const uint RemAssignU = 0x0126;
 
     // 0x0200..0x02FF — Float ALU
     public const uint FAdd = 0x0200;
@@ -84,6 +92,11 @@ public static class EilIntrinsicOps
     public const uint Ceil = 0x020C;
     public const uint Round = 0x020D;
     public const uint Trunc = 0x020E;
+    public const uint FAddAssign = 0x0210;
+    public const uint FSubAssign = 0x0211;
+    public const uint FMulAssign = 0x0212;
+    public const uint FDivAssign = 0x0213;
+    public const uint FRemAssign = 0x0214;
 
     // 0x0300..0x03FF — Bitwise & Shifts
     public const uint BitAnd = 0x0300;
@@ -100,6 +113,12 @@ public static class EilIntrinsicOps
     public const uint Ctz = 0x030B;
     public const uint Popcnt = 0x030C;
     public const uint Bswap = 0x030D;
+    public const uint BitAndAssign = 0x0310;
+    public const uint BitOrAssign = 0x0311;
+    public const uint BitXorAssign = 0x0312;
+    public const uint ShlAssign = 0x0313;
+    public const uint ShrLAssign = 0x0314;
+    public const uint ShrAAssign = 0x0315;
 
     // 0x0400..0x04FF — Comparisons
     public const uint IEq = 0x0400;
@@ -218,18 +237,28 @@ public static class EilIntrinsicOps
             uint qualified = member switch
             {
                 "Addition" or "Add" => isFloat ? FAdd : AddWrap,
+                "AdditionAssignment" or "AddAssign" => isFloat ? FAddAssign : AddAssignWrap,
                 "Subtraction" or "Sub" or "Subtract" => isFloat ? FSub : SubWrap,
+                "SubtractionAssignment" or "SubAssign" => isFloat ? FSubAssign : SubAssignWrap,
                 "Multiplication" or "Mul" or "Multiply" => isFloat ? FMul : MulWrap,
+                "MultiplicationAssignment" or "MulAssign" => isFloat ? FMulAssign : MulAssignWrap,
                 "Division" or "Div" or "Divide" => isFloat ? FDiv : (isUnsigned ? DivU : DivS),
+                "DivisionAssignment" or "DivAssign" => isFloat ? FDivAssign : (isUnsigned ? DivAssignU : DivAssignS),
                 "Remainder" or "Rem" => isFloat ? FRem : (isUnsigned ? RemU : RemS),
+                "RemainderAssignment" or "RemAssign" => isFloat ? FRemAssign : (isUnsigned ? RemAssignU : RemAssignS),
                 "UnaryNegation" or "Neg" or "Negate" => isFloat ? FNeg : NegWrap,
                 "UnaryPositive" or "Positive" => isFloat ? FAdd : AddWrap,
-                "BitwiseAnd" or "And" => BitAnd,
-                "BitwiseOr" or "Or" => BitOr,
+                "BitwiseAnd" or "LogicalAnd" or "And" => BitAnd,
+                "BitwiseAndAssignment" or "BitAndAssign" or "AndAssign" => BitAndAssign,
+                "BitwiseOr" or "LogicalOr" or "Or" => BitOr,
+                "BitwiseOrAssignment" or "BitOrAssign" or "OrAssign" => BitOrAssign,
                 "BitwiseXor" or "Xor" => BitXor,
+                "BitwiseXorAssignment" or "BitXorAssign" or "XorAssign" => BitXorAssign,
                 "BitwiseNot" or "LogicalNot" or "Not" => BitNot,
                 "LeftShift" or "Shl" => Shl,
+                "LeftShiftAssignment" or "ShlAssign" => ShlAssign,
                 "RightShift" or "Shr" => isUnsigned ? ShrL : ShrA,
+                "RightShiftAssignment" or "ShrAssign" => isUnsigned ? ShrLAssign : ShrAAssign,
                 "RotateLeft" or "Rotl" => Rotl,
                 "RotateRight" or "Rotr" => Rotr,
                 "Equality" or "Eq" => isFloat ? FOEq : (isPtr ? PtrEq : (isRef ? RefEq : IEq)),
@@ -258,11 +287,12 @@ public static class EilIntrinsicOps
             "UInt32" => TypeU32,
             "UInt64" => TypeU64,
             "UInt128" => TypeU128,
-            "IntPtr" or "ISize" => TypeISize,
-            "UIntPtr" or "USize" => TypeUSize,
+            "NInt" or "IntPtr" or "ISize" => TypeISize,
+            "NUInt" or "UIntPtr" or "USize" => TypeUSize,
             "Float16" => TypeF16,
             "Float32" => TypeF32,
             "Float64" => TypeF64,
+            "Float128" => TypeF128,
             "Char" => TypeChar,
             "Str" or "String" => TypeStr,
             "Object" => TypeObject,
@@ -281,8 +311,8 @@ public static class EilIntrinsicOps
             "Division" or "Div" => DivS,
             "Remainder" or "Rem" => RemS,
             "UnaryNegation" or "Neg" => NegWrap,
-            "BitwiseAnd" or "And" => BitAnd,
-            "BitwiseOr" or "Or" => BitOr,
+            "BitwiseAnd" or "LogicalAnd" or "And" => BitAnd,
+            "BitwiseOr" or "LogicalOr" or "Or" => BitOr,
             "BitwiseXor" or "Xor" => BitXor,
             "BitwiseNot" or "LogicalNot" or "Not" => BitNot,
             "LeftShift" or "Shl" => Shl,
@@ -354,6 +384,7 @@ public static class EilIntrinsicOps
         TypeF16 => "F16",
         TypeF32 => "F32",
         TypeF64 => "F64",
+        TypeF128 => "F128",
         TypeChar => "Char",
         TypeStr => "Str",
         TypeObject => "Object",
@@ -366,26 +397,44 @@ public static class EilIntrinsicOps
         TypeSlice => "Slice",
         TypeArray => "Array",
         AddWrap => "AddWrap",
+        AddAssignWrap => "AddAssignWrap",
         SubWrap => "SubWrap",
+        SubAssignWrap => "SubAssignWrap",
         MulWrap => "MulWrap",
+        MulAssignWrap => "MulAssignWrap",
         DivS => "DivS",
+        DivAssignS => "DivAssignS",
         DivU => "DivU",
+        DivAssignU => "DivAssignU",
         RemS => "RemS",
+        RemAssignS => "RemAssignS",
         RemU => "RemU",
+        RemAssignU => "RemAssignU",
         NegWrap => "NegWrap",
         FAdd => "FAdd",
+        FAddAssign => "FAddAssign",
         FSub => "FSub",
+        FSubAssign => "FSubAssign",
         FMul => "FMul",
+        FMulAssign => "FMulAssign",
         FDiv => "FDiv",
+        FDivAssign => "FDivAssign",
         FRem => "FRem",
+        FRemAssign => "FRemAssign",
         FNeg => "FNeg",
         BitAnd => "BitAnd",
+        BitAndAssign => "BitAndAssign",
         BitOr => "BitOr",
+        BitOrAssign => "BitOrAssign",
         BitXor => "BitXor",
+        BitXorAssign => "BitXorAssign",
         BitNot => "BitNot",
         Shl => "Shl",
+        ShlAssign => "ShlAssign",
         ShrL => "ShrL",
+        ShrLAssign => "ShrLAssign",
         ShrA => "ShrA",
+        ShrAAssign => "ShrAAssign",
         IEq => "IEq",
         INe => "INe",
         SLt => "SLt",

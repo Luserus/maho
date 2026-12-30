@@ -22,13 +22,14 @@ internal sealed partial class ExpressionResolutionPass
         // 1. Resolve the collection expression
         var colType = ResolveExpression(forExpr.Collection, scope, containingFunction);
         var unwrappedCol = colType;
-        while (unwrappedCol.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType)
+        while (unwrappedCol.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType or OpaqueSemanticType)
         {
             unwrappedCol = unwrappedCol.SpecialType switch
             {
                 AliasSemanticType al => al.TargetType,
                 ReferenceSemanticType rf => rf.ElementType,
                 DynSemanticType d => d.TargetType,
+                OpaqueSemanticType op => op.TargetTrait,
                 _ => unwrappedCol
             };
         }
@@ -49,7 +50,6 @@ internal sealed partial class ExpressionResolutionPass
         IReadOnlyList<TypeRef> baseTypes = colSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             GenericParameterSymbol gp => gp.Constraints,
             _ => []
         };
@@ -61,10 +61,14 @@ internal sealed partial class ExpressionResolutionPass
             if (unwrappedCol.SpecialType is ArraySemanticType arr && typeSymbol.GenericParameters.Count >= 1)
             {
                 typeArgs[typeSymbol.GenericParameters[0]] = arr.ElementType;
+                if (typeSymbol.GenericParameters.Count >= 2)
+                    typeArgs[typeSymbol.GenericParameters[1]] = TypeRef.Literal(CompileTimeLiteralKind.Int, arr.Sizes.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             else if (unwrappedCol.SpecialType is SliceSemanticType slice && typeSymbol.GenericParameters.Count >= 1)
             {
                 typeArgs[typeSymbol.GenericParameters[0]] = slice.ElementType;
+                if (typeSymbol.GenericParameters.Count >= 2)
+                    typeArgs[typeSymbol.GenericParameters[1]] = TypeRef.Literal(CompileTimeLiteralKind.Int, slice.Dimension.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
             else if (unwrappedCol.SpecialType is GenericSemanticType gstCol)
             {
@@ -75,19 +79,81 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
+        SymbolHandle iterateMethod = default;
+        SymbolHandle nextMethod = default;
+        TypeRef iteratorType = TypeRef.Unresolved;
+        IReadOnlyList<TypeRef>? iterateTypeArgs = null;
+        IReadOnlyList<TypeRef>? nextTypeArgs = null;
+
         // Check Iterable<TItem, TIterator> (OperatorKind.Iterable) across BaseTypes and extensions
         if (context.DiscoveredOperators.TryGetOperators(OperatorKind.Iterable, out var iterableCandidates) &&
-            TryFindIterationItemType(unwrappedCol, handle, baseTypes, typeArgs, iterableCandidates, argIndex: 0, out var foundIterableItem))
+            TryFindIterationContract(unwrappedCol, handle, baseTypes, typeArgs, iterableCandidates, out var foundIterableItem, out var foundIteratorType, out var foundIterateMethod, out var foundIterateArgs))
         {
             itemType = foundIterableItem;
+            iteratorType = foundIteratorType;
+            iterateMethod = foundIterateMethod;
+            iterateTypeArgs = foundIterateArgs;
+
+            if (context.DiscoveredOperators.TryGetOperators(OperatorKind.Iterator, out var itCandsForIterable))
+            {
+                var itUnwrapped = iteratorType;
+                while (itUnwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType or OpaqueSemanticType)
+                {
+                    itUnwrapped = itUnwrapped.SpecialType switch
+                    {
+                        AliasSemanticType al => al.TargetType,
+                        ReferenceSemanticType rf => rf.ElementType,
+                        DynSemanticType d => d.TargetType,
+                        OpaqueSemanticType op => op.TargetTrait,
+                        _ => itUnwrapped
+                    };
+                }
+                var itHandle = itUnwrapped.Handle;
+                var itSym = itHandle.HasValue ? context.GetSymbol(itHandle.Value) : null;
+                IReadOnlyList<TypeRef> itBases = itSym switch
+                {
+                    TypeSymbol ts => ts.BaseTypes,
+                    GenericParameterSymbol gp => gp.Constraints,
+                    _ => []
+                };
+                Dictionary<SymbolHandle, TypeRef> itTypeArgs = [];
+                if (itSym is TypeSymbol itTypeSym && itUnwrapped.SpecialType is GenericSemanticType gstIt)
+                {
+                    for (int i = 0; i < itTypeSym.GenericParameters.Count && i < gstIt.TypeArguments.Count; i++)
+                        itTypeArgs[itTypeSym.GenericParameters[i]] = gstIt.TypeArguments[i];
+                }
+                if (TryFindIterationContract(itUnwrapped, itHandle, itBases, itTypeArgs, itCandsForIterable, out _, out _, out var resolvedNext, out var resolvedNextArgs))
+                {
+                    nextMethod = resolvedNext;
+                    nextTypeArgs = resolvedNextArgs;
+                }
+                else if (itCandsForIterable.Count > 0)
+                {
+                    nextMethod = itCandsForIterable[0].MethodHandle;
+                }
+            }
         }
 
         // Check Iterator<TItem> (OperatorKind.Iterator) across BaseTypes and extensions
         if (itemType.IsUnresolved &&
             context.DiscoveredOperators.TryGetOperators(OperatorKind.Iterator, out var iteratorCandidates) &&
-            TryFindIterationItemType(unwrappedCol, handle, baseTypes, typeArgs, iteratorCandidates, argIndex: 0, out var foundIteratorItem))
+            TryFindIterationContract(unwrappedCol, handle, baseTypes, typeArgs, iteratorCandidates, out var foundIteratorItem, out _, out var foundNextMethod, out var foundNextArgs))
         {
             itemType = foundIteratorItem;
+            iteratorType = unwrappedCol;
+            nextMethod = foundNextMethod;
+            nextTypeArgs = foundNextArgs;
+        }
+
+        if (!itemType.IsUnresolved && !itemType.IsError && nextMethod != default)
+        {
+            context.ResolvedTree.SetForLoopInfo(forExpr, new ResolvedTree.ForLoopLoweringInfo(
+                iterateMethod,
+                nextMethod,
+                iteratorType,
+                itemType,
+                iterateTypeArgs,
+                nextTypeArgs));
         }
 
         if (itemType.IsUnresolved && !colType.IsError && !colType.IsInferred && !colType.IsUnresolved)
@@ -124,7 +190,7 @@ internal sealed partial class ExpressionResolutionPass
                         var elemSym = ResolveLocalOrFieldSymbol(forScope, elemName);
                         if (elemSym is not null)
                         {
-                            loopDeclaredLocals.Add(ResolutionContext.GetHandle(elemSym));
+                            loopDeclaredLocals.Add(FindHandle(elemSym));
                             if (GetVariableSymbolType(elemSym)?.IsInferred == true)
                             {
                                 var elemType = CollapseLiteralToDefault(tupleSemantic.Elements[i].Type);
@@ -147,7 +213,7 @@ internal sealed partial class ExpressionResolutionPass
                 var name = context.GetScopedSymbolName(declarator.Identifier).Last;
                 var sym = ResolveLocalOrFieldSymbol(forScope, name);
                 if (sym is not null)
-                    loopDeclaredLocals.Add(ResolutionContext.GetHandle(sym));
+                    loopDeclaredLocals.Add(FindHandle(sym));
                 var symType = sym is not null ? GetVariableSymbolType(sym) : null;
 
                 if (sym is not null && symType?.IsInferred == true)
@@ -256,20 +322,20 @@ internal sealed partial class ExpressionResolutionPass
         var funcSym = containingFunction != default ? context.GetSymbol(containingFunction) : null;
         var returnType = funcSym switch
         {
-            MethodSymbol m => m.ReturnType,
             FunctionSymbol f => f.ReturnType,
             _ => TypeRef.Unresolved
         };
 
         TypeRef expectedItemType = TypeRef.Unresolved;
         var unwrappedReturnType = returnType;
-        while (unwrappedReturnType.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType)
+        while (unwrappedReturnType.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType or OpaqueSemanticType)
         {
             unwrappedReturnType = unwrappedReturnType.SpecialType switch
             {
                 AliasSemanticType al => al.TargetType,
                 ReferenceSemanticType rf => rf.ElementType,
                 DynSemanticType d => d.TargetType,
+                OpaqueSemanticType op => op.TargetTrait,
                 _ => unwrappedReturnType
             };
         }
@@ -280,7 +346,6 @@ internal sealed partial class ExpressionResolutionPass
             IReadOnlyList<TypeRef> baseTypes = retSym switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 GenericParameterSymbol gp => gp.Constraints,
                 _ => []
             };
@@ -358,12 +423,87 @@ internal sealed partial class ExpressionResolutionPass
         int argIndex,
         out TypeRef itemType)
     {
+        if (TryFindIterationContract(targetType, targetHandle, baseTypes, typeArgs, candidates, out var firstArg, out var secondArg, out _, out _))
+        {
+            itemType = argIndex == 0 ? firstArg : secondArg;
+            return !itemType.IsUnresolved;
+        }
+        itemType = TypeRef.Unresolved;
+        return false;
+    }
+
+    private bool TryFindIterationContract(
+        TypeRef targetType,
+        SymbolHandle? targetHandle,
+        IReadOnlyList<TypeRef> baseTypes,
+        Dictionary<SymbolHandle, TypeRef> typeArgs,
+        IReadOnlyList<DiscoveredOperatorMethod> candidates,
+        out TypeRef itemType,
+        out TypeRef iteratorType,
+        out SymbolHandle methodHandle,
+        out IReadOnlyList<TypeRef>? ownerTypeArgs)
+    {
+        iteratorType = TypeRef.Unresolved;
+        methodHandle = default;
+        ownerTypeArgs = null;
+
+        List<TypeRef>? BuildOwnerArgs(SymbolHandle ownerH, Dictionary<SymbolHandle, TypeRef> subst)
+        {
+            var sym = context.GetSymbol(ownerH);
+            IReadOnlyList<SymbolHandle> gps = sym switch
+            {
+                TypeSymbol ts => ts.GenericParameters,
+                ExtensionSymbol es => es.GenericParameters,
+                _ => []
+            };
+            if (gps.Count == 0)
+                return null;
+            var list = new List<TypeRef>(gps.Count);
+            for (int i = 0; i < gps.Count; i++)
+                list.Add(subst.TryGetValue(gps[i], out var sub) ? sub : TypeRef.Resolved(gps[i]));
+            return list;
+        }
+
+        SymbolHandle FindImplMethod(SymbolHandle ownerH, DiscoveredOperatorMethod cand)
+        {
+            var ownerSym = context.GetSymbol(ownerH);
+            IReadOnlyList<SymbolHandle> methods = ownerSym switch
+            {
+                ProductTypeSymbol p => p.Methods,
+                SumTypeSymbol s => s.Methods,
+                ExtensionSymbol e => e.Methods,
+                _ => []
+            };
+            string opName = context.GetSymbol(cand.MethodHandle)?.Name.Text ?? string.Empty;
+            foreach (var mh in methods)
+            {
+                if (context.GetSymbol(mh) is FunctionSymbol m &&
+                    string.Equals(m.Name.Text, opName, System.StringComparison.Ordinal))
+                {
+                    return mh;
+                }
+            }
+            return cand.MethodHandle;
+        }
+
         foreach (var cand in candidates)
         {
+            if (TryExtractGenericTraitArg(targetType, cand.TraitHandle, typeArgs, argIndex: 0, out itemType))
+            {
+                TryExtractGenericTraitArg(targetType, cand.TraitHandle, typeArgs, argIndex: 1, out iteratorType);
+                methodHandle = targetHandle is { } thSelf ? FindImplMethod(context.UnwrapAlias(thSelf), cand) : cand.MethodHandle;
+                ownerTypeArgs = targetHandle is { } thSelf2 ? BuildOwnerArgs(context.UnwrapAlias(thSelf2), typeArgs) : null;
+                return true;
+            }
             foreach (var b in baseTypes)
             {
-                if (TryExtractGenericTraitArg(b, cand.TraitHandle, typeArgs, argIndex, out itemType))
+                if (TryExtractGenericTraitArg(b, cand.TraitHandle, typeArgs, argIndex: 0, out itemType))
+                {
+                    TryExtractGenericTraitArg(b, cand.TraitHandle, typeArgs, argIndex: 1, out iteratorType);
+                    methodHandle = targetHandle is { } th ? FindImplMethod(context.UnwrapAlias(th), cand) : cand.MethodHandle;
+                    ownerTypeArgs = targetHandle is { } th2 ? BuildOwnerArgs(context.UnwrapAlias(th2), typeArgs) : null;
                     return true;
+                }
             }
         }
 
@@ -393,8 +533,14 @@ internal sealed partial class ExpressionResolutionPass
                             continue;
                     }
 
-                    if (TryExtractGenericTraitArg(conf.TraitType, cand.TraitHandle, effectiveSubst, argIndex, out itemType))
+                    if (TryExtractGenericTraitArg(conf.TraitType, cand.TraitHandle, effectiveSubst, argIndex: 0, out itemType))
+                    {
+                        TryExtractGenericTraitArg(conf.TraitType, cand.TraitHandle, effectiveSubst, argIndex: 1, out iteratorType);
+                        var implOwner = conf.IsExtension ? conf.OwnerHandle : normalizedHandle;
+                        methodHandle = FindImplMethod(implOwner, cand);
+                        ownerTypeArgs = BuildOwnerArgs(implOwner, effectiveSubst);
                         return true;
+                    }
                 }
             }
         }

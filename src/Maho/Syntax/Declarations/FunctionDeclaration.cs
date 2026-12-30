@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Declaration node for a function signature and its associated body. </summary>
-internal sealed class FunctionDeclaration : SyntaxNode
+internal sealed class FunctionDeclaration : CompositeSyntaxNode
 {
     /// <summary>Classifies this function as a constructor or ordinary function.</summary>
     public SpecialFunctionKind SpecialKind { get; }

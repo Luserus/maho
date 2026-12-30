@@ -219,16 +219,12 @@ internal static class FileSignatureHasher
         candidates.Add(new BodyCandidate(key, decl, bodySpan, eligible));
     }
 
-    private static string HashSlice(SourceText source, int start, int length)
-    {
-        string slice = source.ToString().Substring(start, length);
-        byte[] bytes = Encoding.UTF8.GetBytes(slice);
-        return Convert.ToHexString(SHA256.HashData(bytes));
-    }
+    private static string HashSlice(SourceText source, int start, int length) =>
+        Convert.ToHexString(SHA256.HashData(source.AsSpan(start, length)));
 
     private static string HashMaskedSource(SourceText source, List<TextSpan> maskSpans)
     {
-        string text = source.ToString();
+        ReadOnlySpan<byte> bytes = source.AsBytes();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         int cursor = 0;
 
@@ -238,14 +234,14 @@ internal static class FileSignatureHasher
                 continue;
 
             if (span.Start > cursor)
-                hash.AppendData(Encoding.UTF8.GetBytes(text.Substring(cursor, span.Start - cursor)));
+                hash.AppendData(bytes.Slice(cursor, span.Start - cursor));
 
             hash.AppendData("<BODY>"u8);
             cursor = span.End;
         }
 
-        if (cursor < text.Length)
-            hash.AppendData(Encoding.UTF8.GetBytes(text.Substring(cursor)));
+        if (cursor < bytes.Length)
+            hash.AppendData(bytes[cursor..]);
 
         return Convert.ToHexString(hash.GetHashAndReset());
     }

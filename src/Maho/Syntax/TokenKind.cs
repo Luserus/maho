@@ -66,6 +66,8 @@ public enum TokenKind
 
     // Combined operators
     ColonColon, // '::'
+    DotDot, // '..'
+    DotDotEquals, // '..='
     DotDotDot, // '...'
     EqualsEquals, // '=='
     ExclamationEquals, // '!='
@@ -81,12 +83,15 @@ public enum TokenKind
     MultiLineComment, // /* */
 
     // Combined operators for special functions and expression support
-    PlusPlus,           // '++'
-    MinusMinus,         // '--'
-    PlusEquals,         // '+='
-    MinusEquals,        // '-='
-    AsteriskEquals,     // '*='
-    ForwardSlashEquals, // '/='
-    PercentageEquals,   // '%='
-    MinusGreaterThan    // '->'
+    PlusEquals,                    // '+='
+    MinusEquals,                   // '-='
+    AsteriskEquals,                // '*='
+    ForwardSlashEquals,            // '/='
+    PercentageEquals,              // '%='
+    AmpersandEquals,               // '&='
+    VerticalBarEquals,             // '|='
+    CaretEquals,                   // '^='
+    LessThanLessThanEquals,        // '<<='
+    GreaterThanGreaterThanEquals,  // '>>='
+    MinusGreaterThan               // '->'
 }

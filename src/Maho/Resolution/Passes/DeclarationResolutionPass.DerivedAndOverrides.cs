@@ -161,15 +161,15 @@ internal sealed partial class DeclarationResolutionPass
             return false;
 
         var ifaceSym = context.GetSymbol(ifaceHandle);
-        if (ifaceSym is not (TypeSymbol { TypeKind: TypeKind.Trait } or NestedTypeSymbol { TypeKind: TypeKind.Trait }))
+        if (ifaceSym is not (TypeSymbol { TypeKind: TypeKind.Trait }))
             return false;
 
-        var ifaceScope = GetOwnedScope(ifaceSym);
+        var ifaceScope = GetOwnedScope(ifaceHandle, ifaceSym);
         foreach (var sym in ifaceScope.Symbols.Values)
         {
             switch (sym)
             {
-                case MethodSymbol ms:
+                case FunctionSymbol ms:
                     if (ms.ReturnType.ContainsSelf())
                         return true;
                     int paramStart = (!ms.Flags.HasFlag(FunctionFlags.Static) &&
@@ -199,7 +199,6 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<TypeRef> baseIfaces = ifaceSym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
         foreach (var baseRef in baseIfaces)
@@ -216,11 +215,8 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private void SynthesizeDerivedConformances()
     {
-        foreach (var type in context.TypeSymbols)
-            SynthesizeDerivedConformancesForType(type, ResolutionContext.GetHandle(type));
-
-        foreach (var type in context.NestedTypeSymbols)
-            SynthesizeDerivedConformancesForType(type, ResolutionContext.GetHandle(type));
+        for (int ti = 0; ti < context.TypeSymbols.Count; ti++)
+            SynthesizeDerivedConformancesForType(context.TypeSymbols[ti], context.MakeHandle(EishoCodec.TableId.TypeDef, ti));
     }
 
     /// <summary>
@@ -345,7 +341,6 @@ internal sealed partial class DeclarationResolutionPass
             IReadOnlyList<TypeRef> nextBases = sym switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
             foreach (var nb in nextBases)
@@ -364,9 +359,9 @@ internal sealed partial class DeclarationResolutionPass
     /// </summary>
     private void ValidateMethodOverrides()
     {
-        foreach (var method in context.MethodSymbols)
+        foreach (var method in context.FunctionSymbols)
         {
-            if (method.Syntax is null)
+            if (!method.IsMethod || method.Syntax is null)
                 continue;
 
             bool isVirtual = method.Flags.HasFlag(FunctionFlags.Virtual);
@@ -375,7 +370,7 @@ internal sealed partial class DeclarationResolutionPass
                 continue;
 
             bool parentIsClass = method.Parent is { } vhParentH &&
-                context.GetSymbol(context.UnwrapAlias(vhParentH)) is TypeSymbol { TypeKind: TypeKind.Class } or NestedTypeSymbol { TypeKind: TypeKind.Class };
+                context.GetSymbol(context.UnwrapAlias(vhParentH)) is TypeSymbol { TypeKind: TypeKind.Class };
 
             if (!parentIsClass &&
                 method.Parameters.Count > 0 &&
@@ -462,11 +457,11 @@ internal sealed partial class DeclarationResolutionPass
     /// Searches <paramref name="linearizedBases"/> (excluding the derived type itself) for a matching
     /// overridable <c>virtual</c>/<c>override</c> method, also recording any non-virtual candidate for diagnostics.
     /// </summary>
-    private (MethodSymbol? Overridable, MethodSymbol? NonVirtualMatch) FindBaseMethodToOverride(
-        MethodSymbol derivedMethod,
+    private (FunctionSymbol? Overridable, FunctionSymbol? NonVirtualMatch) FindBaseMethodToOverride(
+        FunctionSymbol derivedMethod,
         IReadOnlyList<SymbolHandle> linearizedBases)
     {
-        MethodSymbol? nonVirtualFallback = null;
+        FunctionSymbol? nonVirtualFallback = null;
         bool hasReceiver = HasReceiverParam(derivedMethod);
         var derivedReceiverKind = hasReceiver ? context.GetParameterSymbol(derivedMethod.Parameters[0])?.Syntax?.Declarator.ReceiverKind : null;
 
@@ -477,10 +472,10 @@ internal sealed partial class DeclarationResolutionPass
             if (baseSym is null || IsTraitSymbol(baseSym))
                 continue;
 
-            var baseScope = GetOwnedScope(baseSym);
+            var baseScope = GetOwnedScope(baseH, baseSym);
             foreach (var sym in baseScope.Symbols.Values)
             {
-                if (sym is not MethodSymbol candidate || candidate.Flags.HasFlag(FunctionFlags.Static))
+                if (sym is not FunctionSymbol candidate || candidate.Flags.HasFlag(FunctionFlags.Static))
                     continue;
 
                 if (!MethodNameAndScopeMatch(derivedMethod, candidate))
@@ -511,7 +506,7 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>Checks whether two methods share the same name and explicit trait-scoping qualifier.</summary>
-    private bool MethodNameAndScopeMatch(MethodSymbol a, MethodSymbol b)
+    private bool MethodNameAndScopeMatch(FunctionSymbol a, FunctionSymbol b)
     {
         if (!a.Name.MatchesName(b.Name))
             return false;
@@ -526,7 +521,7 @@ internal sealed partial class DeclarationResolutionPass
     }
 
     /// <summary>Returns <see langword="true"/> if <paramref name="method"/> declares a <c>this</c> receiver as its first parameter.</summary>
-    private bool HasReceiverParam(MethodSymbol method) =>
+    private bool HasReceiverParam(FunctionSymbol method) =>
         method.Parameters.Count > 0 &&
         context.GetParameterSymbol(method.Parameters[0])?.Syntax?.Declarator.IsReceiver == true;
 
@@ -535,8 +530,8 @@ internal sealed partial class DeclarationResolutionPass
     /// and covariant return type to override <paramref name="baseMethod"/>.
     /// </summary>
     private bool IsMethodOverrideCompatible(
-        MethodSymbol derivedMethod,
-        MethodSymbol baseMethod,
+        FunctionSymbol derivedMethod,
+        FunctionSymbol baseMethod,
         Dictionary<SymbolHandle, Dictionary<SymbolHandle, TypeRef>> baseTypeArgs,
         out string mismatchReason)
     {
@@ -622,7 +617,6 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<SymbolHandle> linearized = derivedSym switch
         {
             TypeSymbol ts => ts.LinearizedBases,
-            NestedTypeSymbol nts => nts.LinearizedBases,
             _ => []
         };
 
@@ -637,7 +631,7 @@ internal sealed partial class DeclarationResolutionPass
             if (sym is null || IsTraitSymbol(sym))
                 continue;
 
-            var scope = GetOwnedScope(sym);
+            var scope = GetOwnedScope(h, sym);
             foreach (var member in scope.Symbols.Values)
             {
                 if (member is FieldSymbol field && !field.Flags.HasFlag(VariableFlags.Static))
@@ -662,7 +656,7 @@ internal sealed partial class DeclarationResolutionPass
     private DerivedMethodMatchResult CheckDerivedInheritedMethodCompatibility(
         Symbol targetTypeSymbol,
         SymbolHandle targetTypeHandle,
-        MethodSymbol ancestorMethod,
+        FunctionSymbol ancestorMethod,
         IReadOnlyList<TypeRef> expectedParamTypes,
         TypeRef expectedReturn,
         Dictionary<SymbolHandle, TypeRef>? methodGenericSubst,
@@ -678,7 +672,6 @@ internal sealed partial class DeclarationResolutionPass
         IReadOnlyList<TypeRef> targetRootBases = targetTypeSymbol switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => []
         };
         IReadOnlyList<SymbolHandle> targetGenericParams = GetGenericParameters(targetTypeHandle);
@@ -741,13 +734,13 @@ internal sealed partial class DeclarationResolutionPass
         if (IsTypeEquivalent(actualParam, expectedParam))
             return true;
 
-        if (actualParam.SpecialType is ReferenceSemanticType actualRef &&
-            expectedParam.SpecialType is ReferenceSemanticType expectedRef)
+        if (TryUnwrapSafeRefOrAlias(actualParam, out var actualRefElem, out bool actualRefMut) &&
+            TryUnwrapSafeRefOrAlias(expectedParam, out var expectedRefElem, out bool expectedRefMut))
         {
-            if (actualRef.IsMutable && !expectedRef.IsMutable)
+            if (actualRefMut && !expectedRefMut)
                 return false;
 
-            return IsDerivedInputParamCompatible(actualRef.ElementType, expectedRef.ElementType, ancestorType, derivedSelfType, addsInstanceFields: false);
+            return IsDerivedInputParamCompatible(actualRefElem, expectedRefElem, ancestorType, derivedSelfType, addsInstanceFields: false);
         }
 
         if (actualParam.SpecialType is PointerSemanticType actualPtr &&
@@ -769,6 +762,25 @@ internal sealed partial class DeclarationResolutionPass
     /// Recursively checks whether <paramref name="actualType"/> matches <paramref name="expectedType"/>
     /// when replacing occurrences of <paramref name="ancestorType"/> with <paramref name="derivedSelfType"/>.
     /// </summary>
+    private static bool TryUnwrapSafeRefOrAlias(TypeRef type, out TypeRef elementType, out bool isMutable)
+    {
+        switch (type.SpecialType)
+        {
+            case ReferenceSemanticType r:
+                elementType = r.ElementType;
+                isMutable = r.IsMutable;
+                return true;
+            case AliasSemanticType { IsUnsafe: false } a:
+                elementType = a.TargetType;
+                isMutable = a.IsMutable;
+                return true;
+            default:
+                elementType = default;
+                isMutable = false;
+                return false;
+        }
+    }
+
     private bool MatchesWithAncestorToDerivedReplacement(
         TypeRef actualType,
         TypeRef expectedType,
@@ -783,8 +795,9 @@ internal sealed partial class DeclarationResolutionPass
             IsTypeEquivalent(unwrappedExpected, derivedSelfType))
             return true;
 
-        if (unwrappedActual.SpecialType is ReferenceSemanticType ar && unwrappedExpected.SpecialType is ReferenceSemanticType er)
-            return ar.IsMutable == er.IsMutable && MatchesWithAncestorToDerivedReplacement(ar.ElementType, er.ElementType, unwrappedAncestor, derivedSelfType);
+        if (TryUnwrapSafeRefOrAlias(unwrappedActual, out var arElem, out bool arMut) &&
+            TryUnwrapSafeRefOrAlias(unwrappedExpected, out var erElem, out bool erMut))
+            return arMut == erMut && MatchesWithAncestorToDerivedReplacement(arElem, erElem, unwrappedAncestor, derivedSelfType);
 
         if (unwrappedActual.SpecialType is PointerSemanticType ap && unwrappedExpected.SpecialType is PointerSemanticType ep)
             return ap.IsMutable == ep.IsMutable && MatchesWithAncestorToDerivedReplacement(ap.ElementType, ep.ElementType, unwrappedAncestor, derivedSelfType);
@@ -842,11 +855,6 @@ internal sealed partial class DeclarationResolutionPass
                 baseTypes = ts.BaseTypes;
                 linearizedBases = ts.LinearizedBases;
                 return true;
-            case NestedTypeSymbol nts when nts.TypeKind != TypeKind.Trait:
-                genericParams = nts.GenericParameters;
-                baseTypes = nts.BaseTypes;
-                linearizedBases = nts.LinearizedBases;
-                return true;
             default:
                 genericParams = [];
                 baseTypes = [];
@@ -859,7 +867,6 @@ internal sealed partial class DeclarationResolutionPass
     private static bool IsTraitSymbol(Symbol sym) => sym switch
     {
         TypeSymbol ts => ts.TypeKind == TypeKind.Trait,
-        NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait,
         _ => false
     };
 }

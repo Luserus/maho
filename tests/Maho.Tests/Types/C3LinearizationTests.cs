@@ -84,7 +84,7 @@ public sealed class C3LinearizationTests
         Assert.Single(baseNames, n => n == "Base");
 
         // Now verify topological field sequence and contiguity
-        var derivedHandle = ResolutionContext.GetHandle(derivedSym);
+        var derivedHandle = ResolutionContext.FindHandleInScope(derivedSym);
         var fieldSequence = TypeContiguityAnalyzer.GetFieldSequence(derivedHandle, compilation.Context);
         Assert.Equal(4, fieldSequence.Count);
 
@@ -92,9 +92,9 @@ public sealed class C3LinearizationTests
         var middleBSym = compilation.Context.TypeSymbols.First(t => t.Name.Text == "MiddleB");
         var baseSym = compilation.Context.TypeSymbols.First(t => t.Name.Text == "Base");
 
-        var middleAHandle = ResolutionContext.GetHandle(middleASym);
-        var middleBHandle = ResolutionContext.GetHandle(middleBSym);
-        var baseHandle = ResolutionContext.GetHandle(baseSym);
+        var middleAHandle = ResolutionContext.FindHandleInScope(middleASym);
+        var middleBHandle = ResolutionContext.FindHandleInScope(middleBSym);
+        var baseHandle = ResolutionContext.FindHandleInScope(baseSym);
 
         // MiddleA is contiguous
         Assert.True(TypeContiguityAnalyzer.IsBaseContiguous(derivedHandle, middleAHandle, compilation.Context));

@@ -224,7 +224,7 @@ public sealed partial class SemanticModel
         int offset = GetOffset(line, column);
         Symbol? symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
             ? arrowSym
-            : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
+            : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym, out _)
                 ? parenSym
                 : ResolveSymbolAtNode(node, ancestors);
         if (symbol is null)
@@ -232,7 +232,7 @@ public sealed partial class SemanticModel
 
         var defSyntax = GetSymbolDeclarationSyntax(symbol);
         var defSource = defSyntax?.GetSource();
-        if (defSyntax is null && !Compilation.Context.IsDeclaredInCurrentProject(ResolutionContext.GetHandle(symbol)))
+        if (defSyntax is null && !Compilation.Context.IsDeclaredInCurrentProject(FindSymbolHandle(symbol)))
             return null;
 
         string defPath = defSource?.FilePath ?? SyntaxTree.FilePath;
@@ -280,14 +280,14 @@ public sealed partial class SemanticModel
             int offset = GetOffset(line, column);
             symbol = TryResolveArrowAtPosition(node, ancestors, offset, out _, out var arrowSym)
                 ? arrowSym
-                : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym)
+                : TryResolveCallParenAtPosition(node, ancestors, offset, out _, out var parenSym, out _)
                     ? parenSym
                     : ResolveSymbolAtNode(node, ancestors);
             if (symbol is null)
                 return [];
         }
 
-        var targetHandle = ResolutionContext.GetHandle(symbol);
+        var targetHandle = FindSymbolHandle(symbol);
         var results = new List<ReferenceLocation>();
 
         var seenRefs = new HashSet<(string FilePath, int Start, int Length)>();
@@ -403,7 +403,7 @@ public sealed partial class SemanticModel
         var entries = new List<(Symbol Symbol, SymbolHandle Handle, TextSpanInfo NameSpanInfo, List<ReferenceLocation> Locations, HashSet<(string FilePath, int Start, int Length)> SeenRefs)>();
         var indexByHandle = new Dictionary<SymbolHandle, int>();
 
-        void AddCandidate(Symbol symbol)
+        void AddCandidate(SymbolHandle handle, Symbol symbol)
         {
             var declSyntax = GetSymbolDeclarationSyntax(symbol);
             if (declSyntax is null || !ReferenceEquals(declSyntax.GetSource(), SyntaxTree.SourceText))
@@ -415,7 +415,6 @@ public sealed partial class SemanticModel
                 nameSpan.End > SyntaxTree.SourceText.Length)
                 return;
 
-            var handle = ResolutionContext.GetHandle(symbol);
             if (indexByHandle.ContainsKey(handle))
                 return;
 
@@ -429,16 +428,13 @@ public sealed partial class SemanticModel
             entries.Add((symbol, handle, nameSpanInfo, new List<ReferenceLocation>(), seen));
         }
 
-        foreach (var sym in context.TypeSymbols) AddCandidate(sym);
-        foreach (var sym in context.NestedTypeSymbols) AddCandidate(sym);
-        foreach (var sym in context.FunctionSymbols) AddCandidate(sym);
-        foreach (var sym in context.MethodSymbols) AddCandidate(sym);
-        foreach (var sym in context.PropertySymbols) AddCandidate(sym);
-        foreach (var sym in context.MacroSymbols) AddCandidate(sym);
-        foreach (var sym in context.ProcMacroSymbols) AddCandidate(sym);
-        foreach (var sym in context.AliasSymbols) AddCandidate(sym);
-        foreach (var sym in context.AttributeSymbols) AddCandidate(sym);
-        foreach (var sym in context.NestedAttributeSymbols) AddCandidate(sym);
+        for (int i = 0; i < context.TypeSymbols.Count; i++) AddCandidate(context.MakeHandle(EishoCodec.TableId.TypeDef, i), context.TypeSymbols[i]);
+        for (int i = 0; i < context.FunctionSymbols.Count; i++) AddCandidate(context.MakeHandle(EishoCodec.TableId.FuncDef, i), context.FunctionSymbols[i]);
+        for (int i = 0; i < context.PropertySymbols.Count; i++) AddCandidate(context.MakeHandle(EishoCodec.TableId.PropertyDef, i), context.PropertySymbols[i]);
+        for (int i = 0; i < context.MacroSymbols.Count; i++) AddCandidate(context.MakeHandle(SymbolKind.Macro, i), context.MacroSymbols[i]);
+        for (int i = 0; i < context.ProcMacroSymbols.Count; i++) AddCandidate(context.MakeHandle(SymbolKind.ProcMacro, i), context.ProcMacroSymbols[i]);
+        for (int i = 0; i < context.AliasSymbols.Count; i++) AddCandidate(context.MakeHandle(EishoCodec.TableId.AliasDef, i), context.AliasSymbols[i]);
+        for (int i = 0; i < context.AttributeSymbols.Count; i++) AddCandidate(context.MakeHandle(EishoCodec.TableId.AttrDef, i), context.AttributeSymbols[i]);
 
         if (entries.Count == 0)
             return [];
@@ -558,6 +554,29 @@ public sealed partial class SemanticModel
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
     /// <returns>Hover tooltip information, or <see langword="null"/> if no symbol or typed expression is found at the position.</returns>
+    private HoverTypeVerbosity activeParamVerbosity = HoverTypeVerbosity.Full;
+    private HoverTypeVerbosity activeReturnVerbosity = HoverTypeVerbosity.Full;
+
+    /// <summary>
+    /// LSP Hover with configurable parameter and return type qualification verbosity.
+    /// </summary>
+    public HoverInfo? GetHover(int line, int column, HoverTypeVerbosity parameterTypeVerbosity, HoverTypeVerbosity returnTypeVerbosity)
+    {
+        var prevParam = activeParamVerbosity;
+        var prevRet = activeReturnVerbosity;
+        activeParamVerbosity = parameterTypeVerbosity;
+        activeReturnVerbosity = returnTypeVerbosity;
+        try
+        {
+            return GetHover(line, column);
+        }
+        finally
+        {
+            activeParamVerbosity = prevParam;
+            activeReturnVerbosity = prevRet;
+        }
+    }
+
     public HoverInfo? GetHover(int line, int column)
     {
         if (FindMacroSiteAt(line, column) is { } macroSite)
@@ -585,13 +604,28 @@ public sealed partial class SemanticModel
         if (TryResolveArrowAtPosition(node, ancestors, offset, out var arrowAccess, out var arrowSym) && arrowSym is not null)
         {
             var arrowSpanInfo = TextSpanInfo.FromSpan(arrowAccess!.Dot.Span, SyntaxTree.SourceText);
-            return new HoverInfo(arrowSpanInfo, FormatSymbolHover(arrowSym), GetQualifiedSymbolType(arrowSym), GetSymbolDocumentation(arrowSym));
+            var arrowSubs = BuildHoverTypeSubstitutions(arrowAccess, ancestors, arrowSym);
+            return new HoverInfo(arrowSpanInfo, FormatSymbolHover(arrowSym, arrowSubs), GetQualifiedSymbolType(arrowSym, arrowSubs), GetSymbolDocumentation(arrowSym));
         }
 
-        if (TryResolveCallParenAtPosition(node, ancestors, offset, out var callParenSpan, out var callParenSym) && callParenSym is not null)
+        if (TryResolveCallParenAtPosition(node, ancestors, offset, out var callParenSpan, out var callParenSym, out var callParenExpr) && callParenSym is not null)
         {
             var parenSpanInfo = TextSpanInfo.FromSpan(callParenSpan, SyntaxTree.SourceText);
-            return new HoverInfo(parenSpanInfo, FormatSymbolHover(callParenSym), GetQualifiedSymbolType(callParenSym), GetSymbolDocumentation(callParenSym));
+            var parenSubs = BuildHoverTypeSubstitutions(callParenExpr ?? node, ancestors, callParenSym);
+            return new HoverInfo(parenSpanInfo, FormatSymbolHover(callParenSym, parenSubs), GetQualifiedSymbolType(callParenSym, parenSubs), GetSymbolDocumentation(callParenSym));
+        }
+
+        // Hovering over the `with` keyword of a collection `with(...)` modifier shows the invoked CollectionWith method.
+        CollectionConstructorModifier? withModNode = node as CollectionConstructorModifier
+            ?? (node is Token wt && ancestors.Count > 0 && ancestors[^1] is CollectionConstructorModifier parentWith &&
+                wt.Span.Start == parentWith.WithKeyword.Span.Start && wt.Span.Length == parentWith.WithKeyword.Span.Length ? parentWith : null);
+        if (withModNode is not null &&
+            NodeSymbols.TryGetValue(withModNode, out var withHandle) &&
+            ResolveBoundSymbol(withModNode, ancestors, withHandle) is { } withSym)
+        {
+            var withSpanInfo = TextSpanInfo.FromSpan(withModNode.WithKeyword.Span, SyntaxTree.SourceText);
+            var withSubs = BuildHoverTypeSubstitutions(withModNode, ancestors, withSym);
+            return new HoverInfo(withSpanInfo, FormatSymbolHover(withSym, withSubs), GetQualifiedSymbolType(withSym, withSubs), GetSymbolDocumentation(withSym));
         }
 
         var nodeSpan = node.GetSpan() ?? default;
@@ -603,8 +637,9 @@ public sealed partial class SemanticModel
         Symbol? symbol = ResolveSymbolAtNode(node, ancestors);
         if (symbol is not null)
         {
-            string display = FormatSymbolHover(symbol);
-            string? qualType = GetQualifiedSymbolType(symbol);
+            var hoverSubs = BuildHoverTypeSubstitutions(node, ancestors, symbol);
+            string display = FormatSymbolHover(symbol, hoverSubs);
+            string? qualType = GetQualifiedSymbolType(symbol, hoverSubs);
             string? doc = GetSymbolDocumentation(symbol);
             return new HoverInfo(spanInfo, display, qualType, doc);
         }
@@ -688,7 +723,7 @@ public sealed partial class SemanticModel
 
         // 1. Check member-access / scope-resolution / macro triggers preceding any partial identifier
         int identStart = offset;
-        while (identStart > 0 && IsIdentifierChar(source[identStart - 1]))
+        while (identStart > 0 && IsIdentifierByte(source[identStart - 1]))
             identStart--;
 
         if (TryAddMacroCompletionsAtOffset(source, identStart, offset, cursorScope, currentType, currentExtension, results, seen))
@@ -749,6 +784,7 @@ public sealed partial class SemanticModel
         AddActiveNamespaceAndTypeCompletions(cursorScope, currentType, currentExtension, includeValues: !inTypePosition, results, seen);
         AddCompletionKeywords(inTypePosition, results, seen);
 
+        results.Sort(static (a, b) => string.CompareOrdinal(a.SortText ?? a.Label, b.SortText ?? b.Label));
         return results;
     }
 
@@ -766,15 +802,35 @@ public sealed partial class SemanticModel
         if (call is null && hit?.Node is CallExpression ce)
             call = ce;
 
+        var ctorCall = hit?.Ancestors.OfType<ConstructorCallExpression>().LastOrDefault();
+        if (ctorCall is null && hit?.Node is ConstructorCallExpression cce)
+            ctorCall = cce;
+
         var macroInv = hit?.Ancestors.OfType<MacroInvocationExpression>().LastOrDefault();
         if (macroInv is null && hit?.Node is MacroInvocationExpression mie)
             macroInv = mie;
 
-        if (macroInv is not null && (call is null || (macroInv.GetSpan()?.Start ?? -1) > (call.GetSpan()?.Start ?? -1)))
+        int callStart = call?.GetSpan()?.Start ?? -1;
+        int ctorStart = ctorCall?.GetSpan()?.Start ?? -1;
+        int bestCallStart = Math.Max(callStart, ctorStart);
+
+        if (macroInv is not null && (bestCallStart < 0 || (macroInv.GetSpan()?.Start ?? -1) > bestCallStart))
             return TryBuildMacroSignatureHelp(macroInv, offset);
 
-        if (TryBuildTokenMacroSignatureHelp(offset, minStartOffset: call?.GetSpan()?.Start ?? -1) is { } tokenMacroSig)
+        if (TryBuildTokenMacroSignatureHelp(offset, minStartOffset: bestCallStart) is { } tokenMacroSig)
             return tokenMacroSig;
+
+        if (ctorCall is not null && ctorStart > callStart)
+        {
+            if (!NodeSymbols.TryGetValue(ctorCall, out var ctorHandle))
+                return null;
+            var ctorSym = Compilation.Context.GetSymbol(ctorHandle);
+            if (ctorSym is null)
+                return null;
+
+            int ctorActiveParam = ComputeActiveParameterIndex(ctorCall.OpenParen, ctorCall.Arguments, offset);
+            return new SignatureHelpInfo([CreateSignatureItem(ctorSym, omitReceiver: true)], 0, ctorActiveParam);
+        }
 
         if (call is null)
             return null;
@@ -788,19 +844,78 @@ public sealed partial class SemanticModel
         if (calleeSymbol is null)
             return null;
 
-        int activeParam = 0;
-        if (call.Arguments.Count != 0)
+        bool omitReceiver = ShouldOmitReceiverParameter(call, calleeSymbol);
+        int activeParam = ComputeActiveParameterIndex(call.OpenParen, call.Arguments, offset);
+
+        var sig = CreateSignatureItem(calleeSymbol, omitReceiver);
+        return new SignatureHelpInfo([sig], 0, activeParam);
+    }
+
+    /// <summary> Returns whether <paramref name="call"/> supplies the receiver parameter implicitly (instance/indirect/implicit-this call). </summary>
+    private bool ShouldOmitReceiverParameter(CallExpression call, Symbol calleeSymbol)
+    {
+        if (calleeSymbol is not FunctionSymbol m || !m.IsMethod || m.Flags.HasFlag(FunctionFlags.Static))
+            return false;
+
+        if (call.Callee is MemberAccessExpression ma && ma.Expression is not null)
         {
-            for (int i = 0; i < call.Arguments.Count; i++)
+            if (ma.Dot.Kind != TokenKind.MinusGreaterThan &&
+                NodeSymbols.TryGetValue(ma.Expression, out var recvHandle) &&
+                Compilation.Context.GetSymbol(recvHandle) is TypeSymbol or AliasSymbol)
             {
-                var argSpan = call.Arguments[i].GetSpan();
-                if (argSpan.HasValue && offset > argSpan.Value.End)
-                    activeParam = i + 1;
+                return false;
             }
+            return true;
         }
 
-        var sig = CreateSignatureItem(calleeSymbol);
-        return new SignatureHelpInfo([sig], 0, activeParam);
+        // Bare method call inside an instance method (implicit `this.Method(...)`).
+        return true;
+    }
+
+    /// <summary> Computes the 0-based active argument index inside a call's parentheses at <paramref name="offset"/>. </summary>
+    private int ComputeActiveParameterIndex(Token openParen, SeparatedSyntaxList<Expression> arguments, int offset)
+    {
+        if (SyntaxTree.Tokens is { Count: > 0 } tokens && openParen.Span.End <= offset)
+        {
+            int depth = 0;
+            int commaCount = 0;
+            bool entered = false;
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                var tok = tokens[i];
+                if (tok.Span.Start >= offset)
+                    break;
+                if (!entered)
+                {
+                    if (tok.Span.Start >= openParen.Span.Start && tok.Kind == TokenKind.LeftParen)
+                        entered = true;
+                    continue;
+                }
+
+                if (tok.Kind is TokenKind.LeftParen or TokenKind.LeftBracket or TokenKind.LeftBrace)
+                    depth++;
+                else if (tok.Kind is TokenKind.RightParen or TokenKind.RightBracket or TokenKind.RightBrace)
+                {
+                    if (depth == 0)
+                        break;
+                    depth--;
+                }
+                else if (depth == 0 && tok.Kind == TokenKind.Comma)
+                    commaCount++;
+            }
+
+            if (entered)
+                return commaCount;
+        }
+
+        int activeParam = 0;
+        for (int i = 0; i < arguments.Count; i++)
+        {
+            var argSpan = arguments[i].GetSpan();
+            if (argSpan.HasValue && offset > argSpan.Value.End)
+                activeParam = i + 1;
+        }
+        return activeParam;
     }
 
     /// <summary> Resolves the procedural or declarative macro symbol invoked within <c>[macroStart..macroEnd]</c>. </summary>
@@ -990,6 +1105,7 @@ public sealed partial class SemanticModel
         AssignmentExpression assign => assign.EqualsOperator.Span,
         UnaryExpression unary => unary.OperatorToken.Span,
         AsExpression asExpr => asExpr.AsKeyword.Span,
+        IsExpression isExpr => isExpr.IsKeyword.Span,
         IndexExpression idx => idx.OpenBracketToken.Span,
         GenericIndexExpression genIdx => genIdx.LessThanToken.Span,
         PackIndexExpression packIdx => packIdx.OpenBracketToken.Span,
@@ -1009,7 +1125,7 @@ public sealed partial class SemanticModel
         if (declared != null)
             return declared;
 
-        if (IsTypeSyntaxStoppingDeclarationWalk(node, ancestors))
+        if (IsTypeSyntaxStoppingDeclarationWalk(node, ancestors) || node is CollectionExpression)
             return null;
 
         if (TryResolveSpeculativeTypeMemberSymbol(node, ancestors) is { } specSym)
@@ -1122,19 +1238,28 @@ public sealed partial class SemanticModel
                 {
                     LocalVariableSymbol? candidate = null;
                     if (fnOrMethod is FunctionSymbol fn)
-                        fn.TryGetLocalVariable(handle.ID, out candidate);
-                    else if (fnOrMethod is MethodSymbol ms)
-                        ms.TryGetLocalVariable(handle.ID, out candidate);
+                        fn.TryGetLocalVariable(handle.RowIndex, out candidate);
 
                     if (candidate is not null && (expectedName is null || candidate.Name.Text == expectedName))
                         return candidate;
+                }
+                else if (ancestors[i] is MemberPropertyDeclaration pd && FindDeclaredSymbol(pd) is PropertySymbol propSym)
+                {
+                    var propLocals = propSym.GetterLocalVariables.Concat(propSym.SetterLocalVariables);
+                    foreach (var lvH in propLocals)
+                    {
+                        if (lvH.RowIndex == handle.RowIndex &&
+                            Compilation.Context.GetSymbol(lvH) is LocalVariableSymbol propLocal &&
+                            (expectedName is null || propLocal.Name.Text == expectedName))
+                            return propLocal;
+                    }
                 }
             }
 
             foreach (var fn in Compilation.Context.FunctionSymbols)
             {
                 if (fn.Syntax is null &&
-                    fn.TryGetLocalVariable(handle.ID, out var topLocal) &&
+                    fn.TryGetLocalVariable(handle.RowIndex, out var topLocal) &&
                     (expectedName is null || topLocal.Name.Text == expectedName))
                 {
                     return topLocal;
@@ -1145,6 +1270,17 @@ public sealed partial class SemanticModel
         return null;
     }
 
+    /// <summary>Resolves the <see cref="SymbolHandle"/> for <paramref name="symbol"/> from its enclosing scope table.</summary>
+    internal static SymbolHandle FindSymbolHandle(Symbol symbol)
+    {
+        foreach (var (h, s) in symbol.EnclosingScope.Symbols)
+        {
+            if (ReferenceEquals(s, symbol))
+                return h;
+        }
+        return default;
+    }
+
     /// <summary> Finds the symbol declared directly by <paramref name="node"/>, unwrapping top-level, member, and local declaration wrappers. </summary>
     private Symbol? FindDeclaredSymbol(SyntaxNode node)
     {
@@ -1153,6 +1289,7 @@ public sealed partial class SemanticModel
         {
             TopLevelTypeDeclaration topType => FindDeclaredSymbol(topType.Type),
             TopLevelFunctionDeclaration topFn => FindDeclaredSymbol(topFn.Function),
+            TopLevelPropertyDeclaration topProp => FindDeclaredSymbol(topProp.Property),
             TopLevelVariableDeclaration topVar => FindDeclaredSymbol(topVar.Declaration),
             TopLevelConstantDeclaration topConst => FindDeclaredSymbol(topConst.Declaration),
             TopLevelAliasDeclaration topAlias => FindDeclaredSymbol(topAlias.Alias),
@@ -1176,10 +1313,8 @@ public sealed partial class SemanticModel
             LocalMacroDeclaration localMacro => FindDeclaredSymbol(localMacro.Macro),
             LocalProcMacroDeclaration localProcMacro => FindDeclaredSymbol(localProcMacro.ProcMacro),
             LocalAttributeDeclaration localAttr => FindDeclaredSymbol(localAttr.Attribute),
-            TypeDeclaration td => context.TypeSymbols.FirstOrDefault(t => t.Syntax == td)
-                ?? (Symbol?)context.NestedTypeSymbols.FirstOrDefault(nt => nt.Syntax == td),
-            FunctionDeclaration fd => context.FunctionSymbols.FirstOrDefault(f => f.Syntax == fd)
-                ?? (Symbol?)context.MethodSymbols.FirstOrDefault(m => m.Syntax == fd),
+            TypeDeclaration td => context.TypeSymbols.FirstOrDefault(t => t.Syntax == td),
+            FunctionDeclaration fd => context.FunctionSymbols.FirstOrDefault(f => f.Syntax == fd),
             VariableDeclaration vd => context.GlobalVariableSymbols.FirstOrDefault(g => g.Syntax == vd)
                 ?? context.FieldSymbols.FirstOrDefault(f => f.Syntax == vd)
                 ?? (Symbol?)context.LocalVariableSymbols.FirstOrDefault(l => l.Syntax == vd),
@@ -1190,8 +1325,7 @@ public sealed partial class SemanticModel
             MacroDeclaration md => context.MacroSymbols.FirstOrDefault(m => m.Syntax == md),
             ProcMacroDeclaration pmd => context.ProcMacroSymbols.FirstOrDefault(m => m.Syntax == pmd),
             AliasDeclaration ad => context.AliasSymbols.FirstOrDefault(a => a.Syntax == ad),
-            AttributeSignature attrSig => context.AttributeSymbols.FirstOrDefault(a => a.Syntax == attrSig)
-                ?? (Symbol?)context.NestedAttributeSymbols.FirstOrDefault(na => na.Syntax == attrSig),
+            AttributeSignature attrSig => context.AttributeSymbols.FirstOrDefault(a => a.Syntax == attrSig),
             GenericParameterSyntax gp => context.GenericParameterSymbols.FirstOrDefault(g => g.Syntax == gp),
             ExtensionDeclaration ed => context.ExtensionSymbols.FirstOrDefault(e => e.Syntax == ed),
             Parameter p => context.ParameterSymbols.FirstOrDefault(ps => ps.Syntax == p)
@@ -1205,9 +1339,7 @@ public sealed partial class SemanticModel
     private static SyntaxNode? GetSymbolDeclarationSyntax(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax,
-        NestedTypeSymbol nt => nt.Syntax,
         FunctionSymbol f => f.Syntax,
-        MethodSymbol m => m.Syntax,
         GlobalVariableSymbol g => g.Syntax,
         FieldSymbol fld => fld.Syntax,
         LocalVariableSymbol lv => lv.DeclarationNode,
@@ -1217,7 +1349,6 @@ public sealed partial class SemanticModel
         MacroSymbol macro => macro.Syntax,
         ProcMacroSymbol procMacro => procMacro.Syntax,
         AttributeSymbol attr => attr.Syntax,
-        NestedAttributeSymbol nattr => nattr.Syntax,
         GenericParameterSymbol gp => gp.Syntax,
         ExtensionSymbol ext => ext.Syntax,
         ParameterSymbol p => p.Syntax,
@@ -1230,9 +1361,7 @@ public sealed partial class SemanticModel
     private static TextSpan? GetSymbolNameSpan(Symbol symbol) => symbol switch
     {
         TypeSymbol t => t.Syntax?.Name.GetSpan(),
-        NestedTypeSymbol nt => nt.Syntax?.Name.GetSpan(),
         FunctionSymbol f => f.Syntax?.Signature.Identifier.GetSpan(),
-        MethodSymbol m => m.Syntax?.Signature.Identifier.GetSpan(),
         GlobalVariableSymbol g => g.Syntax?.Declarator.Identifier.GetSpan(),
         FieldSymbol fld => fld.Syntax?.Declarator.Identifier.GetSpan(),
         LocalVariableSymbol lv => lv.Syntax?.Declarator.Identifier.GetSpan()
@@ -1245,7 +1374,6 @@ public sealed partial class SemanticModel
         MacroSymbol macro => macro.Syntax.Name.GetSpan(),
         ProcMacroSymbol procMacro => procMacro.Syntax.Name.GetSpan(),
         AttributeSymbol attr => attr.Syntax?.Name.GetSpan(),
-        NestedAttributeSymbol nattr => nattr.Syntax?.Name.GetSpan(),
         GenericParameterSymbol gp => gp.Syntax?.Identifier.GetSpan() ?? gp.LiteralParameterSyntax?.Declarator.Identifier.GetSpan(),
         ExtensionSymbol ext => ext.Syntax?.TargetType.GetSpan(),
         ParameterSymbol p => p.Syntax?.Declarator.Identifier.GetSpan(),
@@ -1257,11 +1385,13 @@ public sealed partial class SemanticModel
     /// <summary> Gets the enclosing type or namespace display name for <paramref name="symbol"/>, if any. </summary>
     private string? GetContainerName(Symbol symbol) => symbol switch
     {
-        NestedTypeSymbol nt => nt.Parent.HasValue ? Compilation.Context.GetSymbol(nt.Parent.Value)?.Name.Text : null,
-        MethodSymbol m => m.Parent.HasValue ? Compilation.Context.GetSymbol(m.Parent.Value)?.Name.Text : null,
+        FunctionSymbol f => f.Parent.HasValue
+            ? Compilation.Context.GetSymbol(f.Parent.Value)?.Name.Text
+            : (f.ContainingNamespace != null && f.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(f.ContainingNamespace, Compilation.Context.GlobalNamespace) : null),
         FieldSymbol fld => fld.Parent.HasValue ? Compilation.Context.GetSymbol(fld.Parent.Value)?.Name.Text : null,
-        TypeSymbol t => t.ContainingNamespace != null && t.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(t.ContainingNamespace, Compilation.Context.GlobalNamespace) : null,
-        FunctionSymbol f => f.ContainingNamespace != null && f.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(f.ContainingNamespace, Compilation.Context.GlobalNamespace) : null,
+        TypeSymbol t => t.Parent.HasValue
+            ? Compilation.Context.GetSymbol(t.Parent.Value)?.Name.Text
+            : (t.ContainingNamespace != null && t.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(t.ContainingNamespace, Compilation.Context.GlobalNamespace) : null),
         GlobalVariableSymbol g => g.ContainingNamespace != null && g.ContainingNamespace != Compilation.Context.GlobalNamespace ? ResolutionContext.GetNamespacePath(g.ContainingNamespace, Compilation.Context.GlobalNamespace) : null,
         ProcMacroSymbol pm => pm.ContainingSymbol.HasValue
             ? Compilation.Context.GetSymbol(pm.ContainingSymbol.Value)?.Name.Text
@@ -1332,7 +1462,8 @@ public sealed partial class SemanticModel
         List<SyntaxNode> ancestors,
         int offset,
         out TextSpan parenSpan,
-        out Symbol? callableSymbol)
+        out Symbol? callableSymbol,
+        out CallExpression? matchedCall)
     {
         Token? MatchParen(CallExpression c)
         {
@@ -1346,7 +1477,7 @@ public sealed partial class SemanticModel
             return null;
         }
 
-        CallExpression? matchedCall = null;
+        matchedCall = null;
         Token? matchedToken = null;
         if (node is CallExpression directCall && MatchParen(directCall) is { } directTok)
         {
@@ -1372,7 +1503,8 @@ public sealed partial class SemanticModel
             {
                 foreach (var secH in secHandles)
                 {
-                    if (Compilation.Context.GetSymbol(secH) is MethodSymbol secMethod &&
+                    if (Compilation.Context.GetSymbol(secH) is FunctionSymbol secMethod &&
+                        secMethod.IsMethod &&
                         IsCallableInvokeMethod(secMethod))
                     {
                         parenSpan = matchedToken.Span;
@@ -1383,7 +1515,8 @@ public sealed partial class SemanticModel
             }
 
             if (NodeSymbols.TryGetValue(matchedCall, out var callH) &&
-                Compilation.Context.GetSymbol(callH) is MethodSymbol directMethod &&
+                Compilation.Context.GetSymbol(callH) is FunctionSymbol directMethod &&
+                directMethod.IsMethod &&
                 IsCallableInvokeMethod(directMethod))
             {
                 parenSpan = matchedToken.Span;
@@ -1398,7 +1531,7 @@ public sealed partial class SemanticModel
     }
 
     /// <summary> Returns whether <paramref name="method"/> represents a callable invocation method (<c>Invoke</c>, <c>Call</c>, or <c>Callable*</c>). </summary>
-    private static bool IsCallableInvokeMethod(MethodSymbol method) =>
+    private static bool IsCallableInvokeMethod(FunctionSymbol method) =>
         method.Flags.HasFlag(FunctionFlags.TraitScoped)
             ? method.ExplicitTraitName?.Last.Text is "Callable" or "CallableMut" or "CallableOnce"
             : method.Name.Text is "Invoke" or "Call";

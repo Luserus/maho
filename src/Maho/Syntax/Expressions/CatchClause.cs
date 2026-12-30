@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Represents a catch clause in a try expression: <c>catch [(var: Type | Type | _)] { ... }</c>. </summary>
-internal sealed class CatchClause : SyntaxNode
+internal sealed class CatchClause : CompositeSyntaxNode
 {
     public Token CatchKeyword { get; }
     public Token? OpenParen { get; }

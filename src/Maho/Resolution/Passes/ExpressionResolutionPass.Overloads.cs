@@ -30,6 +30,7 @@ internal sealed partial class ExpressionResolutionPass
         int AssignableCount,
         int ImplicitCount,
         int[] ArgRanks,
+        int[] ParamSpecificity,
         bool IsNonGeneric);
 
     /// <summary>
@@ -67,7 +68,33 @@ internal sealed partial class ExpressionResolutionPass
         var accessible = new List<Symbol>(symbols.Count);
         foreach (var cand in symbols)
         {
-            if (cand is MethodSymbol m)
+            if (cand is FunctionSymbol m)
+            {
+                if (isExplicitTraitAccess || !m.Flags.HasFlag(FunctionFlags.TraitScoped))
+                    accessible.Add(cand);
+            }
+            else if (cand is PropertySymbol p)
+            {
+                if (isExplicitTraitAccess || !p.Flags.HasFlag(FunctionFlags.TraitScoped))
+                    accessible.Add(cand);
+            }
+            else if (!isExplicitTraitAccess)
+            {
+                accessible.Add(cand);
+            }
+        }
+        return accessible;
+    }
+
+    private static List<Symbol> FilterAccessibleMemberEntries(IReadOnlyList<SymbolEntry> entries, bool isExplicitTraitAccess)
+    {
+        if (entries.Count == 0)
+            return [];
+        var accessible = new List<Symbol>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var cand = entries[i].Symbol;
+            if (cand is FunctionSymbol m)
             {
                 if (isExplicitTraitAccess || !m.Flags.HasFlag(FunctionFlags.TraitScoped))
                     accessible.Add(cand);
@@ -117,11 +144,11 @@ internal sealed partial class ExpressionResolutionPass
         var arityViable = new List<(CallableOverloadEntry Entry, int RecvSkip, bool StaticOk, bool GenericOk)>(entries.Count);
         foreach (var entry in entries)
         {
-            if (entry.Symbol is not (FunctionSymbol or MethodSymbol))
+            if (entry.Symbol is not (FunctionSymbol))
                 continue;
 
             var (paramHandles, gpHandles, isStaticMethod) = GetCallableShape(entry.Symbol);
-            bool hasReceiver = entry.Symbol is MethodSymbol && !isStaticMethod && paramHandles.Count > 0 &&
+            bool hasReceiver = entry.Symbol is FunctionSymbol && !isStaticMethod && paramHandles.Count > 0 &&
                 context.GetParameterSymbol(paramHandles[0])?.IsReceiver == true;
 
             bool staticOk = memberAccess is null || (isTypeAccess ? (isStaticMethod || (hasReceiver && argCount >= 1)) : !isStaticMethod);
@@ -149,7 +176,7 @@ internal sealed partial class ExpressionResolutionPass
 
         foreach (var entry in entries)
         {
-            if (entry.Symbol is not (FunctionSymbol or MethodSymbol))
+            if (entry.Symbol is not (FunctionSymbol))
                 continue;
 
             evaluated.Add(EvaluateOverloadCandidate(
@@ -163,9 +190,21 @@ internal sealed partial class ExpressionResolutionPass
                 containingFunction));
         }
 
-        var viable = evaluated.Where(static e => e.IsViable).ToList();
+        var viable = new List<OverloadEvaluation>(evaluated.Count);
+        for (int i = 0; i < evaluated.Count; i++)
+        {
+            if (evaluated[i].IsViable)
+                viable.Add(evaluated[i]);
+        }
         if (viable.Count == 0)
-            viable = evaluated.Where(static e => e.IsCallable && e.ArityMatches && e.StaticAccessMatches && e.GenericMatches).ToList();
+        {
+            for (int i = 0; i < evaluated.Count; i++)
+            {
+                var e = evaluated[i];
+                if (e.IsCallable && e.ArityMatches && e.StaticAccessMatches && e.GenericMatches)
+                    viable.Add(e);
+            }
+        }
 
         if (viable.Count == 1)
         {
@@ -259,10 +298,10 @@ internal sealed partial class ExpressionResolutionPass
 
         if (!TryAsFunctionSemanticType(rawType, out var fnSig))
         {
-            return new OverloadEvaluation(entry, default!, false, false, false, false, false, false, 0, 0, 0, [], gpHandles.Count == 0);
+            return new OverloadEvaluation(entry, default!, false, false, false, false, false, false, 0, 0, 0, [], [], gpHandles.Count == 0);
         }
 
-        bool hasReceiver = entry.Symbol is MethodSymbol && !isStaticMethod && paramHandles.Count > 0 &&
+        bool hasReceiver = entry.Symbol is FunctionSymbol && !isStaticMethod && paramHandles.Count > 0 &&
             context.GetParameterSymbol(paramHandles[0])?.IsReceiver == true;
         bool staticOk = memberAccess is null || (isTypeAccess ? (isStaticMethod || (hasReceiver && call.Arguments.Count >= 1)) : !isStaticMethod);
 
@@ -271,7 +310,7 @@ internal sealed partial class ExpressionResolutionPass
             ? 1 : 0;
 
         bool mutOk = true;
-        if (memberAccess is not null && !isTypeAccess && hasReceiver && entry.Symbol is MethodSymbol mSym &&
+        if (memberAccess is not null && !isTypeAccess && hasReceiver && entry.Symbol is FunctionSymbol mSym &&
             context.GetParameterSymbol(paramHandles[0]) is { IsReceiver: true } recvParam &&
             IsMutableReceiverKind(recvParam.ReceiverKind))
         {
@@ -281,7 +320,8 @@ internal sealed partial class ExpressionResolutionPass
         var (minArgs, maxArgs) = ComputeParameterCountBounds(paramHandles, recvSkip);
         bool arityOk = call.Arguments.Count >= minArgs && call.Arguments.Count <= maxArgs;
 
-        IReadOnlyList<TypeRef> expectedParams = fnSig.ParameterTypes.Skip(recvSkip).ToList();
+        var allParams = fnSig.ParameterTypes;
+        int expectedParamCount = Math.Max(0, allParams.Count - recvSkip);
         Dictionary<SymbolHandle, TypeRef>? genericSubst = null;
         bool genericOk = true;
 
@@ -322,17 +362,61 @@ internal sealed partial class ExpressionResolutionPass
         else if (gpHandles.Count > 0)
         {
             genericSubst = new Dictionary<SymbolHandle, TypeRef>();
-            for (int i = 0; i < call.Arguments.Count && i < expectedParams.Count; i++)
+            // Subpass 1: unify concrete non-literal arguments first so they drive inference before literals/return type.
+            for (int i = 0; i < call.Arguments.Count && i < expectedParamCount; i++)
             {
-                if (!probedArgs[i].IsLambda && !probedArgs[i].ArgType.IsError && !probedArgs[i].ArgType.IsUnresolved)
-                    UnifyTypeForCallInference(expectedParams[i], probedArgs[i].ArgType, genericSubst);
+                if (!probedArgs[i].IsLambda &&
+                    !probedArgs[i].ArgType.IsError &&
+                    !probedArgs[i].ArgType.IsUnresolved &&
+                    !ContainsUncollapsedLiteral(probedArgs[i].ArgType))
+                {
+                    UnifyTypeForCallInference(allParams[recvSkip + i], probedArgs[i].ArgType, genericSubst);
+                }
             }
+
+            // Subpass 2: use expected return type to infer remaining unbound parameters (e.g. Transmute(bits)).
+            if (expectedExpressionTypes.TryGetValue(call, out var expRet) && !expRet.IsLiteral && !expRet.IsInferred)
+                UnifyTypeForCallInference(fnSig.ReturnType, expRet, genericSubst);
+
+            // Fill default type arguments for still-unbound parameters.
             foreach (var gpH in gpHandles)
             {
-                if (!genericSubst.ContainsKey(gpH) &&
-                    context.GetGenericParameterSymbol(gpH) is { } gpSym &&
-                    gpSym.Syntax?.DefaultType is null &&
-                    GetExpectedLiteralKindName(gpSym.ParameterKind) is not null)
+                if (genericSubst.ContainsKey(gpH))
+                    continue;
+
+                if (context.GetGenericParameterSymbol(gpH) is { } gpSym)
+                {
+                    if (gpSym.ParameterKind == GenericParameterKind.Lifetime)
+                    {
+                        genericSubst[gpH] = TypeRef.Lifetime(LifetimeRef.Inferred);
+                    }
+                    else if (gpSym.DefaultType is { IsResolved: true } def)
+                    {
+                        genericSubst[gpH] = def;
+                    }
+                    else if (gpSym.Syntax?.DefaultType is null && GetExpectedLiteralKindName(gpSym.ParameterKind) is not null)
+                    {
+                        genericOk = false;
+                    }
+                }
+            }
+
+            // Check generic type constraints speculatively (no diagnostics) so e.g. `where T : TraitA` vs `where T : TraitB` disambiguates cleanly.
+            if (genericOk && entry.Symbol is FunctionSymbol)
+            {
+                var orderedArgs = new List<TypeRef>(gpHandles.Count);
+                for (int i = 0; i < gpHandles.Count; i++)
+                    orderedArgs.Add(genericSubst.TryGetValue(gpHandles[i], out var subT) ? subT : TypeRef.Unresolved);
+
+                if (!context.ValidateGenericTypeArgumentConformances(
+                        FindHandle(entry.Symbol),
+                        [],
+                        orderedArgs,
+                        scope,
+                        containingFunction,
+                        reportDiagnostics: false,
+                        fallbackSyntax: call,
+                        initialSubst: genericSubst))
                 {
                     genericOk = false;
                 }
@@ -343,13 +427,17 @@ internal sealed partial class ExpressionResolutionPass
         int assignCount = 0;
         int implicitCount = 0;
         var ranks = new int[call.Arguments.Count];
+        var specificity = new int[call.Arguments.Count];
+        IReadOnlyList<SymbolHandle>? gpFilter = gpHandles.Count > 0 ? gpHandles : null;
         bool allArgsMatch = arityOk && staticOk && genericOk;
 
         if (allArgsMatch)
         {
             for (int i = 0; i < call.Arguments.Count; i++)
             {
-                if (i >= expectedParams.Count)
+                if (i < expectedParamCount)
+                    specificity[i] = ComputePatternSpecificity(allParams[recvSkip + i], gpFilter);
+                if (i >= expectedParamCount)
                 {
                     ranks[i] = 1;
                     implicitCount++;
@@ -357,8 +445,8 @@ internal sealed partial class ExpressionResolutionPass
                 }
 
                 TypeRef paramType = genericSubst is { Count: > 0 }
-                    ? SubstituteTypeRef(expectedParams[i], genericSubst)
-                    : expectedParams[i];
+                    ? SubstituteTypeRef(allParams[recvSkip + i], genericSubst)
+                    : allParams[recvSkip + i];
 
                 if (probedArgs[i].IsLambda)
                 {
@@ -434,6 +522,7 @@ internal sealed partial class ExpressionResolutionPass
             AssignableCount: assignCount,
             ImplicitCount: implicitCount,
             ArgRanks: ranks,
+            ParamSpecificity: specificity,
             IsNonGeneric: gpHandles.Count == 0);
     }
 
@@ -534,22 +623,80 @@ internal sealed partial class ExpressionResolutionPass
         // If argument conversions tie equally, non-generic overloads win over generic overloads
         if (candidate.IsNonGeneric && !other.IsNonGeneric)
             return true;
+        if (!candidate.IsNonGeneric && other.IsNonGeneric)
+            return false;
 
-        return false;
+        // Break ties between generic overloads by per-argument structural pattern specificity
+        // (e.g. `List<T>` beats `T`, `T&` beats `T`, `(T, Int32)` beats `(T, U)`), while keeping
+        // incomparable shapes like `(T, Int32)` vs `(Int32, T)` genuinely ambiguous.
+        int spN = Math.Min(candidate.ParamSpecificity.Length, other.ParamSpecificity.Length);
+        bool moreSpecific = false;
+        for (int i = 0; i < spN; i++)
+        {
+            if (candidate.ParamSpecificity[i] < other.ParamSpecificity[i])
+                return false;
+            if (candidate.ParamSpecificity[i] > other.ParamSpecificity[i])
+                moreSpecific = true;
+        }
+        return moreSpecific;
+    }
+
+    /// <summary>Computes structural concreteness score for a parameter pattern relative to the callable's generic parameters.</summary>
+    private static int ComputePatternSpecificity(TypeRef pattern, IReadOnlyList<SymbolHandle>? gpList)
+    {
+        pattern = TypeRef.UnwrapConformance(TypeRef.UnwrapDyn(pattern));
+        if (pattern.Handle is { Kind: SymbolKind.GenericParameter } gpH && (gpList is null || ContainsHandle(gpList, gpH)))
+            return 0;
+
+        if (pattern.SpecialType is ReferenceSemanticType r)
+            return 1 + ComputePatternSpecificity(r.ElementType, gpList);
+        if (pattern.SpecialType is AliasSemanticType a)
+            return 1 + ComputePatternSpecificity(a.TargetType, gpList);
+        if (pattern.SpecialType is PointerSemanticType p)
+            return 1 + ComputePatternSpecificity(p.ElementType, gpList);
+        if (pattern.SpecialType is OptionalSemanticType o)
+            return 1 + ComputePatternSpecificity(o.ElementType, gpList);
+        if (pattern.SpecialType is ArraySemanticType arr)
+            return 1 + ComputePatternSpecificity(arr.ElementType, gpList);
+        if (pattern.SpecialType is SliceSemanticType sl)
+            return 1 + ComputePatternSpecificity(sl.ElementType, gpList);
+        if (pattern.SpecialType is TupleSemanticType tup)
+        {
+            int s = 2;
+            for (int i = 0; i < tup.Elements.Count; i++)
+                s += ComputePatternSpecificity(tup.Elements[i].Type, gpList);
+            return s;
+        }
+        if (pattern.SpecialType is FunctionSemanticType fn)
+        {
+            int s = 2 + ComputePatternSpecificity(fn.ReturnType, gpList);
+            for (int i = 0; i < fn.ParameterTypes.Count; i++)
+                s += ComputePatternSpecificity(fn.ParameterTypes[i], gpList);
+            return s;
+        }
+        if (pattern.SpecialType is GenericSemanticType g)
+        {
+            int s = 2;
+            for (int i = 0; i < g.TypeArguments.Count; i++)
+                s += ComputePatternSpecificity(g.TypeArguments[i], gpList);
+            return s;
+        }
+
+        // Concrete non-generic type
+        return 100;
     }
 
     /// <summary>Extracts the value parameter handles, generic parameter handles, and static flag for a callable symbol.</summary>
     private (IReadOnlyList<SymbolHandle> Parameters, IReadOnlyList<SymbolHandle> GenericParameters, bool IsStatic) GetCallableShape(Symbol sym) =>
         sym switch
         {
-            FunctionSymbol fn => (fn.Parameters, fn.GenericParameters, true),
-            MethodSymbol m => (m.Parameters, m.GenericParameters, m.Flags.HasFlag(FunctionFlags.Static)),
+            FunctionSymbol fn => (fn.Parameters, fn.GenericParameters, fn.IsFreeFunction || fn.Flags.HasFlag(FunctionFlags.Static)),
             _ => ([], [], true)
         };
 
     /// <summary>Checks whether an unqualified call to <paramref name="sym"/> implicitly binds the enclosing <c>this</c> receiver.</summary>
     private bool IsBoundUnqualifiedCall(Symbol sym) =>
-        sym is MethodSymbol m && !m.Flags.HasFlag(FunctionFlags.Static) &&
+        sym is FunctionSymbol m && !m.Flags.HasFlag(FunctionFlags.Static) &&
         m.Parameters.Count > 0 && context.GetParameterSymbol(m.Parameters[0])?.IsReceiver == true;
 
     /// <summary>
@@ -580,7 +727,7 @@ internal sealed partial class ExpressionResolutionPass
     private int GetExpectedArgCountForFallback(Symbol sym, bool isTypeAccess, bool isMemberAccess)
     {
         var (paramHandles, _, isStatic) = GetCallableShape(sym);
-        bool hasRecv = sym is MethodSymbol && !isStatic && paramHandles.Count > 0 &&
+        bool hasRecv = sym is FunctionSymbol && !isStatic && paramHandles.Count > 0 &&
             context.GetParameterSymbol(paramHandles[0])?.IsReceiver == true;
         int skip = ((isMemberAccess && !isTypeAccess && hasRecv) || (!isMemberAccess && hasRecv)) ? 1 : 0;
         return Math.Max(0, paramHandles.Count - skip);

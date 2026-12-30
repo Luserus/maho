@@ -66,7 +66,6 @@ internal static partial class SyntaxSpan
                 visitor.Visit("Type", n.Type);
                 visitor.Visit("LeftBracket", n.LeftBracket);
                 VisitSeparated("Sizes", n.Sizes, ref visitor);
-                if (n.Size is not null) visitor.Visit("Size", n.Size);
                 visitor.Visit("RightBracket", n.RightBracket);
                 if (n.Initializer is not null) visitor.Visit("Initializer", n.Initializer);
                 if (n.WithClause is not null) visitor.Visit("WithClause", n.WithClause);
@@ -74,13 +73,18 @@ internal static partial class SyntaxSpan
             case ArrayTypeModifier n:
                 visitor.Visit("LeftBracket", n.LeftBracket);
                 VisitSeparated("Sizes", n.Sizes, ref visitor);
-                visitor.Visit("Size", n.Size);
                 visitor.Visit("RightBracket", n.RightBracket);
                 break;
             case AsExpression n:
                 visitor.Visit("Expression", n.Expression);
                 visitor.Visit("AsKeyword", n.AsKeyword);
                 visitor.Visit("Type", n.Type);
+                break;
+            case IsExpression n:
+                visitor.Visit("Expression", n.Expression);
+                visitor.Visit("IsKeyword", n.IsKeyword);
+                visitor.Visit("Type", n.Type);
+                if (n.PatternBinding is not null) visitor.Visit("PatternBinding", n.PatternBinding);
                 break;
             case AssignmentClause n:
                 visitor.Visit("AssignmentOperator", n.AssignmentOperator);
@@ -203,7 +207,8 @@ internal static partial class SyntaxSpan
                 visitor.Visit("Identifier", n.Identifier);
                 if (n.ColonToken is not null) visitor.Visit("ColonToken", n.ColonToken);
                 if (n.Type is not null) visitor.Visit("Type", n.Type);
-                visitor.Visit("EqualsToken", n.EqualsToken);
+                if (n.EqualsToken is not null) visitor.Visit("EqualsToken", n.EqualsToken);
+                if (n.Value is not null) visitor.Visit("Value", n.Value);
                 break;
             case ConstructorCallExpression n:
                 visitor.Visit("Keyword", n.Keyword);
@@ -224,6 +229,9 @@ internal static partial class SyntaxSpan
                 break;
             case DynTypeModifier n:
                 visitor.Visit("DynKeyword", n.DynKeyword);
+                break;
+            case SomeTypeModifier n:
+                visitor.Visit("SomeKeyword", n.SomeKeyword);
                 break;
             case ElseExpression n:
                 visitor.Visit("Keyword", n.Keyword);
@@ -316,6 +324,10 @@ internal static partial class SyntaxSpan
                 break;
             case FunctionEmptyBody n:
                 visitor.Visit("Semicolon", n.Semicolon);
+                break;
+            case FromEndExpression n:
+                visitor.Visit("CaretToken", n.CaretToken);
+                visitor.Visit("Operand", n.Operand);
                 break;
             case FunctionLambdaBody n:
                 visitor.Visit("LambdaArrow", n.LambdaArrow);
@@ -495,6 +507,17 @@ internal static partial class SyntaxSpan
                 break;
             case LocalThrowStatement n:
                 visitor.Visit("Statement", n.Statement);
+                break;
+            case LocalConditionalDirectiveStatement n:
+                foreach (var br in n.Branches)
+                {
+                    visitor.Visit("HashToken", br.HashToken);
+                    visitor.Visit("Keyword", br.Keyword);
+                    if (br.Condition is not null) visitor.Visit("Condition", br.Condition);
+                    VisitList("Statements", br.Statements, ref visitor);
+                }
+                visitor.Visit("EndHashToken", n.EndHashToken);
+                visitor.Visit("EndIfKeyword", n.EndIfKeyword);
                 break;
             case LocalTypeDeclaration n:
                 visitor.Visit("Type", n.Type);
@@ -737,6 +760,38 @@ internal static partial class SyntaxSpan
                 visitor.Visit("Asterisk", n.Asterisk);
                 if (n.MutToken is not null) visitor.Visit("MutToken", n.MutToken);
                 break;
+            case BinaryConditionalCondition n:
+                visitor.Visit("Left", n.Left);
+                visitor.Visit("OperatorToken", n.OperatorToken);
+                visitor.Visit("Right", n.Right);
+                break;
+            case LiteralConditionalCondition n:
+                visitor.Visit("Literal", n.Literal);
+                break;
+            case NotConditionalCondition n:
+                visitor.Visit("OperatorToken", n.OperatorToken);
+                visitor.Visit("Operand", n.Operand);
+                break;
+            case ParenConditionalCondition n:
+                visitor.Visit("LeftParen", n.LeftParen);
+                visitor.Visit("Inner", n.Inner);
+                visitor.Visit("RightParen", n.RightParen);
+                break;
+            case SymbolConditionalCondition n:
+                visitor.Visit("Name", n.Name);
+                break;
+            case DefineDirective n:
+                visitor.Visit("HashToken", n.HashToken);
+                visitor.Visit("Keyword", n.Keyword);
+                visitor.Visit("Name", n.Name);
+                break;
+            case RangeExpression n:
+                if (n.Start is not null) visitor.Visit("Start", n.Start);
+                visitor.Visit("DotDotToken", n.DotDotToken);
+                if (n.End is not null) visitor.Visit("End", n.End);
+                if (n.StepDotDotToken is not null) visitor.Visit("StepDotDotToken", n.StepDotDotToken);
+                if (n.Step is not null) visitor.Visit("Step", n.Step);
+                break;
             case PragmaDirective n:
                 visitor.Visit("HashToken", n.HashToken);
                 visitor.Visit("PragmaKeyword", n.PragmaKeyword);
@@ -896,6 +951,9 @@ internal static partial class SyntaxSpan
             case TopLevelReturnStatement n:
                 visitor.Visit("Statement", n.Statement);
                 break;
+            case TopLevelPropertyDeclaration n:
+                visitor.Visit("Property", n.Property);
+                break;
             case TopLevelThrowStatement n:
                 visitor.Visit("Statement", n.Statement);
                 break;
@@ -954,8 +1012,8 @@ internal static partial class SyntaxSpan
                 break;
             case TypeConstraintClause n:
                 visitor.Visit("Keyword", n.Keyword);
-                visitor.Visit("GenericParameter", n.GenericParameter);
-                visitor.Visit("Colon", n.Colon);
+                if (n.GenericParameter is not null) visitor.Visit("GenericParameter", n.GenericParameter);
+                if (n.Colon is not null) visitor.Visit("Colon", n.Colon);
                 VisitSeparated("Constraints", n.Constraints, ref visitor);
                 break;
             case TypeDeclaration n:
@@ -996,6 +1054,9 @@ internal static partial class SyntaxSpan
             case TypeTypeConstraint n:
                 visitor.Visit("Type", n.Type);
                 break;
+            case ValueConstraint n:
+                visitor.Visit("Expression", n.Expression);
+                break;
             case TypeUnionBody n:
                 visitor.Visit("OpenBrace", n.OpenBrace);
                 VisitList("Variants", n.Variants, ref visitor);
@@ -1022,6 +1083,7 @@ internal static partial class SyntaxSpan
                 break;
             case UnsafeAliasTypeModifier n:
                 visitor.Visit("AsteriskToken", n.AsteriskToken);
+                if (n.SecondAsteriskToken is not null) visitor.Visit("SecondAsteriskToken", n.SecondAsteriskToken);
                 if (n.MutToken is not null) visitor.Visit("MutToken", n.MutToken);
                 break;
             case UntaggedTypeModifier n:

@@ -1,0 +1,43 @@
+namespace Std;
+
+[IntrinsicType("Function")]
+public struct Function<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+{
+    address: NUInt;
+
+    [IntrinsicFunction("Function.Invoke(TParams...)")]
+    func Callable.Invoke(this&, args: TArgs...) -> TReturn;
+
+    [IntrinsicFunction("Function.Invoke(TParams...)")]
+    func CallableMut.Invoke(this mut&, args: TArgs...) -> TReturn;
+
+    [IntrinsicFunction("Function.Invoke(TParams...)")]
+    func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
+
+    public Address: NUInt
+    {
+        get(this) => address;
+        unsafeonly set(this mut&) => this->address = value;
+    }
+}
+
+[IntrinsicType("Method")]
+public struct Method<TReturn, TArgs...> : Callable<TReturn, TArgs...>, CallableMut<TReturn, TArgs...>, CallableOnce<TReturn, TArgs...>
+{
+    address: NUInt;
+
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
+    func Callable.Invoke(this&, args: TArgs...) -> TReturn;
+
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
+    func CallableMut.Invoke(this mut&, args: TArgs...) -> TReturn;
+
+    [IntrinsicFunction("Method.Invoke(TParams...)")]
+    func CallableOnce.Invoke(this, args: TArgs...) -> TReturn;
+
+    public Address: NUInt
+    {
+        get(this) => address;
+        unsafeonly set(this mut&) => this->address = value;
+    }
+}

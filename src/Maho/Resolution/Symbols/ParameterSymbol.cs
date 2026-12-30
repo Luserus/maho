@@ -14,6 +14,7 @@ internal enum AliasAllowance : byte
 /// <summary>Symbol representing a formal parameter on a function, method, constructor, or lambda.</summary>
 internal sealed class ParameterSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.Parameter;
     public SymbolHandle? ContainingSymbol { get; }
     public List<SymbolHandle> Attributes { get; internal set; }
     public TypeRef Type { get; internal set; } = TypeRef.Unresolved;
@@ -23,6 +24,7 @@ internal sealed class ParameterSymbol : Symbol
     public ReceiverKind ReceiverKind => Syntax?.Declarator.ReceiverKind ?? SynthesizedReceiverKind;
     public bool IsReceiver => ReceiverKind != ReceiverKind.None;
     public bool IsAlias { get; internal set; }
+    public bool IsRValueAlias { get; internal set; }
 
     /// <summary>
     /// Normalizes a safe <c>alias</c> parameter type (including <c>dyn</c>-wrapped aliases) into the corresponding
@@ -36,21 +38,28 @@ internal sealed class ParameterSymbol : Symbol
     /// </returns>
     internal static (TypeRef NormalizedType, bool IsAlias) NormalizeAliasParameterType(TypeRef paramType, bool hasMutModifier = false)
     {
+        var (normalized, isAlias, _) = NormalizeAliasParameterTypeEx(paramType, hasMutModifier);
+        return (normalized, isAlias);
+    }
+
+    internal static (TypeRef NormalizedType, bool IsAlias, bool IsRValue) NormalizeAliasParameterTypeEx(TypeRef paramType, bool hasMutModifier = false)
+    {
         bool isDyn = paramType.SpecialType is DynSemanticType;
         bool isExplicitDyn = paramType.SpecialType is DynSemanticType { IsExplicitDyn: true };
         var unwrapped = TypeRef.UnwrapDyn(paramType);
         if (unwrapped.SpecialType is AliasSemanticType { IsUnsafe: false } aliasParam)
         {
-            var refType = TypeRef.Reference(aliasParam.TargetType, isMutable: aliasParam.IsMutable || hasMutModifier, lifetime: aliasParam.Lifetime);
-            return (isDyn ? TypeRef.Dyn(refType, isExplicitDyn: isExplicitDyn) : refType, true);
+            var aliasType = hasMutModifier && !aliasParam.IsMutable
+                ? TypeRef.Alias(aliasParam.TargetType, isMutable: true, isUnsafe: false, lifetime: aliasParam.Lifetime, isRValue: aliasParam.IsRValue)
+                : unwrapped;
+            return (isDyn ? TypeRef.Dyn(aliasType, isExplicitDyn: isExplicitDyn) : aliasType, true, aliasParam.IsRValue);
         }
-        return (paramType, false);
+        return (paramType, false, false);
     }
 
     /// <summary> Initializes a new parameter symbol with <see cref="SymbolKind.Parameter"/>. </summary>
-    public ParameterSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax) : base(id, name, enclosingScope)
+    public ParameterSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? containingSymbol, Parameter? syntax) : base(name, enclosingScope)
     {
-        Kind = SymbolKind.Parameter;
         ContainingSymbol = containingSymbol;
         Attributes = [];
         Syntax = syntax;

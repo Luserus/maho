@@ -15,6 +15,7 @@ public static class MiryoWorkspaceLoader
         string? ToolchainVersion,
         MahoOutputType? OutputType,
         string? BinDirectory,
+        string? ObjDirectory,
         bool? ImplicitTopLevel,
         bool? AllowManaged,
         bool? GlobalUnsafeEnabled,
@@ -151,7 +152,8 @@ public static class MiryoWorkspaceLoader
             directProjects,
             effectiveContext.Version,
             effectiveContext.ToolchainVersion,
-            effectiveContext.BinDirectory);
+            effectiveContext.BinDirectory,
+            effectiveContext.ObjDirectory);
     }
 
     /// <summary>
@@ -186,6 +188,7 @@ public static class MiryoWorkspaceLoader
         string? effectiveTargetOS = cfg.TargetOS ?? context.TargetOS;
         string? effectiveTargetArch = cfg.TargetArch ?? context.TargetArch;
         string? effectiveBinDir = project.BinDirectory ?? context.BinDirectory;
+        string? effectiveObjDir = project.ObjDirectory ?? context.ObjDirectory;
 
         var mergedReferences = MergeProjectReferences(context.References, project.References, project.ProjectDirectory);
         string[] mergedRefSpecs = mergedReferences.Select(r => r.ToSpecString()).ToArray();
@@ -214,6 +217,7 @@ public static class MiryoWorkspaceLoader
             warningsAsErrors: effectiveWarningsAsErrors,
             optimization: effectiveOptimization,
             binDirectory: effectiveBinDir,
+            objDirectory: effectiveObjDir,
             defines: mergedDefines,
             compilerArgs: mergedCompilerArgs,
             references: mergedReferences,
@@ -245,6 +249,11 @@ public static class MiryoWorkspaceLoader
             ? ResolveDir(workspaceDir, ownBinRaw)
             : parent?.BinDirectory;
 
+        string? ownObjRaw = profile?.ObjDirectory ?? shared?.ObjDirectory ?? current.ObjDirectory;
+        string? resolvedObj = ownObjRaw is not null
+            ? ResolveDir(workspaceDir, ownObjRaw)
+            : parent?.ObjDirectory;
+
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         if (parent is not null)
         {
@@ -274,6 +283,7 @@ public static class MiryoWorkspaceLoader
             ToolchainVersion: profile?.ToolchainVersion ?? shared?.ToolchainVersion ?? current.ToolchainVersion ?? parent?.ToolchainVersion,
             OutputType: profile?.OutputType ?? shared?.OutputType ?? parent?.OutputType,
             BinDirectory: resolvedBin,
+            ObjDirectory: resolvedObj,
             ImplicitTopLevel: profile?.ImplicitTopLevel ?? shared?.ImplicitTopLevel ?? parent?.ImplicitTopLevel,
             AllowManaged: profile?.AllowManaged ?? shared?.AllowManaged ?? parent?.AllowManaged,
             GlobalUnsafeEnabled: profile?.GlobalUnsafeEnabled ?? shared?.GlobalUnsafeEnabled ?? parent?.GlobalUnsafeEnabled,

@@ -158,8 +158,8 @@ internal sealed partial class Parser
     }
 
     /// <summary> Parses an expression or synthesizes a missing one when parsing cannot continue. </summary>
-    private Expression ParseExpectedExpression(string? context = null, MissingTokenAnchor anchor = MissingTokenAnchor.BeforeCurrent, int minBindingPower = 0) =>
-        CanStartExpression() ? ParseExpression(minBindingPower) : CreateMissingExpression(context, anchor);
+    private Expression ParseExpectedExpression(string? context = null, MissingTokenAnchor anchor = MissingTokenAnchor.BeforeCurrent, int minBindingPower = 0, bool stopAfterBlock = false) =>
+        CanStartExpression() ? ParseExpression(minBindingPower, stopAfterBlock) : CreateMissingExpression(context, anchor);
 
     /// <summary> Returns a diagnostic context phrase for an object creation keyword. </summary>
     private static string GetObjectCreationContext(MatchingKeywordKind keywordKind) => keywordKind switch

@@ -187,6 +187,12 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"'{patternName}' does not belong to sum type '{sumTypeName}'", source)
             .Report();
 
+    /// <summary> Reports a pattern whose payload kind, arity, or field names do not match the declared variant. </summary>
+    public void ReportInvalidVariantPatternShape(TextSpan span, string message, SourceText? source = null) =>
+        BuildError("MH0607", message, span, source)
+            .WithPrimaryLabel(span, message, source)
+            .Report();
+
     /// <summary> Reports invocation of an ordinary method on an untagged sum type receiver. </summary>
     public void ReportUntaggedMethodMismatch(TextSpan span, string methodName, string sumTypeName, SourceText? source = null) =>
         BuildError("MH0608", $"cannot invoke ordinary instance method '{methodName}' on untagged sum type '{sumTypeName}'", span, source)
@@ -347,6 +353,45 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "not a compile-time constant", source)
             .Report();
 
+    /// <summary> Reports that no constructor overload matches the provided arguments for a <c>new</c> expression. </summary>
+    public void ReportNoMatchingConstructor(TextSpan span, string typeName, string argTypes, string? argTypesLabel = null, SourceText? source = null) =>
+        BuildError("MH2049", $"no matching constructor for '{typeName}' accepting ({argTypes})", span, source)
+            .WithPrimaryLabel(span, $"no constructor matches ({argTypesLabel ?? argTypes})", source)
+            .WithHelp($"implement a matching 'Constructor<...>' trait on '{typeName}' or pass arguments matching an existing constructor")
+            .Report();
+
+    /// <summary> Reports that a collection initializer's element count does not match a fixed-size array's declared length. </summary>
+    public void ReportArrayLengthMismatch(TextSpan span, int expectedLength, int actualLength, string targetTypeName, SourceText? source = null) =>
+        BuildError("MH2050", $"array initializer has {actualLength} element(s), but '{targetTypeName}' expects {expectedLength}", span, source)
+            .WithPrimaryLabel(span, $"expected {expectedLength} element(s), found {actualLength}", source)
+            .WithHelp($"provide exactly {expectedLength} element(s) or use a slice/dynamic collection")
+            .Report();
+
+    /// <summary> Reports that a compile-time generic argument violated a <c>where</c> value constraint (e.g. <c>where N >= 0</c>). </summary>
+    public void ReportGenericValueConstraintViolated(
+        TextSpan span,
+        string targetName,
+        string constraintText,
+        string foundValue,
+        SourceText? source = null) =>
+        BuildError("MH2052", $"generic argument '{foundValue}' violates constraint '{constraintText}' on '{targetName}'", span, source)
+            .WithPrimaryLabel(span, $"constraint '{constraintText}' is not satisfied by '{foundValue}'", source)
+            .Report();
+
+    /// <summary> Reports a hint when a fixed-size array initializer already fills every slot so <c>with(...)</c> has no effect. </summary>
+    public void ReportRedundantArrayWith(TextSpan span, int length, string targetTypeName, SourceText? source = null) =>
+        BuildHint("MH4005", $"'with(...)' has no effect because all {length} element(s) of '{targetTypeName}' are already initialized", span, source)
+            .WithPrimaryLabel(span, "all slots are already initialized", source)
+            .WithHelp("remove the redundant 'with(...)' clause")
+            .Report();
+
+    /// <summary> Reports that a fixed-size array length expression is not a non-negative compile-time integer constant. </summary>
+    public void ReportInvalidArraySize(TextSpan span, string detail, SourceText? source = null) =>
+        BuildError("MH2051", $"invalid array length: {detail}", span, source)
+            .WithPrimaryLabel(span, detail, source)
+            .WithHelp("array lengths must be non-negative compile-time integer constants or integer generic parameters")
+            .Report();
+
     /// <summary> Reports an attempt to invoke a method or operator expecting &amp;this on an r-value. </summary>
     public void ReportInvalidReceiverForByRefThis(TextSpan span, string calleeDesc, string receiverKind, SourceText? source = null) =>
         BuildError("MH2027", $"receiver expression for '{calleeDesc}' must be an addressable l-value when receiver is passed by reference ('{receiverKind}')", span, source)
@@ -502,6 +547,47 @@ internal sealed partial class DiagnosticsManager
         BuildError("MH0576", $"extern module alias '{aliasName}' is not defined by the compilation references", span, source)
             .WithPrimaryLabel(span, $"'{aliasName}' is not a known compiler module alias", source)
             .WithHelp($"pass '--reference {aliasName}=<path>' (or configure Alias: \"{aliasName}\" in project References) before using 'extern alias {aliasName};'")
+            .Report();
+
+    /// <summary> Reports an ambiguous <c>is</c> expression on a type containing multiple <c>Metadata&lt;T&gt;</c> fields. </summary>
+    public void ReportAmbiguousMetadataFieldsForIs(
+        TextSpan span,
+        string typeName,
+        SourceText? source = null) =>
+        BuildError("MH0580", $"type '{typeName}' contains multiple 'Metadata<T>' fields and cannot be used directly with 'is'", span, source)
+            .WithPrimaryLabel(span, $"ambiguous 'Metadata<T>' carrier '{typeName}'", source)
+            .WithHelp("check a specific reference or metadata-carrying field explicitly")
+            .Report();
+
+    /// <summary> Reports a declaration-site generic variance position violation (<c>out</c> in input/invariant position or <c>in</c> in output/invariant position). </summary>
+    public void ReportInvalidVariancePosition(
+        TextSpan span,
+        string paramName,
+        string declaredVariance,
+        string actualPosition,
+        string memberName,
+        SourceText? source = null) =>
+        BuildError(
+            "MH0591",
+            $"invalid variance: {declaredVariance} type parameter '{paramName}' cannot appear in {actualPosition} position in '{memberName}'",
+            span,
+            source)
+            .WithPrimaryLabel(span, $"'{paramName}' is {declaredVariance} but used in {actualPosition} position", source)
+            .Report();
+
+    /// <summary> Reports a warning when a concrete <c>is</c> expression always evaluates to the same constant boolean. </summary>
+    public void ReportConstantIsExpression(
+        TextSpan span,
+        string exprTypeName,
+        string targetTypeName,
+        bool alwaysTrue,
+        SourceText? source = null) =>
+        BuildWarning(
+            "MH3008",
+            $"expression of type '{exprTypeName}' {(alwaysTrue ? "is always" : "is never")} of type '{targetTypeName}'",
+            span,
+            source)
+            .WithPrimaryLabel(span, $"always evaluates to '{(alwaysTrue ? "true" : "false")}'", source)
             .Report();
 
     /// <summary> Reports conflicting trait conformances on the same type definition, base clause, or module. </summary>
@@ -830,6 +916,13 @@ internal sealed partial class DiagnosticsManager
             .WithHelp("extend 'T' or its reference type 'T&' / 'T mut&' instead")
             .Report();
 
+    /// <summary> Reports an attempt to bind an lvalue expression directly to an rvalue reference (<c>&amp;&amp;T</c> or <c>**T</c>). </summary>
+    public void ReportRValueReferenceRequiresRValue(TextSpan span, string targetTypeDisplay, SourceText? source = null) =>
+        BuildError("MH0595", $"cannot bind rvalue reference '{targetTypeDisplay}' to an lvalue expression", span, source)
+            .WithPrimaryLabel(span, "expected an rvalue or temporary expression", source)
+            .WithHelp("pass a temporary/rvalue expression, or use an lvalue alias ('&T' / '*T') instead")
+            .Report();
+
     /// <summary>
     /// Reports a field-adding derived type attempting to inherit a <c>Self</c>-returning method
     /// from a <c>derive</c> base trait without overriding it.
@@ -911,6 +1004,7 @@ internal sealed partial class DiagnosticsManager
             Resolution.CompileTimeLiteralKind.Float => "float",
             Resolution.CompileTimeLiteralKind.Str => "string",
             Resolution.CompileTimeLiteralKind.Char => "char",
+            Resolution.CompileTimeLiteralKind.Bool => "boolean",
             _ => "literal"
         };
 
@@ -927,7 +1021,7 @@ internal sealed partial class DiagnosticsManager
     public void ReportCannotDeriveFromSealedOrClosedType(
         TextSpan span,
         string baseTypeName,
-        Resolution.TypeKind baseTypeKind,
+        TypeKind baseTypeKind,
         bool isClosed,
         SourceText? source = null,
         TextSpan? baseDeclSpan = null,
@@ -935,11 +1029,11 @@ internal sealed partial class DiagnosticsManager
     {
         string kindText = baseTypeKind switch
         {
-            Resolution.TypeKind.Struct => "struct",
-            Resolution.TypeKind.Class => "class",
-            Resolution.TypeKind.Trait => "trait",
-            Resolution.TypeKind.Enum => "enum",
-            Resolution.TypeKind.Union => "union",
+            TypeKind.Struct => "struct",
+            TypeKind.Class => "class",
+            TypeKind.Trait => "trait",
+            TypeKind.Enum => "enum",
+            TypeKind.Union => "union",
             _ => "type"
         };
 
@@ -980,6 +1074,19 @@ internal sealed partial class DiagnosticsManager
         builder.Report();
     }
 
+    /// <summary> Reports a safe <c>Transmute</c> call between types that are not an equal-width integer/float scalar pair. </summary>
+    public void ReportInvalidTransmute(
+        TextSpan span,
+        string sourceTypeName,
+        string targetTypeName,
+        SourceText? source = null)
+    {
+        BuildError("MH2048", $"safe 'Transmute' does not support reinterpreting '{sourceTypeName}' as '{targetTypeName}'", span, source)
+            .WithPrimaryLabel(span, "only equal-width integer and floating-point scalar pairs are currently allowed in safe 'Transmute'", source)
+            .WithHelp("use equal-width integer/float scalar types (e.g. 'UInt64' to 'Float64'), or call 'unsafe { ReinterpAs::<TSrc, TDst>(value) }' for arbitrary same-size reinterpretation")
+            .Report();
+    }
+
     /// <summary> Reports a missing or uninferred generic/literal argument on a direct invocation or reference. </summary>
     public void ReportMissingGenericArguments(
         TextSpan span,
@@ -1006,7 +1113,7 @@ internal sealed partial class DiagnosticsManager
         builder.Report();
     }
 
-    /// <summary> Reports an explicit generic argument whose kind or value does not satisfy a literal generic parameter. </summary>
+    /// <summary> Reports an explicit generic argument whose kind or value does not satisfy a literal/constant generic parameter. </summary>
     public void ReportInvalidLiteralGenericArgument(
         TextSpan span,
         string targetName,
@@ -1015,9 +1122,9 @@ internal sealed partial class DiagnosticsManager
         string foundName,
         SourceText? source = null)
     {
-        string msg = $"generic argument '{foundName}' for literal parameter '{paramName}' of '{targetName}' must be a {expectedLiteralKind} literal";
+        string msg = $"generic argument '{foundName}' for parameter '{paramName}' of '{targetName}' must be a compile-time {expectedLiteralKind} constant";
         BuildError("MH2042", msg, span, source)
-            .WithPrimaryLabel(span, $"expected {expectedLiteralKind} literal for '{paramName}'", source)
+            .WithPrimaryLabel(span, $"expected compile-time {expectedLiteralKind} constant for '{paramName}'", source)
             .Report();
     }
 
@@ -1186,6 +1293,26 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "invalid export declaration", source)
             .Report();
 
+    /// <summary> Reports a brace initializer without <c>new</c> targeting a non-variant or non-struct enum variant. </summary>
+    public void ReportInvalidVariantCreationTarget(
+        TextSpan span,
+        string targetDisplay,
+        bool isTypeTarget,
+        bool isNonStructVariant = false,
+        SourceText? source = null)
+    {
+        var builder = isNonStructVariant
+            ? BuildError("MH0630", $"enum variant '{targetDisplay}' is not a struct variant and cannot be constructed with '{{ ... }}'", span, source)
+                .WithPrimaryLabel(span, $"'{targetDisplay}' does not accept field initializers", source)
+            : BuildError("MH0630", $"'{targetDisplay}' is not an enum variant; brace initialization without 'new' is only valid for struct enum variants", span, source)
+                .WithPrimaryLabel(span, $"'{targetDisplay}' is not an enum variant", source);
+
+        if (isTypeTarget)
+            builder.WithHelp($"use 'new {targetDisplay} {{ ... }}' to construct a value of this type");
+
+        builder.Report();
+    }
+
     /// <summary> Reports unreachable or dead code after an unconditional control transfer. </summary>
     public void ReportUnreachableCode(TextSpan span, SourceText? source = null) =>
         BuildWarning("MH3004", "unreachable code detected", span, source)
@@ -1219,5 +1346,13 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(redundantSpan, $"can be simplified to '{simplifiedName}'", source)
             .WithHelp($"simplify to '{simplifiedName}'")
             .WithSuggestion($"simplify to '{simplifiedName}'", redundantSpan, string.Empty, source)
+            .Report();
+
+    /// <summary> Reports an unnecessary <c>using</c> directive that is unused, duplicated, or already covered by an enclosing namespace (Hint severity). </summary>
+    public void ReportUnnecessaryUsingDirective(TextSpan span, string namespaceName, SourceText? source = null) =>
+        BuildHint("MH4004", $"using directive '{namespaceName}' is unnecessary", span, source)
+            .WithPrimaryLabel(span, "using directive is unnecessary", source)
+            .WithHelp($"remove unused 'using {namespaceName};'")
+            .WithSuggestion($"remove 'using {namespaceName};'", span, string.Empty, source)
             .Report();
 }

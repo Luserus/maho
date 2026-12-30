@@ -1,0 +1,94 @@
+using Std.Runtime;
+
+namespace Std.Text;
+
+// ISO-8601 / RFC-3339 formatting extensions for Std.Runtime time types.
+func PushTwoDigits(out: String mut&, val: UInt64) -> ()
+{
+    out.PushByte((((val / 10) % 10) + 48) as UInt8);
+    out.PushByte(((val % 10) + 48) as UInt8);
+}
+
+func PushFourDigits(out: String mut&, val: UInt64) -> ()
+{
+    out.PushByte((((val / 1000) % 10) + 48) as UInt8);
+    out.PushByte((((val / 100) % 10) + 48) as UInt8);
+    out.PushByte((((val / 10) % 10) + 48) as UInt8);
+    out.PushByte(((val % 10) + 48) as UInt8);
+}
+
+public extension SystemTime
+{
+    // Formats a UTC SystemTime as YYYY-MM-DDTHH:MM:SSZ using Howard Hinnant's civil-from-days algorithm.
+    public func ToIso8601Utc(this&) -> String
+    {
+        let totalSec: UInt64 = this->epochSeconds;
+        let secOfDay: UInt64 = totalSec % 86400;
+        let mut z: Int64 = (totalSec / 86400) as Int64;
+        z = z + 719468;
+        let era: Int64 = if (z >= 0) { z } else { z - 146096 } / 146097;
+        let doe: UInt64 = (z - (era * 146097)) as UInt64;
+        let yoe: UInt64 = (doe - (doe / 1460) + (doe / 36524) - (doe / 146096)) / 365;
+        let mut y: Int64 = (yoe as Int64) + (era * 400);
+        let doy: UInt64 = doe - ((365 * yoe) + (yoe / 4) - (yoe / 100));
+        let mp: UInt64 = ((5 * doy) + 2) / 153;
+        let d: UInt64 = doy - (((153 * mp) + 2) / 5) + 1;
+        let m: UInt64 = if (mp < 10) { mp + 3 } else { mp - 9 };
+        if (m <= 2)
+        {
+            y = y + 1;
+        }
+
+        let hour: UInt64 = secOfDay / 3600;
+        let minute: UInt64 = (secOfDay % 3600) / 60;
+        let second: UInt64 = secOfDay % 60;
+
+        let mut out: String = new String();
+        out.Reserve(20);
+        PushFourDigits(&mut out, y as UInt64);
+        out.PushByte(45); // '-'
+        PushTwoDigits(&mut out, m);
+        out.PushByte(45); // '-'
+        PushTwoDigits(&mut out, d);
+        out.PushByte(84); // 'T'
+        PushTwoDigits(&mut out, hour);
+        out.PushByte(58); // ':'
+        PushTwoDigits(&mut out, minute);
+        out.PushByte(58); // ':'
+        PushTwoDigits(&mut out, second);
+        out.PushByte(90); // 'Z'
+        return out;
+    }
+}
+
+public extension Duration
+{
+    public func FormatSeconds(this&) -> String
+    {
+        let mut out: String = new String();
+        out.Reserve(32);
+        let mut scratch: StackBuf32 = StackBuf32.Zero();
+        unsafe
+        {
+            let mut buf: FormatBuffer = FormatBuffer.FromRawParts(scratch as UInt8 mut*, 32);
+            FormatUInt64(this->seconds, &mut buf);
+            let digits: UInt8[]& = buf as UInt8[]&;
+            let mut di: NUInt = 0;
+            while (di < digits->Length)
+            {
+                out.PushByte(digits[di]);
+                di = di + 1;
+            }
+        }
+        out.PushByte(46); // '.'
+        let frac: UInt32 = this->nanos;
+        let mut div: UInt32 = 100000000;
+        while (div > 0)
+        {
+            out.PushByte((((frac / div) % 10) + 48) as UInt8);
+            div = div / 10;
+        }
+        out.PushByte(115); // 's'
+        return out;
+    }
+}

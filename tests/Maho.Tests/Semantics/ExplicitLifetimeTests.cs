@@ -252,7 +252,7 @@ public sealed class ExplicitLifetimeTests
             public struct WrappedText
             {
                 raw: uint8[];
-                public literal wt(v: str) -> WrappedText& { return default; }
+                public literal wt<v: str> -> WrappedText& { return default; }
             }
             """);
         Assert.True(badLiteralFn.HasErrors);
@@ -261,7 +261,7 @@ public sealed class ExplicitLifetimeTests
             public struct View<'a>
             {
                 text: Str&'a;
-                public literal vw<'x>(v: str) -> View<'x>
+                public literal vw<'x, v: str> -> View<'x>
                 {
                     return new View<'x> { text = "ok" };
                 }
@@ -337,9 +337,9 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.True(overrideStricter.HasErrors);
 
-        // 2. Closure capturing non-'static borrow cannot coerce to Delegate<Str&'static> / escape local
+        // 2. Closure capturing non-'static borrow cannot coerce to Method<Str&'static> / escape local
         var closureBadEscape = CompilerTestBed.CompileWithPrelude("""
-            public func NeedStaticDel(cb: Delegate<Str&'static>) -> () { }
+            public func NeedStaticDel(cb: Method<Str&'static>) -> () { }
 
             public func Run<'a>(s: Str&'a) -> ()
             {
@@ -349,7 +349,7 @@ public sealed class ExplicitLifetimeTests
             """);
         Assert.Contains(closureBadEscape.Diagnostics, d => d.Code is "MH2004" or "MH1009");
 
-        // 3. Function & Delegate variance checks lifetimes (contravariant param, covariant return, invariant Delegate)
+        // 3. Function & Method variance checks lifetimes (contravariant param, covariant return, invariant Method)
         var fnVariance = CompilerTestBed.CompileWithPrelude("""
             public func TakeGenericFn<'a>(cb: func(Str&'static) -> Str&'a) -> () { }
             public func MakeShortReturn<'a>(x: Str&'a) -> Str&'a => x;

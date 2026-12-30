@@ -45,12 +45,12 @@ public sealed class ImportedSymbolTests
         var appScope = context.GetSyntaxScope(syntaxTree.Root, context.GlobalScope);
         var resolvedSymbols = appScope.GetSymbols(sharedWidgetPart);
         Assert.Single(resolvedSymbols);
-        Assert.Equal("SharedWidget", resolvedSymbols[0].Name.ToString());
+        Assert.Equal("SharedWidget", resolvedSymbols[0].Symbol.Name.ToString());
 
         // Verify that qualified lookup also resolves from the referenced project
         var qualifiedSymbols = context.GlobalScope[new SymbolName([new SymbolPart("Lib"), sharedWidgetPart])];
         Assert.Single(qualifiedSymbols);
-        Assert.Equal("SharedWidget", qualifiedSymbols[0].Name.ToString());
+        Assert.Equal("SharedWidget", qualifiedSymbols[0].Symbol.Name.ToString());
 
         // Verify that local GlobalScope.Symbols is NOT polluted with the imported symbol
         Assert.Empty(context.GlobalScope.GetLocalSymbols(sharedWidgetPart));
@@ -81,6 +81,7 @@ public sealed class ImportedSymbolTests
 
         var allSymbols = context.GlobalScope.GetSymbols(widgetPart);
         Assert.Single(allSymbols);
-        Assert.Same(localSymbols[0], allSymbols[0]);
+        Assert.Equal(localSymbols[0].Handle, allSymbols[0].Handle);
+        Assert.Same(localSymbols[0].Symbol, allSymbols[0].Symbol);
     }
 }

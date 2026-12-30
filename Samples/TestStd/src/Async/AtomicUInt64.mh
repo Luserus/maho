@@ -1,0 +1,47 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Lock-free atomic 64-bit unsigned integer.
+public struct AtomicUInt64
+{
+    internal value: UInt64;
+
+    public func New(initial: UInt64) -> AtomicUInt64
+    {
+        return new AtomicUInt64 { value = initial };
+    }
+
+    public func Load(this&, order: MemoryOrder) -> UInt64
+    {
+        unsafe { return AtomicLoad::<UInt64>((&this->value) as UInt64*, order); }
+    }
+
+    public func Store(this mut&, value: UInt64, order: MemoryOrder) -> ()
+    {
+        unsafe { AtomicStore::<UInt64>(PtrFromAddressMut::<UInt64>(((&this->value) as Struct*).address), value, order); }
+    }
+
+    public func FetchAdd(this mut&, delta: UInt64, order: MemoryOrder) -> UInt64
+    {
+        unsafe { return AtomicFetchAdd::<UInt64>(PtrFromAddressMut::<UInt64>(((&this->value) as Struct*).address), delta, order); }
+    }
+
+    public func FetchSub(this mut&, delta: UInt64, order: MemoryOrder) -> UInt64
+    {
+        unsafe { return AtomicFetchSub::<UInt64>(PtrFromAddressMut::<UInt64>(((&this->value) as Struct*).address), delta, order); }
+    }
+
+    public func CompareExchange(this mut&, expected: UInt64 mut&, desired: UInt64, successOrder: MemoryOrder, failureOrder: MemoryOrder) -> Bool
+    {
+        unsafe
+        {
+            return AtomicCompareExchange::<UInt64>(
+                PtrFromAddressMut::<UInt64>(((&this->value) as Struct*).address),
+                PtrFromAddressMut::<UInt64>((expected as Struct*).address),
+                desired,
+                successOrder,
+                failureOrder);
+        }
+    }
+}

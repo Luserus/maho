@@ -1,0 +1,522 @@
+using Std.Runtime;
+using Std.Runtime.NativeLib;
+using Std.Memory;
+using Std.Collections;
+
+namespace Std.Runtime.Reflection;
+
+/// Errors produced when loading a Maho module shared library via `ModuleHandle.LoadLibrary`.
+public enum ModuleLoadError with UInt8
+{
+    OpenFailed = 0,
+    MissingMetadata = 1,
+    AbiMismatch = 2,
+    UnsupportedPlatform = 3,
+}
+
+/// Control block allocated only for dynamically loaded (unloadable) modules.
+/// Runs optional `<ModuleShutdown>` and OS `dlclose` / `FreeLibrary` only once the last lease drops.
+internal struct ModuleControlBlock : Destructor
+{
+    internal osHandle: NUInt;
+    internal unloadFn: NUInt;
+    internal pendingUnload: UInt32;
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        let fnAddr: NUInt = this->unloadFn;
+        let handle: NUInt = this->osHandle;
+        this->unloadFn = 0;
+        this->osHandle = 0;
+        unsafe
+        {
+            if (fnAddr != 0)
+            {
+                let shutdown: func() -> () = PtrRead::<func() -> ()>(PtrFromAddress::<func() -> ()>(((&fnAddr) as NUInt*).address));
+                shutdown();
+            }
+            if (handle != 0)
+            {
+                SysDynLibClose(handle);
+            }
+        }
+    }
+}
+
+// Lazily initialized dynamic module registry (zero allocation / zero cost if LoadLibrary is never called).
+static mut gRegistryLock: UInt32 = 0;
+static mut gDynamicModulesPtr: NUInt = 0;
+
+unsafeonly func AcquireRegistryLock() -> ()
+{
+    let mut expected: UInt32 = 0;
+    while (!AtomicCompareExchange::<UInt32>((&mut gRegistryLock) as UInt32 mut*, (&mut expected) as UInt32 mut*, 1, MemoryOrder.Acquire, MemoryOrder.Relaxed))
+    {
+        expected = 0;
+    }
+}
+
+unsafeonly func ReleaseRegistryLock() -> ()
+{
+    AtomicStore::<UInt32>((&mut gRegistryLock) as UInt32 mut*, 0, MemoryOrder.Release);
+}
+
+unsafeonly func EnsureDynamicRegistry() -> List<ModuleHandle> mut*
+{
+    if (gDynamicModulesPtr == 0)
+    {
+        let size: NUInt = Metadata<List<ModuleHandle>>.SizeOf();
+        let align: NUInt = Metadata<List<ModuleHandle>>.AlignOf();
+        let raw: Struct mut* = SysHeapAlloc(size, align);
+        let ptr: List<ModuleHandle> mut* = PtrFromAddressMut::<List<ModuleHandle>>(raw.address);
+        WriteUninit::<List<ModuleHandle>>(ptr, List<ModuleHandle>.WithCapacityIn(4, new GlobalAllocator()));
+        gDynamicModulesPtr = raw.address;
+    }
+    return PtrFromAddressMut::<List<ModuleHandle>>(gDynamicModulesPtr);
+}
+
+unsafeonly func ReadPendingUnload(lease: AsyncRefCount<ModuleControlBlock>&) -> Bool
+{
+    if (lease.StrongCount == 0)
+        return false;
+    let cb: ModuleControlBlock& = lease.<Deref<ModuleControlBlock&>>.Deref();
+    return AtomicLoad::<UInt32>((&cb.pendingUnload) as UInt32*, MemoryOrder.Acquire) != 0;
+}
+
+unsafeonly func SetPendingUnload(lease: AsyncRefCount<ModuleControlBlock>&) -> ()
+{
+    if (lease.StrongCount == 0)
+        return;
+    let cb: ModuleControlBlock& = lease.<Deref<ModuleControlBlock&>>.Deref();
+    let cbMut: ModuleControlBlock mut* = PtrFromAddressMut::<ModuleControlBlock>((&cb).Address);
+    AtomicStore::<UInt32>((&cbMut->pendingUnload) as UInt32 mut*, 1, MemoryOrder.Release);
+}
+
+// Collects entries marked pendingUnload whose only remaining strong reference is the registry itself.
+// Returns them so <ModuleShutdown> and dlclose run outside the registry lock (avoiding deadlock on re-entry).
+unsafeonly func DetachUnloadableLocked() -> List<ModuleHandle>
+{
+    let mut detached: List<ModuleHandle> = List<ModuleHandle>.WithCapacityIn(0, new GlobalAllocator());
+    if (gDynamicModulesPtr == 0)
+        return detached;
+
+    let reg: List<ModuleHandle> mut* = PtrFromAddressMut::<List<ModuleHandle>>(gDynamicModulesPtr);
+    let mut i: NUInt = 0;
+    while (i < reg->Length)
+    {
+        let item: ModuleHandle& = (*reg)[i];
+        let isPending: Bool = ReadPendingUnload(&item->lease);
+        if (isPending && item->lease.StrongCount == 1)
+        {
+            match (reg->SwapRemove(i))
+            {
+                Some(removed) => detached.Add(removed),
+                None => {}
+            };
+        }
+        else
+        {
+            i = i + 1;
+        }
+    }
+    return detached;
+}
+
+func PrunePendingUnloads() -> ()
+{
+    let mut _detached: List<ModuleHandle>;
+    unsafe
+    {
+        AcquireRegistryLock();
+        _detached = DetachUnloadableLocked();
+        ReleaseRegistryLock();
+    }
+    // `_detached` drops here (outside the lock), invoking <ModuleShutdown> and dlclose for each entry.
+}
+
+/// Owning/pinning handle to a loaded module. For static modules, lease.StrongCount == 0 (no-op Clone/Drop).
+public struct ModuleHandle : Clone
+{
+    internal rawInfo: NUInt;
+    internal lease: AsyncRefCount<ModuleControlBlock>;
+
+    [ReflectsReadOnly]
+    public static Current: ModuleHandle
+    {
+        get
+        {
+            return new ModuleHandle
+            {
+                rawInfo = ReflectionModuleInfoPtrAt(0),
+                lease = AsyncRefCount<ModuleControlBlock>.EmptyIn(new GlobalAllocator())
+            };
+        }
+    }
+
+    [ReflectsReadOnly]
+    public static Loaded: List<ModuleHandle>
+    {
+        get
+        {
+            let mut _detached: List<ModuleHandle>;
+            let staticCount: NUInt = ReflectionModuleCount();
+            let mut list: List<ModuleHandle> = List<ModuleHandle>.WithCapacityIn(staticCount, new GlobalAllocator());
+            let mut i: NUInt = 0;
+            while (i < staticCount)
+            {
+                list.Add(new ModuleHandle
+                {
+                    rawInfo = ReflectionModuleInfoPtrAt(i),
+                    lease = AsyncRefCount<ModuleControlBlock>.EmptyIn(new GlobalAllocator())
+                });
+                i = i + 1;
+            }
+
+            unsafe
+            {
+                AcquireRegistryLock();
+                _detached = DetachUnloadableLocked();
+                if (gDynamicModulesPtr != 0)
+                {
+                    let reg: List<ModuleHandle> mut* = PtrFromAddressMut::<List<ModuleHandle>>(gDynamicModulesPtr);
+                    let mut j: NUInt = 0;
+                    while (j < reg->Length)
+                    {
+                        list.Add((*reg)[j].<Clone>.Clone());
+                        j = j + 1;
+                    }
+                }
+                ReleaseRegistryLock();
+            }
+            return list;
+        }
+    }
+
+    /// Looks up a loaded module (static or dynamic) by its 128-bit `ModuleGlobalId`.
+    [ReflectsReadOnly]
+    public func FindById(id: ModuleGlobalId) -> Optional<ModuleHandle>
+    {
+        if (id.IsZero())
+            return Optional<ModuleHandle>.None;
+        let mods: List<ModuleHandle> = ModuleHandle.Loaded;
+        for (let m in mods)
+        {
+            if (m.Info.GlobalId == id)
+                return Optional<ModuleHandle>.Some(m.<Clone>.Clone());
+        }
+        return Optional<ModuleHandle>.None;
+    }
+
+    /// Safely loads a Maho module shared library, verifying `__eisho_module_info` and `AbiVersion`.
+    [ReflectsReadOnly]
+    public func LoadLibrary(path: Str&) -> Result<ModuleHandle, ModuleLoadError>
+    {
+        unsafe
+        {
+            let loaded: Result<NativeLibrary, NativeLoadError> = NativeLibrary.Load(path, NativeAbi.C);
+            let mut lib: NativeLibrary = match (loaded)
+            {
+                Ok(l) => l,
+                Err(NativeLoadError.UnsupportedPlatform) => return Result<ModuleHandle, ModuleLoadError>.Err(ModuleLoadError.UnsupportedPlatform),
+                Err(_) => return Result<ModuleHandle, ModuleLoadError>.Err(ModuleLoadError.OpenFailed)
+            };
+
+            let infoSymAddr: NUInt = match (lib.GetSymbolAddress("__eisho_module_info"))
+            {
+                Some(a) => a,
+                None => return Result<ModuleHandle, ModuleLoadError>.Err(ModuleLoadError.MissingMetadata)
+            };
+
+            let infoPtrPtr: NUInt* = PtrFromAddress::<NUInt>(infoSymAddr);
+            let infoAddr: NUInt = *infoPtrPtr;
+            if (infoAddr == 0)
+                return Result<ModuleHandle, ModuleLoadError>.Err(ModuleLoadError.MissingMetadata);
+
+            // Verify ABI version matches the current host module (when host reflection is available).
+            let hostInfoAddr: NUInt = ReflectionModuleInfoPtrAt(0);
+            if (hostInfoAddr != 0)
+            {
+                let hostInfo: ModuleInfo<'static>&'static = ReinterpAs::<NUInt, ModuleInfo<'static>&'static>(hostInfoAddr);
+                let libInfo: ModuleInfo<'static>&'static = ReinterpAs::<NUInt, ModuleInfo<'static>&'static>(infoAddr);
+                if (libInfo.AbiVersion != hostInfo.AbiVersion)
+                    return Result<ModuleHandle, ModuleLoadError>.Err(ModuleLoadError.AbiMismatch);
+            }
+
+            let mut shutdownAddr: NUInt = 0;
+            match (lib.GetSymbolAddress("__eisho_module_shutdown"))
+            {
+                Some(sa) =>
+                {
+                    let sp: NUInt* = PtrFromAddress::<NUInt>(sa);
+                    shutdownAddr = *sp;
+                },
+                None => {}
+            };
+
+            let rawOsHandle: NUInt = lib.IntoRawHandle();
+            let cb: ModuleControlBlock = new ModuleControlBlock
+            {
+                osHandle = rawOsHandle,
+                unloadFn = shutdownAddr,
+                pendingUnload = 0
+            };
+            let lease: AsyncRefCount<ModuleControlBlock> = AsyncRefCount<ModuleControlBlock>.NewIn(cb, new GlobalAllocator());
+            let handle: ModuleHandle = new ModuleHandle { rawInfo = infoAddr, lease = lease };
+
+            AcquireRegistryLock();
+            let reg: List<ModuleHandle> mut* = EnsureDynamicRegistry();
+            reg->Add(handle.<Clone>.Clone());
+            ReleaseRegistryLock();
+
+            return Result<ModuleHandle, ModuleLoadError>.Ok(handle);
+        }
+    }
+
+    public Info<'m>: ModuleInfo<'m>&'m
+    {
+        get(this&'m)
+        {
+            unsafe { return ReinterpAs::<NUInt, ModuleInfo<'m>&'m>(rawInfo); }
+        }
+    }
+
+    /// Runtime-checked lookup of an immutable global variable by name and type `T`.
+    [ReflectsReadOnly]
+    public func GetGlobal<T, 'm>(this&'m, name: Str&) -> Optional<T&'m> where T : Sized
+    {
+        return match (this->Info.FindGlobal(name))
+        {
+            Some(g) =>
+            {
+                if (g.Address == 0 || g.typeId != TypeInfo.Of::<T>().id)
+                {
+                    Optional<T&'m>.None
+                }
+                else
+                {
+                    unsafe { Optional<T&'m>.Some(ReinterpAs::<NUInt, T&'m>(g.Address)) }
+                }
+            },
+            None => Optional<T&'m>.None
+        };
+    }
+
+    /// Runtime-checked lookup of a mutable global variable by name and type `T`.
+    [ReflectsReadOnly]
+    public func GetGlobalMut<T, 'm>(this&'m, name: Str&) -> Optional<T mut&'m> where T : Sized
+    {
+        return match (this->Info.FindGlobal(name))
+        {
+            Some(g) =>
+            {
+                if (g.Address == 0 || !g.IsMut || g.typeId != TypeInfo.Of::<T>().id)
+                {
+                    Optional<T mut&'m>.None
+                }
+                else
+                {
+                    unsafe { Optional<T mut&'m>.Some(ReinterpAs::<NUInt, T mut&'m>(g.Address)) }
+                }
+            },
+            None => Optional<T mut&'m>.None
+        };
+    }
+
+    /// Runtime-checked lookup of a free function by name and exact function signature type `T`.
+    [ReflectsReadOnly]
+    public func GetFunction<T>(this&, name: Str&) -> Optional<T> where T : Sized
+    {
+        return match (this->Info.FindFunction(name))
+        {
+            Some(f) =>
+            {
+                if (f.Address == 0 || f.SignatureId == 0 || f.SignatureId != TypeInfo.Of::<T>().id)
+                {
+                    Optional<T>.None
+                }
+                else
+                {
+                    unsafe
+                    {
+                        let a: NUInt = f.Address;
+                        Optional<T>.Some(PtrRead::<T>(PtrFromAddress::<T>(((&a) as NUInt*).address)))
+                    }
+                }
+            },
+            None => Optional<T>.None
+        };
+    }
+
+    /// Unchecked raw symbol address lookup (checks OS handle via `dlsym`/`GetProcAddress`, or metadata for static modules).
+    public unsafeonly func GetSymbolAddressUnchecked(this&, symbolName: Str&) -> Optional<NUInt>
+    {
+        if (this->lease.StrongCount > 0)
+        {
+            let cb: ModuleControlBlock& = this->lease.<Deref<ModuleControlBlock&>>.Deref();
+            if (cb.osHandle != 0)
+            {
+                let mut lib: NativeLibrary = NativeLibrary.FromRawHandle(cb.osHandle, NativeAbi.C);
+                let res: Optional<NUInt> = lib.GetSymbolAddress(symbolName);
+                let _keep: NUInt = lib.IntoRawHandle();
+                return res;
+            }
+        }
+        match (this->Info.FindFunction(symbolName))
+        {
+            Some(f) =>
+            {
+                if (f.Address != 0)
+                    return Optional<NUInt>.Some(f.Address);
+            },
+            None => {}
+        };
+        match (this->Info.FindGlobal(symbolName))
+        {
+            Some(g) =>
+            {
+                if (g.Address != 0)
+                    return Optional<NUInt>.Some(g.Address);
+            },
+            None => {}
+        };
+        return Optional<NUInt>.None;
+    }
+
+    /// Unchecked raw function pointer lookup without signature verification.
+    public unsafeonly func GetFunctionUnchecked<T>(this&, symbolName: Str&) -> Optional<T> where T : Sized
+    {
+        return match (this->GetSymbolAddressUnchecked(symbolName))
+        {
+            Some(addr) =>
+            {
+                let a: NUInt = addr;
+                Optional<T>.Some(PtrRead::<T>(PtrFromAddress::<T>(((&a) as NUInt*).address)))
+            },
+            None => Optional<T>.None
+        };
+    }
+
+    /// Unchecked raw global reference lookup without type verification.
+    public unsafeonly func GetGlobalUnchecked<T, 'm>(this&'m, symbolName: Str&) -> Optional<T&'m> where T : Sized
+    {
+        return match (this->GetSymbolAddressUnchecked(symbolName))
+        {
+            Some(addr) => Optional<T&'m>.Some(ReinterpAs::<NUInt, T&'m>(addr)),
+            None => Optional<T&'m>.None
+        };
+    }
+
+    public func PinType<'m>(this&'m, ti: TypeInfo&'m) -> OwnedTypeInfo
+    {
+        unsafe
+        {
+            let raw: NUInt = (&(*ti)).Address;
+            return new OwnedTypeInfo { rawType = raw, lease = this->lease.<Clone>.Clone() };
+        }
+    }
+
+    /// Wraps an owned value (e.g., `Box<dyn HostTrait>`) so `value` drops before this module's lease.
+    public func PinOwned<T>(this&, value: T) -> ModuleOwned<T> where T : Sized
+    {
+        let size: NUInt = Metadata<T>.SizeOf();
+        let align: NUInt = Metadata<T>.AlignOf();
+        let allocSize: NUInt = if (size > 0) { size } else { 1 };
+        let allocAlign: NUInt = if (align > 0) { align } else { 1 };
+        let alloc: GlobalAllocator = new GlobalAllocator();
+        let raw: Struct mut* = alloc.Allocate(allocSize, allocAlign);
+        unsafe
+        {
+            let ptr: T mut* = PtrFromAddressMut::<T>(raw.address);
+            WriteUninit::<T>(ptr, value);
+            return new ModuleOwned<T>
+            {
+                valuePtr = ptr,
+                lease = this->lease.<Clone>.Clone()
+            };
+        }
+    }
+
+    /// Marks this dynamic module as pending unload and releases the caller's lease.
+    /// `<ModuleShutdown>` and `dlclose` / `FreeLibrary` are deferred until no external reference remains.
+    public func RequestUnload(this mut&) -> ()
+    {
+        unsafe { SetPendingUnload(&this->lease); }
+        this->lease = AsyncRefCount<ModuleControlBlock>.EmptyIn(new GlobalAllocator());
+        PrunePendingUnloads();
+    }
+
+    func Clone.Clone(this&) -> ModuleHandle
+    {
+        return new ModuleHandle { rawInfo = this->rawInfo, lease = this->lease.<Clone>.Clone() };
+    }
+}
+
+/// Escape hatch for storing a TypeInfo longer than a local ModuleHandle borrow.
+public struct OwnedTypeInfo : Clone
+{
+    internal rawType: NUInt;
+    internal lease: AsyncRefCount<ModuleControlBlock>;
+
+    public Value<'m>: TypeInfo&'m
+    {
+        get(this&'m)
+        {
+            unsafe { return ReinterpAs::<NUInt, TypeInfo&'m>(rawType); }
+        }
+    }
+
+    func Clone.Clone(this&) -> OwnedTypeInfo
+    {
+        return new OwnedTypeInfo { rawType = this->rawType, lease = this->lease.<Clone>.Clone() };
+    }
+}
+
+/// Escape hatch for storing an owned value (e.g., `Box<dyn HostTrait>`) created by an unloadable module.
+/// Guarantees `value` is dropped FIRST (while the module is still mapped) before releasing `lease`.
+public struct ModuleOwned<T> : Destructor where T : Sized
+{
+    internal valuePtr: T mut*;
+    internal lease: AsyncRefCount<ModuleControlBlock>;
+
+    public Value<'m>: T&'m
+    {
+        get(this&'m)
+        {
+            if (this->valuePtr.address == 0)
+                unsafe { SysAbort(); }
+            unsafe { return ReinterpAs::<NUInt, T&'m>(this->valuePtr.address); }
+        }
+    }
+
+    public ValueMut<'m>: T mut&'m
+    {
+        get(this&'m)
+        {
+            if (this->valuePtr.address == 0)
+                unsafe { SysAbort(); }
+            unsafe { return ReinterpAs::<NUInt, T mut&'m>(this->valuePtr.address); }
+        }
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->valuePtr.address != 0)
+        {
+            unsafe
+            {
+                // Drop `value` FIRST while `lease` still keeps the owning module mapped.
+                DropInPlace::<T>(this->valuePtr);
+                let size: NUInt = Metadata<T>.SizeOf();
+                let align: NUInt = Metadata<T>.AlignOf();
+                let allocSize: NUInt = if (size > 0) { size } else { 1 };
+                let allocAlign: NUInt = if (align > 0) { align } else { 1 };
+                let alloc: GlobalAllocator = new GlobalAllocator();
+                alloc.Deallocate(this->valuePtr as Struct*, allocSize, allocAlign);
+                this->valuePtr = PtrFromAddressMut::<T>(0);
+            }
+        }
+        // Release `lease` and prune if the registry now holds the final reference to a pending-unload module.
+        this->lease = AsyncRefCount<ModuleControlBlock>.EmptyIn(new GlobalAllocator());
+        PrunePendingUnloads();
+    }
+}

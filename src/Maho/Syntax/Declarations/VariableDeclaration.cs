@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Parsed variable declaration shared by top-level variables, fields, and local variables. </summary>
-internal sealed class VariableDeclaration : SyntaxNode
+internal sealed class VariableDeclaration : CompositeSyntaxNode
 {
     /// <summary> Attributes attached to the variable declaration. </summary>
     public IReadOnlyList<AttributeListSyntax> Attributes { get; internal set; }

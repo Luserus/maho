@@ -437,12 +437,12 @@ public sealed class ManagedAndClassHierarchyTests
         Assert.Single(comp.Context.StaticConstructors);
 
         var widgetSym = Assert.Single(comp.Context.TypeSymbols, t => t.Name.Text == "Widget");
-        var ctorSym = comp.Context.MethodSymbols.First(m => m.Parent == ResolutionContext.GetHandle(widgetSym) && ResolutionContext.IsConstructorMethod(comp.Context, m));
+        var ctorSym = comp.Context.FunctionSymbols.First(m => m.Parent == ResolutionContext.FindHandleInScope(widgetSym) && ResolutionContext.IsConstructorMethod(comp.Context, m));
         Assert.Equal("Init", ctorSym.Name.Text);
-        Assert.Equal(Maho.Syntax.ReceiverKind.MutManagedReference, comp.Context.GetParameterSymbol(ctorSym.Parameters[0])!.ReceiverKind);
+        Assert.Equal(ReceiverKind.MutManagedReference, comp.Context.GetParameterSymbol(ctorSym.Parameters[0])!.ReceiverKind);
 
         var derivedSym = Assert.Single(comp.Context.TypeSymbols, t => t.Name.Text == "DerivedNoCtor");
-        Assert.DoesNotContain(comp.Context.Conformances, c => c.OwnerHandle == ResolutionContext.GetHandle(derivedSym) && c.TraitHandle == comp.Context.DiscoveredOperators.GetOperators(OperatorKind.ManagedConstructor).First().TraitHandle);
+        Assert.DoesNotContain(comp.Context.Conformances, c => c.OwnerHandle == ResolutionContext.FindHandleInScope(derivedSym) && c.TraitHandle == comp.Context.DiscoveredOperators.GetOperators(OperatorKind.ManagedConstructor).First().TraitHandle);
 
         // Immutable 'ref this' rejects field mutation and calling 'ref mut this' without mut place
         var mutErr = Compilation.FromSource(CompilerTestBed.FullPrelude + """

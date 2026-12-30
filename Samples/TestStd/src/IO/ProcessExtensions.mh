@@ -1,0 +1,100 @@
+using Std.Runtime;
+using Std.Collections;
+using Std.Text;
+
+namespace Std.IO;
+
+// String-returning convenience extensions for Std.Runtime.Env and Std.Runtime.Process.
+public extension Env
+{
+    public func Get(name: Str&) -> Optional<String>
+    {
+        let mut buf: List<UInt8> = List<UInt8>.WithCapacity(1024);
+        let mut i: NUInt = 0;
+        while (i < 1024)
+        {
+            buf.Add(0);
+            i = i + 1;
+        }
+        let res: Result<NUInt, SysError> = Env.GetRaw(name, buf as UInt8[] mut&);
+        return match (res)
+        {
+            Ok(n) =>
+            {
+                let mut out: String = new String();
+                out.Reserve(n);
+                let mut j: NUInt = 0;
+                while (j < n)
+                {
+                    out.PushByte(*buf[j]);
+                    j = j + 1;
+                }
+                Optional<String>.Some(out)
+            },
+            Err(_) => Optional<String>.None
+        };
+    }
+
+    public func GetTempDir() -> String
+    {
+        match (Env.Get("TMPDIR"))
+        {
+            Some(dir) =>
+            {
+                if (dir.Length > 0)
+                    return dir;
+            },
+            None => ()
+        };
+        match (Env.Get("TMP"))
+        {
+            Some(dir) =>
+            {
+                if (dir.Length > 0)
+                    return dir;
+            },
+            None => ()
+        };
+        match (Env.Get("TEMP"))
+        {
+            Some(dir) =>
+            {
+                if (dir.Length > 0)
+                    return dir;
+            },
+            None => ()
+        };
+        return String.FromStr("/tmp");
+    }
+}
+
+public extension Process
+{
+    public func GetCurrentExePath() -> Result<String, IoError>
+    {
+        let mut buf: List<UInt8> = List<UInt8>.WithCapacity(1024);
+        let mut i: NUInt = 0;
+        while (i < 1024)
+        {
+            buf.Add(0);
+            i = i + 1;
+        }
+        let res: Result<NUInt, SysError> = Process.CurrentExePathRaw(buf as UInt8[] mut&);
+        return match (res)
+        {
+            Ok(n) =>
+            {
+                let mut out: String = new String();
+                out.Reserve(n);
+                let mut j: NUInt = 0;
+                while (j < n)
+                {
+                    out.PushByte(*buf[j]);
+                    j = j + 1;
+                }
+                Result<String, IoError>.Ok(out)
+            },
+            Err(e) => Result<String, IoError>.Err(new IoError { kind = e })
+        };
+    }
+}

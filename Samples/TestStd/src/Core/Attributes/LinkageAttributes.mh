@@ -1,0 +1,14 @@
+namespace Std;
+
+// Controls the LLVM/linker linkage emitted for a function or method.
+public enum LinkageKind with UInt32
+{
+    Default = 0,
+    Internal = 1,
+    Weak = 2,
+    LinkOnceOdr = 3
+}
+
+// Requests a backend linkage modifier for a function or method.
+public attribute Linkage(kind: LinkageKind = LinkageKind.Default);
+

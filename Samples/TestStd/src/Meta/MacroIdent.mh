@@ -1,0 +1,21 @@
+namespace Std.Meta;
+
+[IntrinsicConstType("MacroIdent")]
+public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>, Constructor<Str&, MacroSpan>
+{
+    [IntrinsicConstFunc("MacroIdent.Constructor(Str&, MacroSpan)")]
+    constonly func Constructor.Init(this mut&, name: Str&, span: MacroSpan) -> ();
+
+    [IntrinsicConstProperty("MacroIdent.Span")]
+    public constonly Span: MacroSpan { get; }
+
+    [IntrinsicConstFunc("MacroIdent.ToString()")]
+    public constonly func ToString(this&) -> const str;
+
+    [IntrinsicConstFunc("MacroIdent.Equality(MacroIdent)")]
+    constonly func Equality.Equality(this, rhs: MacroIdent) -> Bool;
+
+    [IntrinsicConstFunc("MacroIdent.Inequality(MacroIdent)")]
+    constonly func Inequality.Inequality(this, rhs: MacroIdent) -> Bool;
+}
+

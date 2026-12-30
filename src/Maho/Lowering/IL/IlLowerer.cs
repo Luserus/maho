@@ -23,12 +23,6 @@ internal sealed partial class IlLowerer
         bool includeOpenGenerics = ctx.Options.OpenGenerics != EishoFilterScope.None;
         var classifier = new OwnershipTypeClassifier(res);
 
-        // Materialize Std::Tuple<> TypeInst if Tuple<TElements...> exists in this compilation.
-        if (!ctx.TupleTypeDefToken.IsNull && ctx.EmptyTupleTypeInstToken.IsNull)
-        {
-            ctx.EmptyTupleTypeInstToken = GetOrCreateEmptyTupleTypeInst(ctx, ctx.TupleTypeDefToken);
-        }
-
         // Map callable simple names to FuncDef tokens as a last-resort lookup only when ResolvedTree lacks a binding.
         var callableByName = new Dictionary<string, MetaToken>(StringComparer.Ordinal);
         foreach (var (tok, sym) in ctx.LoweredFunctions)
@@ -44,7 +38,7 @@ internal sealed partial class IlLowerer
         foreach (var (funcTok, symbol) in ctx.LoweredFunctions)
         {
             if (symbol is FunctionSymbol modInitSym &&
-                modInitSym.SpecialKind == Maho.Syntax.SpecialFunctionKind.ModuleInit &&
+                modInitSym.SpecialKind == SpecialFunctionKind.ModuleInit &&
                 modInitSym.Syntax is null)
             {
                 LowerModuleInit(ctx, classifier, funcTok, modInitSym, callableByName, pendingOpenOffsets);
@@ -54,27 +48,31 @@ internal sealed partial class IlLowerer
             FunctionDeclaration? syntax = symbol switch
             {
                 FunctionSymbol fs => fs.Syntax,
-                MethodSymbol ms => ms.Syntax,
                 _ => null
             };
             if (syntax is null || syntax.Body is FunctionEmptyBody)
                 continue;
 
-            bool isOpenGeneric = symbol switch
-            {
-                FunctionSymbol fs => fs.GenericParameters.Count > 0,
-                MethodSymbol ms => ms.GenericParameters.Count > 0 || IsOwnerGeneric(res, ms.Parent),
-                _ => false
-            };
+            bool isOpenGeneric = symbol is FunctionSymbol fnSym &&
+                                 (fnSym.GenericParameters.Count > 0 || IsOwnerGeneric(res, fnSym.Parent));
 
             if (isOpenGeneric && !includeOpenGenerics)
                 continue;
 
-            bool callModuleInit = symbol is FunctionSymbol ef &&
-                                  res.EntryPoint is { } ep &&
-                                  ResolutionContext.GetHandle(ef) == ep &&
+            bool callModuleInit = res.EntryPoint is { } ep &&
+                                  ctx.SymbolTokens.TryGetValue(ep, out var epTok) &&
+                                  epTok == funcTok &&
                                   !ctx.ModuleInitFuncToken.IsNull &&
                                   funcTok != ctx.ModuleInitFuncToken;
+
+            if (ctx.Generators.TryGetValue(funcTok, out var genInfo))
+            {
+                GeneratorLowerer.EmitFactoryBody(ctx, funcTok, symbol, genInfo, pendingOpenOffsets);
+                GeneratorLowerer.EmitNextMethodBody(ctx, classifier, symbol, syntax.Body, genInfo, callableByName, pendingOpenOffsets);
+                if (!genInfo.DropFuncToken.IsNull)
+                    GeneratorLowerer.EmitDropMethodBody(ctx, symbol, genInfo, pendingOpenOffsets);
+                continue;
+            }
 
             LowerCallable(ctx, classifier, funcTok, symbol, syntax.Body, isOpenGeneric, callModuleInit, callableByName, pendingOpenOffsets);
         }
@@ -82,7 +80,7 @@ internal sealed partial class IlLowerer
         // 2. Lower property getter/setter accessors linked from PropertyDef rows.
         foreach (var (funcTok, prop, accessor, isSetter) in ctx.PropertyAccessorBodies)
         {
-            if (accessor.Body is FunctionEmptyBody)
+            if (accessor.Body is FunctionEmptyBody && prop.BackingField is null)
                 continue;
 
             bool isOpenGeneric = prop.GenericParameters.Count > 0 || IsOwnerGeneric(res, prop.Parent);
@@ -141,26 +139,22 @@ internal sealed partial class IlLowerer
         var parameters = symbol switch
         {
             FunctionSymbol fs => fs.Parameters,
-            MethodSymbol ms => ms.Parameters,
             _ => []
         };
         var locals = symbol switch
         {
             FunctionSymbol fs => fs.LocalVariables,
-            MethodSymbol ms => ms.LocalVariables,
             _ => []
         };
         var gpHandles = symbol switch
         {
             FunctionSymbol fs => fs.GenericParameters,
-            MethodSymbol ms => ms.GenericParameters,
             _ => []
         };
 
         bool isUnsafe = symbol switch
         {
             FunctionSymbol fs => fs.Flags.HasFlag(FunctionFlags.Unsafe) || fs.Flags.HasFlag(FunctionFlags.UnsafeOnly),
-            MethodSymbol ms => ms.Flags.HasFlag(FunctionFlags.Unsafe) || ms.Flags.HasFlag(FunctionFlags.UnsafeOnly),
             _ => false
         };
 
@@ -170,13 +164,15 @@ internal sealed partial class IlLowerer
         var body = new EilBodyBuilder((ushort)parameters.Count, (ushort)(parameters.Count + locals.Count), bodyFlags);
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
+        var tupleVarSlotsBySyntax = new Dictionary<VariableDeclaration, List<uint>>();
         var varTypes = new Dictionary<uint, TypeRef>();
         var constGenericIndices = new Dictionary<string, (uint Index, MetaToken TypeTok)>(StringComparer.Ordinal);
 
         for (int i = 0; i < gpHandles.Count; i++)
         {
             if (res.GetGenericParameterSymbol(gpHandles[i]) is { } gp &&
-                gp.ParameterKind is Maho.Syntax.GenericParameterKind.Constant or Maho.Syntax.GenericParameterKind.Integer or Maho.Syntax.GenericParameterKind.Float)
+                gp.ParameterKind is GenericParameterKind.Constant or GenericParameterKind.Integer or GenericParameterKind.Float)
             {
                 var tTok = gp.ConstantType.Handle is { } ch && ctx.SymbolTokens.TryGetValue(ch, out var ct)
                     ? ct
@@ -197,12 +193,21 @@ internal sealed partial class IlLowerer
         }
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        var localNames = locals.Count > 0 ? new List<string?>(locals.Count) : null;
         for (int i = 0; i < locals.Count; i++)
         {
             uint slot = (uint)(parameters.Count + i);
             var localSym = locals[i];
             varSlots[localSym.Name.Text] = slot;
-            varByHandle[ResolutionContext.GetHandle(localSym)] = slot;
+            varByHandle[res.MakeHandle(SymbolKind.Variable, i)] = slot;
+            localNames!.Add(localSym.Name.Text);
+            if (localSym.Syntax is { } lDecl)
+            {
+                varSlotsBySyntax[lDecl] = slot;
+                if (!tupleVarSlotsBySyntax.TryGetValue(lDecl, out var slotList))
+                    tupleVarSlotsBySyntax[lDecl] = slotList = [];
+                slotList.Add(slot);
+            }
             varTypes[slot] = localSym.Type;
 
             uint typeBlob = localSym.Type.IsResolved
@@ -216,16 +221,24 @@ internal sealed partial class IlLowerer
 
         uint entryBb = body.DefineBlock();
         uint curBb = entryBb;
-        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric);
+        var fnRetType = symbol switch
+        {
+            FunctionSymbol fs => fs.ReturnType,
+            _ => TypeRef.Unresolved
+        };
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric)
+        {
+            LocalDefines = BuildLocalDefines(ctx, fnBody),
+            LocalVarSlotsBySyntax = varSlotsBySyntax,
+            TupleVarSlotsBySyntax = tupleVarSlotsBySyntax,
+            CurrentReturnType = fnRetType
+        };
 
         if (callModuleInitAtEntry)
         {
             uint initRes = state.AllocTemp(curBb);
             body.EmitCall(curBb, EilPlace.Var(initRes), ctx.ModuleInitFuncToken, []);
         }
-
-        for (int i = 0; i < locals.Count; i++)
-            body.EmitVarLive(curBb, (uint)(parameters.Count + i));
 
         if (fnBody is FunctionBlockBody blockBody)
             PredeclareLabels(state, blockBody.Locals);
@@ -242,7 +255,7 @@ internal sealed partial class IlLowerer
             state.PopScopeOnly();
         }
 
-        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets);
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets, localNames);
     }
 
     private static void LowerPropertyAccessor(
@@ -265,6 +278,8 @@ internal sealed partial class IlLowerer
         var body = new EilBodyBuilder(paramCount, (ushort)(paramCount + locals.Count), isOpenGeneric ? EilBodyFlags.IsOpenGeneric : EilBodyFlags.None);
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
+        var tupleVarSlotsBySyntax = new Dictionary<VariableDeclaration, List<uint>>();
         var varTypes = new Dictionary<uint, TypeRef>();
 
         uint pIdx = 0;
@@ -272,7 +287,7 @@ internal sealed partial class IlLowerer
         {
             varSlots["this"] = pIdx;
             if (prop.Parent is { } ph)
-                varTypes[pIdx] = TypeRef.Reference(TypeRef.Resolved(ph), isSetter);
+                varTypes[pIdx] = TypeRef.Reference(MetadataLowerer.ResolvePropertyReceiverTarget(ctx.Resolution, ph), isSetter);
             pIdx++;
         }
         if (isSetter)
@@ -282,6 +297,7 @@ internal sealed partial class IlLowerer
         }
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        var propLocalNames = locals.Count > 0 ? new List<string?>(locals.Count) : null;
         for (int i = 0; i < locals.Count; i++)
         {
             uint slot = (uint)(paramCount + i);
@@ -290,6 +306,7 @@ internal sealed partial class IlLowerer
                 varSlots[ls.Name.Text] = slot;
                 varByHandle[locals[i]] = slot;
                 varTypes[slot] = ls.Type;
+                propLocalNames!.Add(ls.Name.Text);
                 b.LocalVarDefs.Add(new LocalVarDefRow
                 {
                     TypeBlob = ls.Type.IsResolved ? MetadataLowerer.EncodeType(ctx, ls.Type, isOpenGeneric) : 0,
@@ -298,17 +315,38 @@ internal sealed partial class IlLowerer
             }
             else
             {
+                propLocalNames!.Add(null);
                 b.LocalVarDefs.Add(new LocalVarDefRow());
             }
         }
 
         uint curBb = body.DefineBlock();
-        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric);
-        for (int i = 0; i < locals.Count; i++)
-            body.EmitVarLive(curBb, (uint)(paramCount + i));
-
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric)
+        {
+            LocalDefines = BuildLocalDefines(ctx, accessor.Body)
+        };
         if (accessor.Body is FunctionBlockBody blk)
             PredeclareLabels(state, blk.Locals);
+
+        if (accessor.Body is FunctionEmptyBody && prop.BackingField is { } bfH)
+        {
+            var fTok = ResolveFieldToken(ctx, bfH);
+            EilPlace backingPlace = isStatic
+                ? EilPlace.Global(fTok)
+                : EilPlace.Var(0, EilPlaceProj.DerefRef(), EilPlaceProj.Field(fTok));
+            if (isSetter)
+            {
+                uint valSlot = isStatic ? 0u : 1u;
+                EmitAssignWithLifecycle(state, curBb, backingPlace, state.ReadPlace(EilPlace.Var(valSlot), prop.Type), prop.Type);
+                EmitUnitReturn(state, curBb);
+            }
+            else
+            {
+                state.Body.EmitRet(curBb, state.ReadPlace(backingPlace, prop.Type));
+            }
+            FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets, propLocalNames);
+            return;
+        }
 
         state.PushScope();
         bool terminated = LowerFunctionBody(state, ref curBb, accessor.Body);
@@ -322,7 +360,7 @@ internal sealed partial class IlLowerer
             state.PopScopeOnly();
         }
 
-        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets);
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets, propLocalNames);
     }
 
     private static void LowerModuleInit(
@@ -340,16 +378,27 @@ internal sealed partial class IlLowerer
         var body = new EilBodyBuilder(0, (ushort)locals.Count, EilBodyFlags.None);
         var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
         var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
+        var tupleVarSlotsBySyntax = new Dictionary<VariableDeclaration, List<uint>>();
         var varTypes = new Dictionary<uint, TypeRef>();
 
         uint firstLocalVar = locals.Count > 0 ? (uint)b.LocalVarDefs.Count : EishoFormat.NoneIndex;
+        var modLocalNames = locals.Count > 0 ? new List<string?>(locals.Count) : null;
         for (int i = 0; i < locals.Count; i++)
         {
             uint slot = (uint)i;
             var ls = locals[i];
             varSlots[ls.Name.Text] = slot;
-            varByHandle[ResolutionContext.GetHandle(ls)] = slot;
+            varByHandle[res.MakeHandle(SymbolKind.Variable, i)] = slot;
             varTypes[slot] = ls.Type;
+            if (ls.Syntax is { } lDecl)
+            {
+                varSlotsBySyntax[lDecl] = slot;
+                if (!tupleVarSlotsBySyntax.TryGetValue(lDecl, out var slotList))
+                    tupleVarSlotsBySyntax[lDecl] = slotList = [];
+                slotList.Add(slot);
+            }
+            modLocalNames!.Add(ls.Name.Text);
             b.LocalVarDefs.Add(new LocalVarDefRow
             {
                 TypeBlob = ls.Type.IsResolved ? MetadataLowerer.EncodeType(ctx, ls.Type, isMethod: false) : 0,
@@ -358,20 +407,22 @@ internal sealed partial class IlLowerer
         }
 
         uint curBb = body.DefineBlock();
-        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric: false);
-        for (int i = 0; i < locals.Count; i++)
-            body.EmitVarLive(curBb, (uint)i);
-
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric: false)
+        {
+            LocalVarSlotsBySyntax = varSlotsBySyntax,
+            TupleVarSlotsBySyntax = tupleVarSlotsBySyntax
+        };
         state.PushScope();
 
         // Initialize non-generic static fields with initializers (e.g., Console.stdinBacking / outBacking) in declaration order.
-        foreach (var f in res.FieldSymbols)
+        for (int fi = 0; fi < res.FieldSymbols.Count; fi++)
         {
+            var f = res.FieldSymbols[fi];
             if (!f.Flags.HasFlag(VariableFlags.Static) || f.Syntax?.Declarator.Initializer is not { } fInit)
                 continue;
             if (f.Parent is { } fp && res.GetTypeSymbol(fp) is { GenericParameters.Count: > 0 })
                 continue;
-            var fHandle = ResolutionContext.GetHandle(f);
+            var fHandle = res.MakeHandle(TableId.FieldDef, fi);
             if (!ctx.SymbolTokens.TryGetValue(fHandle, out var fTok))
                 continue;
 
@@ -396,14 +447,30 @@ internal sealed partial class IlLowerer
         }
 
         // Initialize any non-const global variables with dynamic initializers next.
-        foreach (var g in res.GlobalVariableSymbols)
+        for (int gi = 0; gi < res.GlobalVariableSymbols.Count; gi++)
         {
+            var g = res.GlobalVariableSymbols[gi];
             if (g.Syntax?.Declarator.Initializer is { } init &&
-                ctx.SymbolTokens.TryGetValue(ResolutionContext.GetHandle(g), out var gTok))
+                ctx.SymbolTokens.TryGetValue(res.MakeHandle(TableId.GlobalDef, gi), out var gTok))
             {
                 var val = LowerExpr(state, ref curBb, init.Initializer);
-                if (!body.IsBlockTerminated(curBb))
-                    body.EmitAssignInit(curBb, EilPlace.Global(gTok), val);
+                if (body.IsBlockTerminated(curBb))
+                    break;
+
+                // Wrap concrete reference into dyn Trait fat pointer when a global has trait-ref type (e.g., Writer mut& = Stdout).
+                if (TryUnwrapTraitTarget(res, g.Type, out var traitHandle) &&
+                    TryResolveConcreteTypeOfExpr(res, init.Initializer, out var concreteHandle))
+                {
+                    var traitTok = MetadataLowerer.GetOrCreateTypeToken(ctx, traitHandle);
+                    var concreteTok = MetadataLowerer.GetOrCreateTypeToken(ctx, concreteHandle);
+                    if (!traitTok.IsNull && !concreteTok.IsNull)
+                    {
+                        uint dynTmp = state.AllocTemp(curBb, g.Type);
+                        body.EmitDynMake(curBb, EilPlace.Var(dynTmp), val, concreteTok, traitTok);
+                        val = EilOperand.MoveVar(dynTmp);
+                    }
+                }
+                body.EmitAssignInit(curBb, EilPlace.Global(gTok), val);
             }
         }
 
@@ -430,7 +497,7 @@ internal sealed partial class IlLowerer
             state.PopScopeOnly();
         }
 
-        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric: false, state.PendingClauses, pendingOpenOffsets);
+        FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric: false, state.PendingClauses, pendingOpenOffsets, modLocalNames);
     }
 
     private static bool TryUnwrapTraitTarget(ResolutionContext res, TypeRef type, out SymbolHandle traitHandle)
@@ -438,7 +505,7 @@ internal sealed partial class IlLowerer
         traitHandle = default;
         var cur = type;
         if (cur.SpecialType is ReferenceSemanticType r) cur = r.ElementType;
-        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: Maho.Resolution.TypeKind.Trait })
+        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: TypeKind.Trait })
         {
             traitHandle = h;
             return true;
@@ -450,13 +517,24 @@ internal sealed partial class IlLowerer
     {
         concreteHandle = default;
         TypeRef? ty = null;
-        if (res.ResolvedTree.TryGetReference(expr, out var rh) && res.GetFieldSymbol(rh) is { } fs)
-            ty = fs.Type;
+        if (expr is UnaryExpression u && u.OperatorToken.Kind == Maho.Syntax.TokenKind.Ampersand)
+            expr = u.Operand;
+        if (res.ResolvedTree.TryGetReference(expr, out var rh))
+        {
+            if (res.GetFieldSymbol(rh) is { } fs)
+                ty = fs.Type;
+            else if (res.GetGlobalVariableSymbol(rh) is { } gs)
+                ty = gs.Type;
+        }
+        else
+        {
+            ty = res.GetExpressionType(expr);
+        }
         if (ty is not { IsResolved: true } t)
             return false;
         var cur = t;
         if (cur.SpecialType is ReferenceSemanticType r) cur = r.ElementType;
-        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: not Maho.Resolution.TypeKind.Trait })
+        if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: not TypeKind.Trait })
         {
             concreteHandle = h;
             return true;
@@ -471,9 +549,12 @@ internal sealed partial class IlLowerer
         uint firstLocalVar,
         bool isOpenGeneric,
         List<PendingExceptionClause> pendingClauses,
-        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets,
+        IReadOnlyList<string?>? localNames = null)
     {
         var b = ctx.Builder;
+        if (pendingClauses.Count == 0)
+            body.SimplifyTrampolineBlocks();
         byte[] bytecode = body.ToBytes();
         var (relOffset, length) = isOpenGeneric
             ? b.Il.AppendOpenGeneric(bytecode)
@@ -523,6 +604,31 @@ internal sealed partial class IlLowerer
         if (isOpenGeneric)
             pendingOpenOffsets.Add((bodyRowIndex, relOffset));
 
+        if (localNames is { Count: > 0 })
+        {
+            var offsets = new uint[localNames.Count];
+            bool anyNamed = false;
+            for (int i = 0; i < localNames.Count; i++)
+            {
+                string? name = localNames[i];
+                if (IsUnsynthesizedLocalName(name))
+                {
+                    offsets[i] = b.Strings.Add(name!);
+                    anyNamed = true;
+                }
+            }
+            if (anyNamed)
+            {
+                b.LocalScopes.Add(new LocalScopeRow
+                {
+                    FuncBodyRow = bodyRowIndex,
+                    StartIl = 0,
+                    EndIl = length,
+                    NamesBlob = b.Blobs.Add(EilLocalNamesCodec.Encode(offsets))
+                });
+            }
+        }
+
         int funcRowIdx = (int)funcTok.Row;
         if (funcRowIdx >= 0 && funcRowIdx < b.FuncDefs.Count)
         {
@@ -544,6 +650,25 @@ internal sealed partial class IlLowerer
         uint HandlerBb,
         uint HandlerEndBb,
         MetaToken CatchTypeToken);
+
+    private static Dictionary<string, bool>? BuildLocalDefines(LoweringContext ctx, SyntaxNode node)
+    {
+        var source = node.GetSource();
+        if (source is null)
+            return null;
+        foreach (var tree in ctx.Resolution.SyntaxTrees)
+        {
+            if (tree.Root is not CompilationUnit unit || unit.Defines.Count == 0)
+                continue;
+            if (!ReferenceEquals(tree.Root.GetSource(), source))
+                continue;
+            var map = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var def in unit.Defines)
+                map[def.Name.Value] = !def.IsUndef;
+            return map;
+        }
+        return null;
+    }
 
     /// <summary>Per-function mutable lowering state tracking variable slots, temps, scopes, labels, and unwind drops.</summary>
     internal sealed class LowerState(
@@ -570,8 +695,17 @@ internal sealed partial class IlLowerer
         public Stack<(uint ContinueBb, uint BreakBb, int ScopeDepth)> Loops { get; } = new();
         public List<PendingExceptionClause> PendingClauses { get; } = [];
         public DropUnwindBuilder DropUnwind { get; } = new();
+        public Dictionary<uint, uint> DropFlagByVar { get; } = [];
         public List<ScopeFrame> Scopes { get; } = [];
         public int LambdaCounter { get; set; }
+        public Dictionary<string, bool>? LocalDefines { get; init; }
+        public Dictionary<VariableDeclaration, uint>? LocalVarSlotsBySyntax { get; init; }
+        public Dictionary<VariableDeclaration, List<uint>>? TupleVarSlotsBySyntax { get; init; }
+        public Dictionary<uint, GeneratorLoweringInfo> GeneratorVarSlots { get; } = [];
+        public Dictionary<uint, IReadOnlyList<TypeRef>?> GeneratorVarTypeArgs { get; } = [];
+        public GeneratorLoweringState? Generator { get; set; }
+        public int TryDepth { get; set; }
+        public TypeRef CurrentReturnType { get; init; } = TypeRef.Unresolved;
 
         /// <summary>Allocates a declared/persistent local variable slot (<c>$N</c>) and emits <c>var.live</c>.</summary>
         public uint AllocLocal(uint bb, TypeRef? type = null)
@@ -618,53 +752,75 @@ internal sealed partial class IlLowerer
             return EilOperand.Copy(place);
         }
 
+        /// <summary>Clears the drop flag of a local variable when its value is moved out.</summary>
+        public void MarkMoved(uint bb, EilOperand op)
+        {
+            if (op.Kind is EilOperandKind.Move or EilOperandKind.CopyOrMove &&
+                op.Place.RootKind == EilPlaceRootKind.Var &&
+                (op.Place.Projections is null || op.Place.Projections.Length == 0) &&
+                DropFlagByVar.TryGetValue(op.Place.VarIndex, out uint df))
+            {
+                Body.EmitDropFlagSet(bb, df, isLive: false);
+            }
+        }
+
         /// <summary>Pushes a new lexical scope frame for tracking borrows and drops.</summary>
         public void PushScope() => Scopes.Add(new ScopeFrame());
         /// <summary>Pops the top lexical scope frame without emitting drops (caller already emitted them).</summary>
         public void PopScopeOnly() { if (Scopes.Count > 0) Scopes.RemoveAt(Scopes.Count - 1); }
     }
 
-    private static MetaToken GetOrCreateEmptyTupleTypeInst(LoweringContext ctx, MetaToken tupleTypeDefToken)
-    {
-        var b = ctx.Builder;
-        string mangled = EilMangler.Mangle(["Std", "Tuple"], []);
-        ulong instHash = EilMangler.ComputeInstHash(mangled);
-        uint mangledOff = b.Strings.Add(mangled);
-
-        for (int i = 0; i < b.TypeInsts.Count; i++)
-        {
-            var existing = b.TypeInsts[i];
-            if (existing.InstHash == instHash &&
-                existing.GenericType == tupleTypeDefToken &&
-                existing.MangledNameStr == mangledOff)
-            {
-                return MetaToken.Make(TableId.TypeInst, (uint)i);
-            }
-        }
-
-        return b.TypeInsts.Add(new TypeInstRow
-        {
-            GenericType = tupleTypeDefToken,
-            GenericArgsBlob = 0,
-            MangledNameStr = mangledOff,
-            Flags = TypeInstFlags.IsFullySpecialized | TypeInstFlags.IsComdat | TypeInstFlags.IsCopy | TypeInstFlags.IsTriviallyDrop,
-            InstHash = instHash,
-            LayoutRow = EishoFormat.NoneIndex,
-            VTableRow = EishoFormat.NoneIndex,
-            FirstFieldInst = (uint)b.FieldInsts.Count,
-            FirstMethodInst = (uint)b.FuncInsts.Count,
-            FirstConformance = (uint)b.TraitConformances.Count,
-            FirstNestedInst = (uint)b.TypeInsts.Count
-        });
-    }
-
     private static MetaToken GetUnitTypeToken(LoweringContext ctx)
-        => !ctx.EmptyTupleTypeInstToken.IsNull ? ctx.EmptyTupleTypeInstToken : ctx.TupleTypeDefToken;
+    {
+        if (!ctx.UnitTypeSpecToken.IsNull)
+            return ctx.UnitTypeSpecToken;
+        if (ctx.TupleTypeDefToken.IsNull)
+            return MetaToken.Null;
+        var tok = MetadataLowerer.GetOrCreateTypeSpec(ctx, TypeRef.EmptyTuple, isMethod: false);
+        ctx.UnitTypeSpecToken = tok;
+        return tok;
+    }
 
     private static bool IsOwnerGeneric(ResolutionContext res, SymbolHandle? owner)
         => owner is { } h && (
             res.GetTypeSymbol(h) is { GenericParameters.Count: > 0 } ||
             res.GetExtensionSymbol(h) is { GenericParameters.Count: > 0 });
+
+    internal static void LowerLocalsForGenerator(LowerState s, ref uint bb, IReadOnlyList<Local> locals)
+    {
+        foreach (var local in locals)
+        {
+            if (local is LocalStatement stmt && (LowerStatement(s, ref bb, stmt) || s.Body.IsBlockTerminated(bb)))
+                return;
+        }
+    }
+
+    internal static bool LowerStatementForGenerator(LowerState s, ref uint bb, LocalStatement stmt)
+        => LowerStatement(s, ref bb, stmt);
+
+    private static bool IsUnsynthesizedLocalName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+        if (name[0] is '<' or '$')
+            return false;
+        if (name.StartsWith("__init_", StringComparison.Ordinal) ||
+            name.StartsWith("__drop", StringComparison.Ordinal) ||
+            name.StartsWith("__tmp", StringComparison.Ordinal) ||
+            name.StartsWith("__gen", StringComparison.Ordinal))
+            return false;
+        return name.IndexOf('$') < 0;
+    }
+
+    internal static void FinalizeBodyForGenerator(
+        LoweringContext ctx,
+        MetaToken funcTok,
+        EilBodyBuilder body,
+        uint firstLocalVar,
+        bool isOpenGeneric,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets,
+        IReadOnlyList<string?>? localNames = null)
+        => FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, [], pendingOpenOffsets, localNames);
 
     private static void EmitUnitReturn(LowerState s, uint bb)
     {
@@ -672,7 +828,7 @@ internal sealed partial class IlLowerer
         if (!unitTok.IsNull)
         {
             uint u = s.AllocTemp(bb);
-            s.Body.EmitAggStruct(bb, EilPlace.Var(u), unitTok, []);
+            s.Body.EmitAggTuple(bb, EilPlace.Var(u), unitTok, []);
             s.Body.EmitRet(bb, EilOperand.MoveVar(u));
         }
         else

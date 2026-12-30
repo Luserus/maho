@@ -1,3 +1,3 @@
 namespace Maho.Syntax;
 
-internal abstract class TypeConstraint : SyntaxNode;
+internal abstract class TypeConstraint : CompositeSyntaxNode;

@@ -6,7 +6,7 @@ using System.Numerics;
 using Maho.Diagnostics;
 using Maho.Resolution;
 using Maho.Syntax;
-using ResolutionTypeKind = Maho.Resolution.TypeKind;
+using ResolutionTypeKind = EishoCodec.TypeKind;
 
 namespace Maho.Metadata;
 
@@ -75,8 +75,8 @@ internal static class MetadataContextBuilder
         }
 
         // Track metadata types by full qualified name so fields/params/conformances can cross-reference them cleanly.
-        var localTypesByKey = new Dictionary<string, TypeSymbol>(StringComparer.Ordinal);
-        var pendingTypes = new List<(MetadataTypeDescriptor Desc, TypeSymbol Symbol, Scope OwnerScope)>();
+        var localTypesByKey = new Dictionary<string, SymbolEntry>(StringComparer.Ordinal);
+        var pendingTypes = new List<(MetadataTypeDescriptor Desc, SymbolHandle Handle, TypeSymbol Symbol, Scope OwnerScope)>();
 
         // 1. Pre-declare namespaces and nominal type headers
         foreach (var typeDesc in table.Types)
@@ -84,9 +84,8 @@ internal static class MetadataContextBuilder
             var nsNode = GetOrDeclareNamespace(context.GlobalNamespace, typeDesc.NamespacePath);
             int arity = typeDesc.GenericParameters?.Count ?? 0;
             var typeKind = MapTypeKind(typeDesc.TypeKind);
-            var typeSym = context.CreateTypeSymbol(context.GlobalScope, new SymbolPart(typeDesc.Name, arity), typeKind, nsNode, syntax: null);
+            var typeSym = context.CreateTypeSymbol(context.GlobalScope, new SymbolPart(typeDesc.Name, arity), typeKind, nsNode, syntax: null, out var typeHandle);
             typeSym.Flags = MapTypeFlags(typeDesc.Modifiers);
-            var typeHandle = ResolutionContext.GetHandle(typeSym);
             var typeScope = context.CreateScope(context.GlobalScope);
             typeScope.OwnerSymbol = typeHandle;
             context.GlobalScope.ChildScopes[typeHandle] = typeScope;
@@ -96,13 +95,14 @@ internal static class MetadataContextBuilder
                 var gpHandles = new List<SymbolHandle>(gps.Count);
                 foreach (var gpDesc in gps)
                 {
-                    var gpSym = context.CreateGenericParameterSymbol(
+                    context.CreateGenericParameterSymbol(
                         typeScope,
                         new SymbolPart(gpDesc.Name),
                         typeSym,
                         MapGenericKind(gpDesc.Kind),
-                        gpDesc.IsVariadic);
-                    gpHandles.Add(ResolutionContext.GetHandle(gpSym));
+                        gpDesc.IsVariadic,
+                        out var gpHandle);
+                    gpHandles.Add(gpHandle);
                 }
                 typeSym.GenericParameters = gpHandles;
             }
@@ -110,9 +110,10 @@ internal static class MetadataContextBuilder
             string key = string.IsNullOrWhiteSpace(typeDesc.NamespacePath)
                 ? typeDesc.Name
                 : $"{typeDesc.NamespacePath}.{typeDesc.Name}";
-            localTypesByKey[key] = typeSym;
-            localTypesByKey.TryAdd(typeDesc.Name, typeSym);
-            pendingTypes.Add((typeDesc, typeSym, typeScope));
+            var typeEntry = new SymbolEntry(typeHandle, typeSym);
+            localTypesByKey[key] = typeEntry;
+            localTypesByKey.TryAdd(typeDesc.Name, typeEntry);
+            pendingTypes.Add((typeDesc, typeHandle, typeSym, typeScope));
         }
 
         // 2. Hydrate aliases before resolving field/signature types so alias targets are available
@@ -120,7 +121,7 @@ internal static class MetadataContextBuilder
         foreach (var aliasDesc in table.Aliases)
         {
             var nsNode = GetOrDeclareNamespace(context.GlobalNamespace, aliasDesc.NamespacePath);
-            var aliasSym = context.CreateAliasSymbol(context.GlobalScope, new SymbolPart(aliasDesc.Name), nsNode, syntax: null);
+            var aliasSym = context.CreateAliasSymbol(context.GlobalScope, new SymbolPart(aliasDesc.Name), nsNode, syntax: null, out _);
             aliasSym.Flags = (ulong)(aliasDesc.IsPublic ? TypeFlags.Public : TypeFlags.Internal);
             pendingAliases.Add((aliasDesc, aliasSym));
         }
@@ -129,10 +130,8 @@ internal static class MetadataContextBuilder
             aliasSym.Target = ResolveTypeName(aliasDesc.TargetTypeName, context, localTypesByKey, TypeScopeForResolve(null));
 
         // 3. Populate type base types, fields, and methods
-        foreach (var (typeDesc, typeSym, typeScope) in pendingTypes)
+        foreach (var (typeDesc, typeHandle, typeSym, typeScope) in pendingTypes)
         {
-            var typeHandle = ResolutionContext.GetHandle(typeSym);
-
             if (typeDesc.BaseTypeNames is { Count: > 0 } baseNames)
             {
                 foreach (string baseName in baseNames)
@@ -149,13 +148,13 @@ internal static class MetadataContextBuilder
                 {
                     foreach (var fieldDesc in fields)
                     {
-                        var fieldSym = context.CreateFieldSymbol(typeScope, new SymbolPart(fieldDesc.Name), typeHandle, syntax: null);
+                        var fieldSym = context.CreateFieldSymbol(typeScope, new SymbolPart(fieldDesc.Name), typeHandle, syntax: null, out var fieldHandle);
                         fieldSym.Flags = MapVariableFlags(fieldDesc.Modifiers);
                         fieldSym.DirectAccessibility = MapVarAccessibility(fieldDesc.Modifiers, isTopLevel: false);
                         fieldSym.ExtensionAccessibility = fieldSym.DirectAccessibility;
                         fieldSym.IsVariadicPack = fieldDesc.IsVariadicPack;
                         fieldSym.Type = ResolveTypeName(fieldDesc.TypeName, context, localTypesByKey, typeScope);
-                        productSym.Fields.Add(ResolutionContext.GetHandle(fieldSym));
+                        productSym.Fields.Add(fieldHandle);
                     }
                 }
 
@@ -164,11 +163,10 @@ internal static class MetadataContextBuilder
                     foreach (var methodDesc in methods)
                     {
                         int mArity = methodDesc.GenericParameters?.Count ?? 0;
-                        var mSym = context.CreateMemberMethodSymbol(typeScope, new SymbolPart(methodDesc.Name, mArity), typeHandle, syntax: null);
+                        var mSym = context.CreateMemberMethodSymbol(typeScope, new SymbolPart(methodDesc.Name, mArity), typeHandle, syntax: null, out var mHandle);
                         mSym.Flags = MapFunctionFlags(methodDesc.Modifiers);
                         mSym.IntrinsicSignature = methodDesc.IntrinsicSignature;
                         mSym.IntrinsicConstSignature = methodDesc.IntrinsicConstSignature;
-                        var mHandle = ResolutionContext.GetHandle(mSym);
                         var mScope = context.CreateScope(typeScope);
                         mScope.OwnerSymbol = mHandle;
                         typeScope.ChildScopes[mHandle] = mScope;
@@ -178,8 +176,8 @@ internal static class MetadataContextBuilder
                             var mgpHandles = new List<SymbolHandle>(mGps.Count);
                             foreach (var gpDesc in mGps)
                             {
-                                var gpSym = context.CreateGenericParameterSymbol(mScope, new SymbolPart(gpDesc.Name), mSym, MapGenericKind(gpDesc.Kind), gpDesc.IsVariadic);
-                                mgpHandles.Add(ResolutionContext.GetHandle(gpSym));
+                                context.CreateGenericParameterSymbol(mScope, new SymbolPart(gpDesc.Name), mSym, MapGenericKind(gpDesc.Kind), gpDesc.IsVariadic, out var gpHandle);
+                                mgpHandles.Add(gpHandle);
                             }
                             mSym.GenericParameters = mgpHandles;
                         }
@@ -188,10 +186,10 @@ internal static class MetadataContextBuilder
                         {
                             foreach (var pDesc in mParams)
                             {
-                                var pSym = context.CreateParameterSymbol(mScope, new SymbolPart(pDesc.Name), mHandle, syntax: null);
+                                var pSym = context.CreateParameterSymbol(mScope, new SymbolPart(pDesc.Name), mHandle, syntax: null, out var pHandle);
                                 pSym.Flags = MapVariableFlags(pDesc.Modifiers);
                                 pSym.Type = ResolveTypeName(pDesc.TypeName, context, localTypesByKey, mScope);
-                                mSym.Parameters.Add(ResolutionContext.GetHandle(pSym));
+                                mSym.Parameters.Add(pHandle);
                             }
                         }
 
@@ -210,11 +208,10 @@ internal static class MetadataContextBuilder
         {
             var nsNode = GetOrDeclareNamespace(context.GlobalNamespace, fnDesc.NamespacePath);
             int arity = fnDesc.GenericParameters?.Count ?? 0;
-            var fnSym = context.CreateFunctionSymbol(context.GlobalScope, new SymbolPart(fnDesc.Name, arity), nsNode, syntax: null);
+            var fnSym = context.CreateFunctionSymbol(context.GlobalScope, new SymbolPart(fnDesc.Name, arity), nsNode, syntax: null, out var fnHandle);
             fnSym.Flags = MapFunctionFlags(fnDesc.Modifiers);
             fnSym.IntrinsicSignature = fnDesc.IntrinsicSignature;
             fnSym.IntrinsicConstSignature = fnDesc.IntrinsicConstSignature;
-            var fnHandle = ResolutionContext.GetHandle(fnSym);
             var fnScope = context.CreateScope(context.GlobalScope);
             fnScope.OwnerSymbol = fnHandle;
             context.GlobalScope.ChildScopes[fnHandle] = fnScope;
@@ -224,8 +221,8 @@ internal static class MetadataContextBuilder
                 var gpHandles = new List<SymbolHandle>(gps.Count);
                 foreach (var gpDesc in gps)
                 {
-                    var gpSym = context.CreateGenericParameterSymbol(fnScope, new SymbolPart(gpDesc.Name), fnSym, MapGenericKind(gpDesc.Kind), gpDesc.IsVariadic);
-                    gpHandles.Add(ResolutionContext.GetHandle(gpSym));
+                    context.CreateGenericParameterSymbol(fnScope, new SymbolPart(gpDesc.Name), fnSym, MapGenericKind(gpDesc.Kind), gpDesc.IsVariadic, out var gpHandle);
+                    gpHandles.Add(gpHandle);
                 }
                 fnSym.GenericParameters = gpHandles;
             }
@@ -234,10 +231,10 @@ internal static class MetadataContextBuilder
             {
                 foreach (var pDesc in parameters)
                 {
-                    var pSym = context.CreateParameterSymbol(fnScope, new SymbolPart(pDesc.Name), fnHandle, syntax: null);
+                    var pSym = context.CreateParameterSymbol(fnScope, new SymbolPart(pDesc.Name), fnHandle, syntax: null, out var pHandle);
                     pSym.Flags = MapVariableFlags(pDesc.Modifiers);
                     pSym.Type = ResolveTypeName(pDesc.TypeName, context, localTypesByKey, fnScope);
-                    fnSym.Parameters.Add(ResolutionContext.GetHandle(pSym));
+                    fnSym.Parameters.Add(pHandle);
                 }
             }
 
@@ -251,7 +248,7 @@ internal static class MetadataContextBuilder
         foreach (var constDesc in table.Constants)
         {
             var nsNode = GetOrDeclareNamespace(context.GlobalNamespace, constDesc.NamespacePath);
-            var cSym = context.CreateConstantSymbol(context.GlobalScope, new SymbolPart(constDesc.Name), nsNode, syntax: null);
+            var cSym = context.CreateConstantSymbol(context.GlobalScope, new SymbolPart(constDesc.Name), nsNode, syntax: null, out _);
             cSym.Flags = MapVariableFlags(constDesc.Modifiers) | VariableFlags.Const;
             cSym.Type = ResolveTypeName(constDesc.TypeName, context, localTypesByKey, null);
             cSym.Value = ParseConstantValue(constDesc.Value);
@@ -302,7 +299,7 @@ internal static class MetadataContextBuilder
     private static TypeRef ResolveTypeName(
         string rawTypeName,
         ResolutionContext context,
-        Dictionary<string, TypeSymbol> localTypesByKey,
+        Dictionary<string, SymbolEntry> localTypesByKey,
         Scope? lookupScope)
     {
         string trimmed = rawTypeName.Trim();
@@ -325,10 +322,10 @@ internal static class MetadataContextBuilder
         if (lookupScope is not null)
         {
             var genericParamMatches = lookupScope.GetSymbols(new SymbolPart(trimmed));
-            foreach (var sym in genericParamMatches)
+            foreach (var entry in genericParamMatches)
             {
-                if (sym is GenericParameterSymbol)
-                    return TypeRef.Resolved(ResolutionContext.GetHandle(sym));
+                if (entry.Symbol is GenericParameterSymbol)
+                    return TypeRef.Resolved(entry.Handle);
             }
         }
 
@@ -346,19 +343,19 @@ internal static class MetadataContextBuilder
             }
         }
 
-        if (localTypesByKey.TryGetValue(trimmed, out var localSym))
-            return TypeRef.Resolved(ResolutionContext.GetHandle(localSym));
+        if (localTypesByKey.TryGetValue(trimmed, out var localEntry))
+            return TypeRef.Resolved(localEntry.Handle);
 
         foreach (var mod in context.GetAllModules())
         {
-            if (TryFindTypeInNamespace(mod.GlobalNamespace, trimmed, mod.ProjectId, out var sym))
-                return TypeRef.Resolved(ResolutionContext.GetHandle(sym));
+            if (TryFindTypeInNamespace(mod.GlobalNamespace, trimmed, mod.ProjectId, out var symHandle))
+                return TypeRef.Resolved(symHandle);
         }
 
         return TypeRef.Error;
     }
 
-    private static bool TryFindTypeInNamespace(NamespaceTrieNode root, string dottedName, int projectId, out Symbol symbol)
+    private static bool TryFindTypeInNamespace(NamespaceTrieNode root, string dottedName, int projectId, out SymbolHandle handle)
     {
         string[] parts = dottedName.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var curr = root;
@@ -366,7 +363,7 @@ internal static class MetadataContextBuilder
         {
             if (!curr.Next.TryGetValue(new SymbolPart(parts[i]), out var next))
             {
-                symbol = null!;
+                handle = default;
                 return false;
             }
             curr = next;
@@ -376,15 +373,15 @@ internal static class MetadataContextBuilder
         {
             foreach (var m in matches)
             {
-                if (m.ProjectId == projectId && ResolutionContext.IsTypeSymbol(m))
+                if (m.Handle.ProjectId == projectId && ResolutionContext.IsTypeSymbol(m.Symbol))
                 {
-                    symbol = m;
+                    handle = m.Handle;
                     return true;
                 }
             }
         }
 
-        symbol = null!;
+        handle = default;
         return false;
     }
 

@@ -4,14 +4,16 @@ namespace Maho.Resolution.Layout;
 
 /// <summary>
 /// Computes C3 superclass linearization for multiple-inheritance hierarchies,
-/// guaranteeing monotonicity and strictly deduplicating diamond bases in DAG order.
+/// guaranteeing monotonicity for non-trait bases while appending deduplicated
+/// transitive traits without imposing C3 ordering constraints on them.
 /// </summary>
 internal static class C3Linearizer
 {
     /// <summary>
-    /// Computes the C3 linearization list for the given type handle.
-    /// The resulting list starts with the type itself, followed by all direct and transitive bases in C3 order.
-    /// Returns true if successful, or false if a cycle or linearization conflict was detected.
+    /// Computes the linearization list for the given type handle.
+    /// The resulting list starts with the type itself, followed by non-trait bases in C3 order
+    /// and then deduplicated direct/transitive traits in declaration order.
+    /// Returns true if successful, or false if a cycle or non-trait linearization conflict was detected.
     /// </summary>
     public static bool TryLinearize(
         SymbolHandle typeHandle,
@@ -33,7 +35,6 @@ internal static class C3Linearizer
         IReadOnlyList<TypeRef>? directBases = sym switch
         {
             TypeSymbol ts => ts.BaseTypes,
-            NestedTypeSymbol nts => nts.BaseTypes,
             _ => null
         };
 
@@ -43,41 +44,87 @@ internal static class C3Linearizer
             return true;
         }
 
-        var directHandles = new List<SymbolHandle>();
+        bool ownerIsTrait = sym is TypeSymbol { TypeKind: TypeKind.Trait };
+        var directNonTraitHandles = new List<SymbolHandle>();
+        var nonTraitLinearizations = new List<List<SymbolHandle>>();
         var seenDirectHandles = new HashSet<SymbolHandle>();
-        var baseLinearizations = new List<List<SymbolHandle>>();
+        var collectedTraits = new List<SymbolHandle>();
+        var seenTraits = new HashSet<SymbolHandle>();
+
+        void AddTrait(SymbolHandle h)
+        {
+            if (seenTraits.Add(h))
+                collectedTraits.Add(h);
+        }
 
         foreach (var b in directBases)
         {
-            if (b.Handle is { } bh)
-            {
-                var unwrappedBh = context.UnwrapAlias(bh);
-                if (!seenDirectHandles.Add(unwrappedBh))
-                    continue;
+            if (b.Handle is not { } bh)
+                continue;
 
-                if (!TryLinearize(unwrappedBh, context, out var bLin, activeCycleDetect))
+            var unwrappedBh = context.UnwrapAlias(bh);
+            if (!seenDirectHandles.Add(unwrappedBh))
+                continue;
+
+            if (!TryLinearize(unwrappedBh, context, out var bLin, activeCycleDetect))
+            {
+                activeCycleDetect.Remove(typeHandle);
+                return false;
+            }
+
+            bool baseIsTrait = context.GetTypeSymbol(unwrappedBh) is { TypeKind: TypeKind.Trait };
+            if (ownerIsTrait || baseIsTrait)
+            {
+                // Traits are unordered capabilities: preserve cycle checks and transitive membership
+                // without imposing C3 merge ordering conflicts on trait lists.
+                foreach (var item in bLin)
                 {
-                    activeCycleDetect.Remove(typeHandle);
-                    return false;
+                    if (item != typeHandle)
+                        AddTrait(item);
                 }
-                baseLinearizations.Add([.. bLin]);
-                directHandles.Add(unwrappedBh);
+            }
+            else
+            {
+                var nonTraitLin = new List<SymbolHandle>(bLin.Count);
+                foreach (var item in bLin)
+                {
+                    if (context.GetTypeSymbol(item) is { TypeKind: TypeKind.Trait })
+                        AddTrait(item);
+                    else
+                        nonTraitLin.Add(item);
+                }
+                nonTraitLinearizations.Add(nonTraitLin);
+                directNonTraitHandles.Add(unwrappedBh);
             }
         }
 
         activeCycleDetect.Remove(typeHandle);
 
-        // Merge: L(C) = [C] + merge(L(B1), L(B2), ..., [B1, B2, ...])
-        var inputLists = new List<List<SymbolHandle>>(baseLinearizations)
+        if (nonTraitLinearizations.Count > 0)
         {
-            new List<SymbolHandle>(directHandles)
-        };
+            // Merge non-trait bases strictly: L(C) = [C] + merge(L(B1), L(B2), ..., [B1, B2, ...])
+            var inputLists = new List<List<SymbolHandle>>(nonTraitLinearizations)
+            {
+                new List<SymbolHandle>(directNonTraitHandles)
+            };
 
-        var merged = Merge(inputLists);
-        if (merged is null)
-            return false;
+            var merged = Merge(inputLists);
+            if (merged is null)
+                return false;
 
-        linearization.AddRange(merged);
+            linearization.AddRange(merged);
+        }
+
+        if (collectedTraits.Count > 0)
+        {
+            var seenInOut = new HashSet<SymbolHandle>(linearization);
+            foreach (var tr in collectedTraits)
+            {
+                if (seenInOut.Add(tr))
+                    linearization.Add(tr);
+            }
+        }
+
         return true;
     }
 

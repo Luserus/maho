@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace Maho.Syntax;
 
-internal sealed class VariableDeclarator : SyntaxNode
+internal sealed class VariableDeclarator : CompositeSyntaxNode
 {
     public NamedSyntax Identifier { get; }
     public IReadOnlyList<Token>? Ellipsis { get; }

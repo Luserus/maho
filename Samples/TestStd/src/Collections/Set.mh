@@ -1,0 +1,45 @@
+using Std.Memory;
+
+namespace Std.Collections;
+
+// Hash set of unique values backed by <see cref="Dict{K, V, A}"/>.
+public struct Set<T, A = GlobalAllocator> where T : Hashable, Equatable<T>, Struct, Sized where A : Allocator, Struct
+{
+    internal map: Dict<T, UInt8, A>;
+
+    public Length: NUInt { get { return this->map.Length; } }
+    public IsEmpty: Bool { get { return this->map.IsEmpty; } }
+
+    public func Add(this mut&, item: T) -> ()
+    {
+        this->map.Insert(item, 1);
+    }
+
+    public func Contains(this&, item: T&) -> Bool => this->map.ContainsKey(item);
+
+    public func Clear(this mut&) -> () => this->map.Clear();
+}
+
+public extension<T, A> Set<T, A> : Constructor<> where T : Hashable, Equatable<T>, Struct, Sized where A : Allocator, Constructor<>, Struct
+{
+    func Constructor.Init(this mut&) -> ()
+    {
+        this->map = new Dict<T, UInt8, A>();
+    }
+}
+
+public extension<T, A> Set<T, A> : Iterable<T&, OccupiedIter<T>>
+    where T : Hashable, Equatable<T>, Struct, Sized
+    where A : Allocator, Struct
+{
+    func Iterable.Iterate(this&) -> OccupiedIter<T>
+    {
+        return this.map.Keys();
+    }
+
+    public func Iter(this&) -> OccupiedIter<T>
+    {
+        return this.map.Keys();
+    }
+}
+

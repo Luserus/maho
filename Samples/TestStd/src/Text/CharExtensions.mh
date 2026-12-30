@@ -1,0 +1,234 @@
+using Std.Memory;
+
+namespace Std;
+
+// Inherent Unicode scalar classification, digit conversion, and UTF-8 codec extensions for Char.
+// Placed in namespace Std so Std.* modules get Char methods without importing unrelated Std.Text symbols.
+public extension Char
+{
+    public func FromUInt32(codepoint: UInt32) -> Char?
+    {
+        if (codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF))
+            return <Char?>.None;
+        return <Char?>.Some(codepoint as Char);
+    }
+
+    public unsafeonly func FromUInt32Unchecked(codepoint: UInt32) -> Char
+    {
+        return codepoint as Char;
+    }
+
+    public func IsAscii(this) -> Bool => (this as UInt32) <= 0x7F;
+
+    public func IsAsciiDigit(this) -> Bool => this >= '0' && this <= '9';
+
+    public func IsAsciiHexDigit(this) -> Bool =>
+        this.IsAsciiDigit() || (this >= 'A' && this <= 'F') || (this >= 'a' && this <= 'f');
+
+    public func IsAsciiUpper(this) -> Bool => this >= 'A' && this <= 'Z';
+
+    public func IsAsciiLower(this) -> Bool => this >= 'a' && this <= 'z';
+
+    public func IsAsciiLetter(this) -> Bool => this.IsAsciiUpper() || this.IsAsciiLower();
+
+    public func IsAsciiAlphaNumeric(this) -> Bool => this.IsAsciiLetter() || this.IsAsciiDigit();
+
+    public func IsAsciiWhitespace(this) -> Bool
+    {
+        let c: UInt32 = this as UInt32;
+        return this == ' ' || this == '\t' || this == '\n' || this == '\r' || c == 0x0B || c == 0x0C;
+    }
+
+    public func IsAsciiPunctuation(this) -> Bool
+    {
+        let c: UInt32 = this as UInt32;
+        return (c >= 0x21 && c <= 0x2F)
+            || (c >= 0x3A && c <= 0x40)
+            || (c >= 0x5B && c <= 0x60)
+            || (c >= 0x7B && c <= 0x7E);
+    }
+
+    public func IsAsciiGraphic(this) -> Bool
+    {
+        let c: UInt32 = this as UInt32;
+        return c >= 0x21 && c <= 0x7E;
+    }
+
+    public func IsControl(this) -> Bool
+    {
+        let c: UInt32 = this as UInt32;
+        return c <= 0x1F || (c >= 0x7F && c <= 0x9F);
+    }
+
+    public func ToAsciiLower(this) -> Char
+    {
+        if (this.IsAsciiUpper())
+            return ((this as UInt32) + 32) as Char;
+        return this;
+    }
+
+    public func ToAsciiUpper(this) -> Char
+    {
+        if (this.IsAsciiLower())
+            return ((this as UInt32) - 32) as Char;
+        return this;
+    }
+
+    public func ToDigit(this, radix: UInt32) -> UInt32?
+    {
+        if (radix < 2 || radix > 36)
+            return <UInt32?>.None;
+
+        let mut val: UInt32 = radix;
+        if (this.IsAsciiDigit())
+        {
+            val = (this as UInt32) - ('0' as UInt32);
+        }
+        else if (this.IsAsciiUpper())
+        {
+            val = ((this as UInt32) - ('A' as UInt32)) + 10;
+        }
+        else if (this.IsAsciiLower())
+        {
+            val = ((this as UInt32) - ('a' as UInt32)) + 10;
+        }
+
+        if (val >= radix)
+            return <UInt32?>.None;
+        return <UInt32?>.Some(val);
+    }
+
+    public func IsWhitespace(this) -> Bool
+    {
+        if (this.IsAscii())
+            return this.IsAsciiWhitespace();
+        // Common Unicode Zs/Zl/Zp whitespace code points (NEL, NBSP, U+1680, U+2000..U+200A, U+2028..U+2029, U+202F, U+205F, U+3000)
+        let c: UInt32 = this as UInt32;
+        return c == 0x0085 || c == 0x00A0 || c == 0x1680
+            || (c >= 0x2000 && c <= 0x200A)
+            || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+    }
+
+    public func IsLetter(this) -> Bool
+    {
+        if (this.IsAscii())
+            return this.IsAsciiLetter();
+        // Basic non-ASCII Latin-1 letters (excluding multiplication/division signs) and Latin Extended.
+        let c: UInt32 = this as UInt32;
+        return (c >= 0x00C0 && c <= 0x00D6)
+            || (c >= 0x00D8 && c <= 0x00F6)
+            || (c >= 0x00F8 && c <= 0x024F);
+    }
+
+    public func IsDigit(this) -> Bool => this.IsAsciiDigit();
+
+    public func IsIdentifierStart(this) -> Bool => this == '_' || this.IsLetter();
+
+    public func IsIdentifierContinue(this) -> Bool => this == '_' || this.IsLetter() || this.IsDigit();
+
+    public func Utf8Length(this) -> NUInt
+    {
+        let cp: UInt32 = this as UInt32;
+        if (cp <= 0x7F) { return 1; }
+        if (cp <= 0x7FF) { return 2; }
+        if (cp <= 0xFFFF) { return 3; }
+        return 4;
+    }
+
+    public func EncodeUtf8(this, dst: UInt8[] mut&) -> NUInt?
+    {
+        let cp: UInt32 = this as UInt32;
+        let needed: NUInt = this.Utf8Length();
+        if (dst.Length < needed)
+            return <NUInt?>.None;
+
+        if (needed == 1)
+        {
+            SliceWriteUninit::<UInt8>(dst, 0, cp as UInt8);
+            return <NUInt?>.Some(1);
+        }
+        if (needed == 2)
+        {
+            SliceWriteUninit::<UInt8>(dst, 0, (0xC0 | (cp >> 6)) as UInt8);
+            SliceWriteUninit::<UInt8>(dst, 1, (0x80 | (cp & 0x3F)) as UInt8);
+            return <NUInt?>.Some(2);
+        }
+        if (needed == 3)
+        {
+            SliceWriteUninit::<UInt8>(dst, 0, (0xE0 | (cp >> 12)) as UInt8);
+            SliceWriteUninit::<UInt8>(dst, 1, (0x80 | ((cp >> 6) & 0x3F)) as UInt8);
+            SliceWriteUninit::<UInt8>(dst, 2, (0x80 | (cp & 0x3F)) as UInt8);
+            return <NUInt?>.Some(3);
+        }
+
+        SliceWriteUninit::<UInt8>(dst, 0, (0xF0 | (cp >> 18)) as UInt8);
+        SliceWriteUninit::<UInt8>(dst, 1, (0x80 | ((cp >> 12) & 0x3F)) as UInt8);
+        SliceWriteUninit::<UInt8>(dst, 2, (0x80 | ((cp >> 6) & 0x3F)) as UInt8);
+        SliceWriteUninit::<UInt8>(dst, 3, (0x80 | (cp & 0x3F)) as UInt8);
+        return <NUInt?>.Some(4);
+    }
+
+    public func DecodeUtf8At(bytes: UInt8[]&, index: NUInt, outNextIndex: NUInt mut&) -> Char?
+    {
+        let len: NUInt = bytes.Length;
+        if (index >= len)
+            return <Char?>.None;
+
+        let b0: UInt32 = bytes[index] as UInt32;
+        if (b0 <= 0x7F)
+        {
+            *outNextIndex = index + 1;
+            return <Char?>.Some(b0 as Char);
+        }
+        if ((b0 & 0xE0) == 0xC0)
+        {
+            if (index + 1 >= len)
+                return <Char?>.None;
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            if ((b1 & 0xC0) != 0x80)
+                return <Char?>.None;
+            let cp: UInt32 = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+            if (cp < 0x80)
+            {
+                return <Char?>.None;
+            };
+            *outNextIndex = index + 2;
+            return <Char?>.Some(cp as Char);
+        }
+        if ((b0 & 0xF0) == 0xE0)
+        {
+            if (index + 2 >= len)
+                return <Char?>.None;
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            let b2: UInt32 = bytes[index + 2] as UInt32;
+            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80)
+                return <Char?>.None;
+            let cp: UInt32 = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))
+            {
+                return <Char?>.None;
+            };
+            *outNextIndex = index + 3;
+            return <Char?>.Some(cp as Char);
+        }
+        if ((b0 & 0xF8) == 0xF0)
+        {
+            if (index + 3 >= len)
+                return <Char?>.None;
+            let b1: UInt32 = bytes[index + 1] as UInt32;
+            let b2: UInt32 = bytes[index + 2] as UInt32;
+            let b3: UInt32 = bytes[index + 3] as UInt32;
+            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80)
+                return <Char?>.None;
+            let cp: UInt32 = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+            if (cp < 0x10000 || cp > 0x10FFFF)
+            {
+                return <Char?>.None;
+            };
+            *outNextIndex = index + 4;
+            return <Char?>.Some(cp as Char);
+        }
+
+        return <Char?>.None;
+    }
+}

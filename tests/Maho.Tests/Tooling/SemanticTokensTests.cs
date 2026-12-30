@@ -412,4 +412,49 @@ public sealed class SemanticTokensTests
         Assert.Contains(tokens, t => t.TokenType == "typeParameter" && Slice(t) == "'a");
         Assert.Contains(tokens, t => t.TokenType == "typeParameter" && Slice(t) == "'static" && (t.Modifiers?.Contains("static") ?? false));
     }
+
+    [Fact]
+    public void SomeKeyword_And_HoverTypeVerbosity_WorkAsExpected()
+    {
+        string source = CompilerTestBed.FullPrelude + """
+
+            namespace Demo.Sub;
+            public trait It { }
+            public struct Impl : It { }
+            public struct Param { }
+            public func Make(p: Param) -> some It
+            {
+                let _keep = p;
+                return new Impl { };
+            }
+            """;
+
+        var compilation = MahoCompiler.CompileSource(source, "some_hover.mh", options: new CompilationOptions { ModuleName = "MyMod" });
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var tree = compilation.GetSyntaxTree("some_hover.mh")!;
+        var model = compilation.GetSemanticModel(tree)!;
+        var tokens = model.GetSemanticTokens();
+        string Slice(SemanticTokenInfo t) =>
+            tree.SourceText.ToString(new TextSpan(
+                tree.SourceText.Lines[t.Line - 1].Start + t.Column - 1,
+                t.Length));
+
+        Assert.Contains(tokens, t => t.TokenType == "modifier" && Slice(t) == "some");
+
+        // Find the 1-based line/column of `Make`
+        int makeOffset = tree.SourceText.ToString().IndexOf("func Make(", System.StringComparison.Ordinal) + 5;
+        int makeLine = tree.SourceText.GetLineIndex(makeOffset) + 1;
+        int makeCol = makeOffset - tree.SourceText.Lines[makeLine - 1].Start + 1;
+
+        var fullHover = model.GetHover(makeLine, makeCol, Maho.Tooling.HoverTypeVerbosity.Full, Maho.Tooling.HoverTypeVerbosity.Full);
+        Assert.NotNull(fullHover);
+        Assert.Contains("p: Demo.Sub.Param", fullHover!.DisplayString);
+        Assert.Contains("some Demo.Sub.It", fullHover.DisplayString);
+
+        var mixedHover = model.GetHover(makeLine, makeCol, Maho.Tooling.HoverTypeVerbosity.Short, Maho.Tooling.HoverTypeVerbosity.Qualified);
+        Assert.NotNull(mixedHover);
+        Assert.Contains("p: Param", mixedHover!.DisplayString);
+        Assert.DoesNotContain("p: Demo.Sub.Param", mixedHover.DisplayString);
+        Assert.Contains("some Demo.Sub.It", mixedHover.DisplayString);
+    }
 }

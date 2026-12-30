@@ -44,7 +44,6 @@ internal sealed partial class ExpressionResolutionPass
             IReadOnlyList<TypeRef> baseTypes = sym switch
             {
                 TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
                 _ => []
             };
 
@@ -59,16 +58,15 @@ internal sealed partial class ExpressionResolutionPass
                 var typeScope = sym switch
                 {
                     TypeSymbol ts => GetOwnedScope(ts),
-                    NestedTypeSymbol nts => GetOwnedScope(nts),
                     _ => null
                 };
 
-                MethodSymbol? matchedMethod = null;
+                FunctionSymbol? matchedMethod = null;
                 if (typeScope is not null)
                 {
                     foreach (var s in typeScope.Symbols.Values)
                     {
-                        if (s is MethodSymbol m)
+                        if (s is FunctionSymbol m)
                         {
                             if (m.ExplicitTraitName is { } ein && ifaceSym is not null &&
                                 ein.Last.MatchesName(ifaceSym.Name))
@@ -88,7 +86,7 @@ internal sealed partial class ExpressionResolutionPass
                 }
 
                 if (matchedMethod is not null)
-                    deconstructMethod = ResolutionContext.GetHandle(matchedMethod);
+                    deconstructMethod = FindHandle(matchedMethod);
                 else if (cand.MethodHandle != default)
                     deconstructMethod = cand.MethodHandle;
 
@@ -116,6 +114,12 @@ internal sealed partial class ExpressionResolutionPass
                     return true;
                 }
             }
+        }
+
+        if (sourceType.SpecialType is TupleSemanticType directTuple)
+        {
+            resultTuple = directTuple;
+            return true;
         }
 
         return false;

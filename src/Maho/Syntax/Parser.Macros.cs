@@ -26,8 +26,8 @@ internal sealed partial class Parser
         var next = Peek(1);
         if (next.Kind is TokenKind.Equals && Peek(2).Kind is TokenKind.GreaterThanSign &&
             next.Span.End == Peek(2).Span.Start &&
-            next.TrailingTrivia.Length == 0 &&
-            Peek(2).LeadingTrivia.Length == 0)
+            !next.HasTrailingTrivia &&
+            !Peek(2).HasLeadingTrivia)
             return true;
 
         if (next.Kind is not (TokenKind.LeftParen or TokenKind.LeftBracket))
@@ -53,8 +53,8 @@ internal sealed partial class Parser
                     var after = Peek(probe + 1);
                     if (after.Kind is TokenKind.Equals && Peek(probe + 2).Kind is TokenKind.GreaterThanSign &&
                         after.Span.End == Peek(probe + 2).Span.Start &&
-                        after.TrailingTrivia.Length == 0 &&
-                        Peek(probe + 2).LeadingTrivia.Length == 0)
+                        !after.HasTrailingTrivia &&
+                        !Peek(probe + 2).HasLeadingTrivia)
                         return true;
                     return after.Kind is TokenKind.LeftBrace;
                 }
@@ -302,7 +302,7 @@ internal sealed partial class Parser
     private static bool IsPatternLiteralToken(Token token) =>
         token.Kind is TokenKind.Integer or TokenKind.Float or TokenKind.String or TokenKind.Char
             or TokenKind.SuffixedInteger or TokenKind.SuffixedFloat or TokenKind.SuffixedString or TokenKind.SuffixedChar ||
-        token.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False or MatchingKeywordKind.Null;
+        token.MatchingKind is MatchingKeywordKind.True or MatchingKeywordKind.False;
 
     /// <summary> Reports an invalid macro parameter fragment kind diagnostic and falls back to <see cref="MacroParameterKind.Expression"/>. </summary>
     private MacroParameterKind ReportInvalidMacroPatternKind(Token token)
@@ -543,7 +543,7 @@ internal sealed partial class Parser
         }
         else
         {
-            returnType = new SimpleType(new Token(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.Identifier, [], [], MatchingKeywordKind.None, "Unit"));
+            returnType = new SimpleType(Token.Create(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.Identifier, [], [], MatchingKeywordKind.None, "Unit"));
         }
 
         var body = ParseFunctionBody();

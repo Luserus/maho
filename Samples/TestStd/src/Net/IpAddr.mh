@@ -1,0 +1,54 @@
+namespace Std.Net;
+
+// IPv4 address stored as four octets in network byte order.
+public struct Ipv4Addr : Equality<Bool, Ipv4Addr>, Inequality<Bool, Ipv4Addr>
+{
+    public a: UInt8;
+    public b: UInt8;
+    public c: UInt8;
+    public d: UInt8;
+
+    public const Localhost: Ipv4Addr = new Ipv4Addr { a = 127, b = 0, c = 0, d = 1 };
+    public const Unspecified: Ipv4Addr = new Ipv4Addr { a = 0, b = 0, c = 0, d = 0 };
+    public const Broadcast: Ipv4Addr = new Ipv4Addr { a = 255, b = 255, c = 255, d = 255 };
+
+    public func New(a: UInt8, b: UInt8, c: UInt8, d: UInt8) -> Ipv4Addr => new Ipv4Addr { a = a, b = b, c = c, d = d };
+
+    public func IsLoopback(this&) -> Bool => this->a == 127;
+    public func IsUnspecified(this&) -> Bool => this->a == 0 && this->b == 0 && this->c == 0 && this->d == 0;
+
+    func Equality.Equality(this, rhs: Ipv4Addr) -> Bool => this.a == rhs.a && this.b == rhs.b && this.c == rhs.c && this.d == rhs.d;
+    func Inequality.Inequality(this, rhs: Ipv4Addr) -> Bool => this.a != rhs.a || this.b != rhs.b || this.c != rhs.c || this.d != rhs.d;
+}
+
+// IPv6 address stored as eight 16-bit segments in network byte order.
+public struct Ipv6Addr : Equality<Bool, Ipv6Addr>, Inequality<Bool, Ipv6Addr>
+{
+    public s0: UInt16;
+    public s1: UInt16;
+    public s2: UInt16;
+    public s3: UInt16;
+    public s4: UInt16;
+    public s5: UInt16;
+    public s6: UInt16;
+    public s7: UInt16;
+
+    public const Localhost: Ipv6Addr = new Ipv6Addr { s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 1 };
+    public const Unspecified: Ipv6Addr = new Ipv6Addr { s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0 };
+
+    func Equality.Equality(this, rhs: Ipv6Addr) -> Bool =>
+        this.s0 == rhs.s0 && this.s1 == rhs.s1 && this.s2 == rhs.s2 && this.s3 == rhs.s3 &&
+        this.s4 == rhs.s4 && this.s5 == rhs.s5 && this.s6 == rhs.s6 && this.s7 == rhs.s7;
+
+    func Inequality.Inequality(this, rhs: Ipv6Addr) -> Bool =>
+        this.s0 != rhs.s0 || this.s1 != rhs.s1 || this.s2 != rhs.s2 || this.s3 != rhs.s3 ||
+        this.s4 != rhs.s4 || this.s5 != rhs.s5 || this.s6 != rhs.s6 || this.s7 != rhs.s7;
+}
+
+// Tagged union representing either an IPv4 or IPv6 address.
+public enum IpAddr
+{
+    V4(addr: Ipv4Addr),
+    V6(addr: Ipv6Addr)
+}
+

@@ -20,6 +20,7 @@ public readonly struct ConstantValue : IEquatable<ConstantValue>
     public bool AsBool => Kind == ConstantValueKind.Bool ? (bool)Value! : throw new InvalidOperationException("Constant is not Bool");
     public BigInteger AsInt => Kind == ConstantValueKind.Int ? (BigInteger)Value! : throw new InvalidOperationException("Constant is not Int");
     public double AsFloat => Kind == ConstantValueKind.Float ? (double)Value! : throw new InvalidOperationException("Constant is not Float");
+    public UInt128 AsFloat128Bits => Kind == ConstantValueKind.Float128 ? (UInt128)Value! : throw new InvalidOperationException("Constant is not Float128");
     public uint AsChar => Kind == ConstantValueKind.Char ? (uint)Value! : throw new InvalidOperationException("Constant is not Char");
     public string AsStr => Kind == ConstantValueKind.Str ? (string)Value! : throw new InvalidOperationException("Constant is not Str");
     public ConstAggregateValue AsAggregate => Kind == ConstantValueKind.Aggregate ? (ConstAggregateValue)Value! : throw new InvalidOperationException("Constant is not Aggregate");
@@ -41,6 +42,8 @@ public readonly struct ConstantValue : IEquatable<ConstantValue>
     public static ConstantValue FromInt(BigInteger val) => new(ConstantValueKind.Int, val);
     /// <summary> Creates a double-precision floating-point constant value. </summary>
     public static ConstantValue FromFloat(double val) => new(ConstantValueKind.Float, val);
+    /// <summary> Creates a 128-bit IEEE-754 floating-point constant preserving exact bit pattern. </summary>
+    public static ConstantValue FromFloat128Bits(UInt128 bits) => new(ConstantValueKind.Float128, bits);
     /// <summary> Creates a Unicode scalar character constant value. </summary>
     public static ConstantValue FromChar(uint val) => new(ConstantValueKind.Char, val);
     /// <summary> Creates a string constant value. </summary>
@@ -98,6 +101,7 @@ public readonly struct ConstantValue : IEquatable<ConstantValue>
         ConstantValueKind.Bool => ((bool)Value!).ToString().ToLowerInvariant(),
         ConstantValueKind.Int => ((BigInteger)Value!).ToString(),
         ConstantValueKind.Float => ((double)Value!).ToString("R"),
+        ConstantValueKind.Float128 => $"0x{(UInt128)Value!:X32}",
         ConstantValueKind.Char => $"'{char.ConvertFromUtf32((int)(uint)Value!)}'",
         ConstantValueKind.Str => $"\"{Value}\"",
         ConstantValueKind.Aggregate => Value?.ToString() ?? "<aggregate>",

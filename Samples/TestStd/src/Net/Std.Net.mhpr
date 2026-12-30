@@ -1,0 +1,12 @@
+Name: "Std.Net"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "../Memory",
+    "../Collections",
+    "../Text",
+    "../IO"
+]
+

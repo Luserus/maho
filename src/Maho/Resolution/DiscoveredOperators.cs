@@ -57,6 +57,15 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[Export]</c> intrinsic attribute.</summary>
     public AttributeSymbol? ExportAttribute { get; internal set; }
 
+    /// <summary>The symbol handle of the <c>[Import]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ImportAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[ReflectsReadOnly]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ReflectsReadOnlyAttribute { get; internal set; }
+
+    /// <summary>The symbol handle of the <c>[ReflectsEmit]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ReflectsEmitAttribute { get; internal set; }
+
     private readonly Dictionary<SymbolHandle, string> constFunctions = [];
     private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
     private readonly Dictionary<SymbolHandle, IntrinsicPropertyKind> intrinsicProperties = [];
@@ -132,6 +141,13 @@ internal sealed class DiscoveredOperators
             operatorsByKind[kind] = list;
         }
 
+        for (int i = 0; i < list.Count; i++)
+        {
+            var existing = list[i];
+            if (existing.TraitHandle == traitHandle && existing.MethodHandle == methodHandle)
+                return;
+        }
+
         list.Add(new DiscoveredOperatorMethod(kind, traitHandle, methodHandle, span, source));
     }
 
@@ -147,7 +163,7 @@ internal sealed class DiscoveredOperators
     /// <summary>
     /// Attempts to retrieve all registered operator methods for the given <paramref name="kind"/>.
     /// </summary>
-    public bool TryGetOperators(OperatorKind kind, out IReadOnlyList<DiscoveredOperatorMethod> methods)
+    public bool TryGetOperators(OperatorKind kind, out List<DiscoveredOperatorMethod> methods)
     {
         if (operatorsByKind.TryGetValue(kind, out var list))
         {
@@ -155,29 +171,31 @@ internal sealed class DiscoveredOperators
             return true;
         }
 
-        methods = [];
+        methods = EmptyOperators;
         return false;
     }
 
     /// <summary>
     /// Attempts to retrieve all registered operator methods for the given canonical operator name.
     /// </summary>
-    public bool TryGetOperators(string fullName, out IReadOnlyList<DiscoveredOperatorMethod> methods)
+    public bool TryGetOperators(string fullName, out List<DiscoveredOperatorMethod> methods)
     {
         if (KnownIntrinsics.TryGetOperatorKind(fullName, out var kind))
             return TryGetOperators(kind, out methods);
 
-        methods = [];
+        methods = EmptyOperators;
         return false;
     }
 
+    private static readonly List<DiscoveredOperatorMethod> EmptyOperators = [];
+
     /// <summary>Gets all registered operator methods for the specified kind, or empty list if none.</summary>
-    public IReadOnlyList<DiscoveredOperatorMethod> GetOperators(OperatorKind kind) =>
-        operatorsByKind.TryGetValue(kind, out var list) ? list : [];
+    public List<DiscoveredOperatorMethod> GetOperators(OperatorKind kind) =>
+        operatorsByKind.TryGetValue(kind, out var list) ? list : EmptyOperators;
 
     /// <summary>Gets all registered operator methods for the specified name, or empty list if none.</summary>
-    public IReadOnlyList<DiscoveredOperatorMethod> GetOperators(string fullName) =>
-        KnownIntrinsics.TryGetOperatorKind(fullName, out var kind) ? GetOperators(kind) : [];
+    public List<DiscoveredOperatorMethod> GetOperators(string fullName) =>
+        KnownIntrinsics.TryGetOperatorKind(fullName, out var kind) ? GetOperators(kind) : EmptyOperators;
 
     /// <summary>Enumerates all registered operators grouped by kind.</summary>
     public IEnumerable<KeyValuePair<OperatorKind, IReadOnlyList<DiscoveredOperatorMethod>>> AllByKind =>
@@ -198,7 +216,12 @@ internal sealed class DiscoveredOperators
             IntrinsicMacroAttribute = IntrinsicMacroAttribute,
             DeriveHelperAttribute = DeriveHelperAttribute,
             IntrinsicConstFuncAttribute = IntrinsicConstFuncAttribute,
-            IntrinsicConstPropertyAttribute = IntrinsicConstPropertyAttribute
+            IntrinsicConstPropertyAttribute = IntrinsicConstPropertyAttribute,
+            CallingConventionAttribute = CallingConventionAttribute,
+            ExportAttribute = ExportAttribute,
+            ImportAttribute = ImportAttribute,
+            ReflectsReadOnlyAttribute = ReflectsReadOnlyAttribute,
+            ReflectsEmitAttribute = ReflectsEmitAttribute
         };
 
         foreach (var (key, value) in operatorsByKind)

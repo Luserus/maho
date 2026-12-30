@@ -1,0 +1,460 @@
+using Std;
+using Std.Collections;
+using Std.IO;
+using Std.Runtime;
+using Std.Runtime.NativeLib;
+using Std.Runtime.Reflection;
+using Std.Text;
+
+public struct Vec3
+{
+    public x: Float32;
+    public y: Float32;
+    public z: Float32;
+
+    public func LengthSq(this&) -> Float32 => (x * x) + (y * y) + (z * z);
+}
+
+public struct Player
+{
+    public id: UInt64;
+    public active: Bool;
+    public score: Int32;
+    public name: Str&'static;
+    public pos: Vec3;
+
+    public func AddScore(this mut&, delta: Int32) -> Int32
+    {
+        this->score = this->score + delta;
+        return this->score;
+    }
+
+    public func DistanceSq(this&) -> Float32 => this->pos.LengthSq();
+}
+
+public enum ItemKind with UInt8
+{
+    Weapon = 0,
+    Potion = 1,
+    Key = 2
+}
+
+public static mut gReflectionCounter: Int64 = 0;
+
+public func SampleHelper(a: Int32, b: UInt64) -> Int64
+{
+    return (a as Int64) + (b as Int64);
+}
+
+func AssertCheck(label: Str&, ok: Bool) -> ()
+{
+    if (ok)
+    {
+        Console.Write("[PASS] ");
+    }
+    else
+    {
+        Console.Write("[FAIL] ");
+    }
+    Console.WriteLine(label);
+}
+
+func OptIsSome<T>(opt: Optional<T>) -> Bool => match (opt) { Some => true, None => false };
+func OptIsNone<T>(opt: Optional<T>) -> Bool => match (opt) { Some => false, None => true };
+
+func PrintBench(name: Str&, iters: UInt64, elapsed: Duration, sink: UInt64) -> ()
+{
+    let totalNs: UInt64 = elapsed.AsNanos();
+    let perOp: UInt64 = if (iters > 0) { totalNs / iters } else { 0 };
+    Console.Write("  ");
+    Console.Write(name);
+    Console.Write(": ");
+    Console.Write(elapsed.AsMicros());
+    Console.Write(" us total (");
+    Console.Write(perOp);
+    Console.Write(" ns/op, iters=");
+    Console.Write(iters);
+    Console.Write(", sink=");
+    Console.Write(sink);
+    Console.WriteLine(")");
+}
+
+func RunReflectionCorrectness() -> ()
+{
+    Console.WriteLine("=== Reflection Correctness Tests ===");
+
+    let player: Player = new Player
+    {
+        id = 42,
+        active = true,
+        score = 100,
+        name = "Hero",
+        pos = new Vec3 { x = 1.0f32, y = 2.0f32, z = 3.0f32 }
+    };
+
+    let tiStatic: TypeInfo&'static = TypeInfo.Of::<Player>();
+    let tiInst: TypeInfo&'static = player.GetTypeInfo();
+
+    AssertCheck("TypeInfo.Of::<Player>().id == player.GetTypeInfo().id", tiStatic.id == tiInst.id);
+    AssertCheck("Player.Name == \"Player\"", tiStatic.Name.Equals("Player"));
+    AssertCheck("Player.Kind == TypeKind.Struct", tiStatic.Kind == TypeKind.Struct);
+
+    let enumTi: TypeInfo&'static = TypeInfo.Of::<ItemKind>();
+    AssertCheck("ItemKind.Kind == TypeKind.Enum", enumTi.Kind == TypeKind.Enum);
+
+    Console.Write("Player: fullName=");
+    Console.Write(tiStatic.FullName);
+    Console.Write(" size=");
+    Console.Write(tiStatic.size);
+    Console.Write(" align=");
+    Console.Write(tiStatic.align);
+    Console.Write(" fields=");
+    Console.Write(tiStatic.Fields.Length);
+    Console.Write(" methods=");
+    Console.WriteLine(tiStatic.Methods.Length);
+
+    Console.WriteLine("-- Player.Fields --");
+    for (let f in tiStatic.Fields)
+    {
+        Console.Write("  field ");
+        Console.Write(f.Name);
+        Console.Write(" offset=");
+        Console.Write(f.Offset);
+        Console.Write(" pub=");
+        Console.Write(f.IsPublic);
+        Console.Write(" mut=");
+        Console.Write(f.IsMut);
+        match (f.Type)
+        {
+            Some(ft) =>
+            {
+                Console.Write(" type=");
+                Console.Write(ft.Name);
+            },
+            None =>
+            {
+                Console.Write(" type=<primitive/generic>");
+            }
+        };
+        Console.WriteLine();
+    }
+
+    AssertCheck("GetField(\"score\") is Some", OptIsSome(tiStatic.GetField("score")));
+    AssertCheck("GetField(\"missing\") is None", OptIsNone(tiStatic.GetField("missing")));
+
+    match (tiStatic.GetField("pos"))
+    {
+        Some(posField) =>
+        {
+            match (posField.Type)
+            {
+                Some(posTi) =>
+                {
+                    AssertCheck("Player.pos.Type == Vec3", posTi.Name.Equals("Vec3"));
+                },
+                None =>
+                {
+                    AssertCheck("Player.pos.Type == Vec3", false);
+                }
+            };
+        },
+        None =>
+        {
+            AssertCheck("Player.pos found", false);
+        }
+    };
+
+    Console.WriteLine("-- Player.Methods --");
+    for (let m in tiStatic.Methods)
+    {
+        Console.Write("  func ");
+        Console.Write(m.Name);
+        Console.Write(" params=");
+        Console.Write(m.ParamCount);
+        Console.Write(" pub=");
+        Console.Write(m.IsPublic);
+        Console.Write(" static=");
+        Console.Write(m.IsStatic);
+        Console.Write(" addr=");
+        Console.Write(m.Address);
+        Console.Write(" [");
+        let mut first: Bool = true;
+        for (let p in m.Params)
+        {
+            if (!first)
+                Console.Write(", ");
+            Console.Write(p.Name);
+            first = false;
+        }
+        Console.WriteLine("]");
+    }
+
+    AssertCheck("GetMethod(\"AddScore\") is Some", OptIsSome(tiStatic.GetMethod("AddScore")));
+    AssertCheck("GetMethod(\"NoSuch\") is None", OptIsNone(tiStatic.GetMethod("NoSuch")));
+
+    // ModuleHandle.Current & ModuleInfo
+    let curMod: ModuleHandle = ModuleHandle.Current;
+    let info = curMod.Info;
+    Console.Write("Current module: ");
+    Console.Write(info.Name);
+    Console.Write(" triple=");
+    Console.Write(info.TargetTriple);
+    Console.Write(" abi=");
+    Console.Write(info.AbiVersion);
+    Console.Write(" types=");
+    Console.Write(info.Types.Length);
+    Console.Write(" funcs=");
+    Console.Write(info.Functions.Length);
+    Console.Write(" globals=");
+    Console.WriteLine(info.Globals.Length);
+
+    AssertCheck("Current.Info.FindType(\"Player\") is Some", OptIsSome(info.FindType("Player")));
+    AssertCheck("Current.Info.FindGlobal(\"gReflectionCounter\") is Some", OptIsSome(info.FindGlobal("gReflectionCounter")));
+
+    let pinned: OwnedTypeInfo = curMod.PinType(tiStatic);
+    AssertCheck("OwnedTypeInfo.Value.Name == \"Player\"", pinned.Value.Name.Equals("Player"));
+
+    // ModuleHandle.Loaded
+    let loaded: List<ModuleHandle> = ModuleHandle.Loaded;
+    Console.Write("Loaded modules (");
+    Console.Write(loaded.Length);
+    Console.WriteLine("):");
+    for (let li in ..loaded.Length)
+    {
+        let mi = loaded[li].Info;
+        Console.Write("  - ");
+        Console.Write(mi.Name);
+        Console.Write(" (types=");
+        Console.Write(mi.Types.Length);
+        Console.Write(", funcs=");
+        Console.Write(mi.Functions.Length);
+        Console.Write(", globals=");
+        Console.Write(mi.Globals.Length);
+        Console.WriteLine(")");
+    }
+    AssertCheck("ModuleHandle.Loaded.Length >= 1", loaded.Length >= 1);
+
+    // 128-bit GlobalId + FindById
+    let gid: ModuleGlobalId = curMod.Info.GlobalId;
+    AssertCheck("ModuleInfo.GlobalId is non-zero", !gid.IsZero());
+    AssertCheck("ModuleHandle.FindById(Current.GlobalId) is Some", OptIsSome(ModuleHandle.FindById(gid)));
+
+    // Safe checked global lookup (matching & mismatched types)
+    AssertCheck("GetGlobal::<Int64>(\"gReflectionCounter\") is Some", OptIsSome(curMod.GetGlobal::<Int64>("gReflectionCounter")));
+    AssertCheck("GetGlobal::<Bool>(\"gReflectionCounter\") is None", OptIsNone(curMod.GetGlobal::<Bool>("gReflectionCounter")));
+
+    // Safe checked function lookup (matching & mismatched signature)
+    match (curMod.GetFunction::<func(Int32, UInt64) -> Int64>("SampleHelper"))
+    {
+        Some(fnPtr) => AssertCheck("GetFunction(\"SampleHelper\")(12, 18) == 30", fnPtr(12, 18) == 30),
+        None => AssertCheck("GetFunction(\"SampleHelper\") is Some", false)
+    };
+    AssertCheck("GetFunction::<func(Int32) -> Int64>(\"SampleHelper\") is None", OptIsNone(curMod.GetFunction::<func(Int32) -> Int64>("SampleHelper")));
+
+    // PinOwned wrapper
+    let pinnedVec: ModuleOwned<Vec3> = curMod.PinOwned(new Vec3 { x = 3.0f32, y = 4.0f32, z = 0.0f32 });
+    AssertCheck("ModuleOwned<Vec3>.Value.LengthSq() == 25", pinnedVec.Value.LengthSq() == 25.0f32);
+
+    // Dynamic library loading checks (looks next to exe, in cwd, then in temp dir)
+    match (FindNativePluginPath("libtest_native_plugin.so"))
+    {
+        Some(pluginPathStr) =>
+        {
+            let pluginPath: Str& = pluginPathStr[..];
+            let mahoLoadRes: Result<ModuleHandle, ModuleLoadError> = ModuleHandle.LoadLibrary(pluginPath);
+            let missingMetaOk: Bool = match (mahoLoadRes)
+            {
+                Err(ModuleLoadError.MissingMetadata) => true,
+                _ => false
+            };
+            AssertCheck("ModuleHandle.LoadLibrary rejects plain C .so with MissingMetadata", missingMetaOk);
+
+            unsafe
+            {
+                match (NativeLibrary.Load(pluginPath, NativeAbi.C))
+                {
+                    Ok(nativeLib) =>
+                    {
+                        match (nativeLib.GetFunction::<func(Int32, Int32) -> Int32>("plugin_add"))
+                        {
+                            Some(addFn) => AssertCheck("NativeLibrary plugin_add(19, 23) == 42", addFn(19, 23) == 42),
+                            None => AssertCheck("NativeLibrary GetFunction(\"plugin_add\") is Some", false)
+                        };
+                        match (nativeLib.GetGlobal::<Int32>("plugin_magic"))
+                        {
+                            Some(magicRef) => AssertCheck("NativeLibrary plugin_magic == 1337", *magicRef == 1337),
+                            None => AssertCheck("NativeLibrary GetGlobal(\"plugin_magic\") is Some", false)
+                        };
+                    },
+                    Err(_) => AssertCheck("NativeLibrary.Load succeeds", false)
+                };
+            }
+        },
+        None =>
+        {
+            Console.WriteLine("[SKIP] libtest_native_plugin.so not found in exe dir, cwd, or temp dir");
+        }
+    };
+}
+
+func FindNativePluginPath(fileName: Str&) -> Optional<String>
+{
+    match (Process.GetCurrentExePath())
+    {
+        Ok(exeDir) =>
+        {
+            if (exeDir.Length > 0)
+            {
+                let candidate: String = Path.Join(exeDir[..], fileName);
+                if (File.Exists(candidate[..]))
+                    return Optional<String>.Some(candidate);
+            }
+        },
+        Err(_) => ()
+    };
+    match (Directory.GetCurrentDir())
+    {
+        Ok(cwd) =>
+        {
+            if (cwd.Length > 0)
+            {
+                let candidate: String = Path.Join(cwd[..], fileName);
+                if (File.Exists(candidate[..]))
+                    return Optional<String>.Some(candidate);
+            }
+        },
+        Err(_) => ()
+    };
+    let tmpDir: String = Env.GetTempDir();
+    let tmpCandidate: String = Path.Join(tmpDir[..], fileName);
+    if (File.Exists(tmpCandidate[..]))
+        return Optional<String>.Some(tmpCandidate);
+    return Optional<String>.None;
+}
+
+func RunReflectionBenchmarks() -> ()
+{
+    Console.WriteLine("=== Reflection Benchmarks ===");
+    let ti: TypeInfo&'static = TypeInfo.Of::<Player>();
+    let curMod: ModuleHandle = ModuleHandle.Current;
+    let info = curMod.Info;
+
+    // 1. Direct TypeInfo.Of::<Player>().id (8 B .rodata ptr read)
+    {
+        const iters: UInt64 = 1000000;
+        let mut sink: UInt64 = 0;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            sink = sink + TypeInfo.Of::<Player>().id;
+        }
+        PrintBench("TypeInfo.Of::<Player>().id", iters, t0.Elapsed(), sink);
+    }
+
+    // 2. TypeInfo.Name (binary search over @__eisho_reflect_type_map)
+    {
+        const iters: UInt64 = 200000;
+        let mut sink: UInt64 = 0;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            sink = sink + (ti.Name.Length as UInt64);
+        }
+        PrintBench("TypeInfo.Name", iters, t0.Elapsed(), sink);
+    }
+
+    // 3. TypeInfo.Fields slice lookup
+    {
+        const iters: UInt64 = 200000;
+        let mut sink: UInt64 = 0;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            sink = sink + (ti.Fields.Length as UInt64);
+        }
+        PrintBench("TypeInfo.Fields", iters, t0.Elapsed(), sink);
+    }
+
+    // 4. Iterate Player.Fields summing offsets (tests SliceIterator folding)
+    {
+        const iters: UInt64 = 200000;
+        let mut sink: UInt64 = 0;
+        let fields = ti.Fields;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            for (let f in fields)
+            {
+                sink = sink + (f.Offset as UInt64);
+            }
+        }
+        PrintBench("for(f in Fields) sum offset", iters, t0.Elapsed(), sink);
+    }
+
+    // 5. TypeInfo.GetField("score") (binary search + iterator + Str.Equals)
+    {
+        const iters: UInt64 = 200000;
+        let mut sink: UInt64 = 0;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            match (ti.GetField("score"))
+            {
+                Some(f) => { sink = sink + (f.Offset as UInt64); },
+                None => {}
+            };
+        }
+        PrintBench("TypeInfo.GetField(\"score\")", iters, t0.Elapsed(), sink);
+    }
+
+    // 6. TypeInfo.GetMethod("AddScore")
+    {
+        const iters: UInt64 = 200000;
+        let mut sink: UInt64 = 0;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            match (ti.GetMethod("AddScore"))
+            {
+                Some(m) => { sink = sink + (m.ParamCount as UInt64); },
+                None => {}
+            };
+        }
+        PrintBench("TypeInfo.GetMethod(\"AddScore\")", iters, t0.Elapsed(), sink);
+    }
+
+    // 7. ModuleInfo.FindType("Player") (linear scan across current module types)
+    {
+        const iters: UInt64 = 5000;
+        let mut sink: UInt64 = 0;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            match (info.FindType("Player"))
+            {
+                Some(t) => { sink = sink + (t.size as UInt64); },
+                None => {}
+            };
+        }
+        PrintBench("ModuleInfo.FindType(\"Player\")", iters, t0.Elapsed(), sink);
+    }
+
+    // 8. ModuleHandle.Loaded (List<ModuleHandle> alloc + populate + drop)
+    {
+        const iters: UInt64 = 10000;
+        let mut sink: UInt64 = 0;
+        let t0: Instant = Instant.Now();
+        for (let _ in ..iters)
+        {
+            let mods: List<ModuleHandle> = ModuleHandle.Loaded;
+            sink = sink + (mods.Length as UInt64);
+        }
+        PrintBench("ModuleHandle.Loaded", iters, t0.Elapsed(), sink);
+    }
+}
+
+public func RunReflectionTestsAndBench() -> ()
+{
+    RunReflectionCorrectness();
+    RunReflectionBenchmarks();
+}

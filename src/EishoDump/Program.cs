@@ -92,7 +92,7 @@ internal static class Program
                         inputPath = arg;
                     else
                     {
-                        Console.Error.WriteLine($"Unexpected extra argument: {arg} (use -o/--output <path> to specify an output file).");
+                        Console.Error.WriteLine($"Unexpected extra argument: {arg} (use -o <path> or --output=<path> to specify an output file).");
                         return 2;
                     }
                     break;

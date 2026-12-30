@@ -38,12 +38,6 @@ public static class MahoCompiler
     }
 
     /// <summary>
-    /// Spawns an interactive <see cref="AnalysisSession"/> rooted in an optional base compilation.
-    /// </summary>
-    public static AnalysisSession CreateSession(Compilation? rootCompilation = null, CompilationOptions? options = null) =>
-        new AnalysisSession(rootCompilation, options);
-
-    /// <summary>
     /// Compiles an in-memory source string and returns a <see cref="Compilation"/>.
     /// </summary>
     /// <param name="source">The in-memory Maho source code.</param>
@@ -81,30 +75,6 @@ public static class MahoCompiler
         return Compilation.FromFiles(filePaths, projectName, options, referencedCompilations, cachedCompilation, sourceOverrides);
     }
 
-    /// <summary>
-    /// Compiler API entry point that constructs an immutable <see cref="Compilation"/>.
-    /// </summary>
-    /// <param name="filePaths">The collection of source file paths on disk.</param>
-    /// <param name="projectName">Optional explicit project or assembly name.</param>
-    /// <param name="options">Optional compilation configuration options.</param>
-    /// <param name="referencedCompilations">Optional external referenced project compilations.</param>
-    /// <param name="cachedCompilation">Optional previously resolved compilation to reuse unchanged AST trees and semantics.</param>
-    /// <returns>An immutable <see cref="Compilation"/> instance.</returns>
-    public static Compilation CreateCompilation(
-        IEnumerable<string> filePaths,
-        string? projectName = null,
-        CompilationOptions? options = null,
-        IReadOnlyList<Compilation>? referencedCompilations = null,
-        Compilation? cachedCompilation = null) =>
-        Compilation.FromFiles(filePaths, projectName, options, referencedCompilations, cachedCompilation);
-
-    /// <summary> Hydrates a metadata-only <see cref="Compilation"/> from an <see cref="Maho.Metadata.ISymbolMetadataProvider"/>. </summary>
-    public static Compilation FromMetadata(
-        Maho.Metadata.ISymbolMetadataProvider provider,
-        IReadOnlyList<Compilation>? referencedCompilations = null,
-        CompilationOptions? options = null) =>
-        Compilation.FromMetadata(provider, referencedCompilations, options);
-
     /// <summary> Analyzes files against mixed live <see cref="CompilationReference"/> and <see cref="SymbolMetadataReference"/> dependencies. </summary>
     public static Compilation AnalyzeFiles(
         IEnumerable<string> filePaths,
@@ -120,32 +90,6 @@ public static class MahoCompiler
             options = options with { RootDirectory = rootPath };
 
         return Compilation.FromReferences(filePaths, references, projectName, options, cachedCompilation, sourceOverrides);
-    }
-
-    /// <summary>
-    /// Compiles a collection of source files and returns an immutable <see cref="Compilation"/>.
-    /// </summary>
-    /// <param name="filePaths">The collection of source file paths on disk.</param>
-    /// <param name="rootPath">Optional root workspace directory path.</param>
-    /// <param name="options">Optional compilation configuration options.</param>
-    /// <param name="projectName">Optional explicit project or assembly name.</param>
-    /// <param name="referencedCompilations">Optional external referenced project compilations.</param>
-    /// <param name="cachedCompilation">Optional previously resolved compilation to reuse unchanged AST trees and semantics.</param>
-    /// <returns>An immutable <see cref="Compilation"/> instance.</returns>
-    public static Compilation CompileFiles(
-        IEnumerable<string> filePaths,
-        string? rootPath = null,
-        CompilationOptions? options = null,
-        string? projectName = null,
-        IReadOnlyList<Compilation>? referencedCompilations = null,
-        Compilation? cachedCompilation = null)
-    {
-        var compilation = AnalyzeFiles(filePaths, rootPath, options, projectName, referencedCompilations, cachedCompilation);
-
-        if (!compilation.HasErrors)
-            throw new CompilerPipelineNotImplementedException("The lowering and code-generation pipeline has not been implemented.", compilation);
-
-        return compilation;
     }
 
     /// <summary>

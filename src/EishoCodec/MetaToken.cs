@@ -72,7 +72,10 @@ public enum TableId : byte
     SequencePoint = 0x31,
     LocalScope = 0x32,
 
-    // Slots 0x33..0xFD (203 slots) reserved for future extensions.
+    // Tier 1 extension — Associated constant specialization
+    ConstSpec = 0x33,
+
+    // Slots 0x34..0xFD (202 slots) reserved for future extensions.
 
     /// <summary>In-memory JIT/VM synthetic handles (never persisted on disk).</summary>
     RuntimeSynthetic = 0xFE,

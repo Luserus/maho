@@ -1,0 +1,11 @@
+namespace Std.Text;
+
+public enum ParseError with UInt32
+{
+    Empty = 0,
+    InvalidDigit = 1,
+    Overflow = 2,
+    Underflow = 3,
+    InvalidFormat = 4
+}
+

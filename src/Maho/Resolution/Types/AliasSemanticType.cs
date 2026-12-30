@@ -3,7 +3,7 @@ using System;
 namespace Maho.Resolution;
 
 /// <summary>
-/// Represents a storage alias type (<c>&amp;T</c>, <c>mut &amp;T</c>, <c>*T</c>, or <c>mut *T</c>).
+/// Represents a storage alias type (<c>&amp;T</c>, <c>mut &amp;T</c>, <c>*T</c>, <c>mut *T</c>) or rvalue reference (<c>&amp;&amp;T</c>, <c>mut &amp;&amp;T</c>, <c>**T</c>, <c>mut **T</c>).
 /// </summary>
 internal sealed class AliasSemanticType : SemanticType
 {
@@ -11,6 +11,7 @@ internal sealed class AliasSemanticType : SemanticType
     public TypeRef TargetType { get; }
     public bool IsMutable { get; }
     public bool IsUnsafe { get; }
+    public bool IsRValue { get; }
     public LifetimeRef Lifetime { get; }
 
     public override bool IsResolved => TargetType.IsResolved;
@@ -21,31 +22,37 @@ internal sealed class AliasSemanticType : SemanticType
     /// </summary>
     /// <param name="targetType">The aliased underlying storage type.</param>
     /// <param name="isMutable">Whether the alias grants mutable access.</param>
-    /// <param name="isUnsafe">Whether the alias uses unsafe pointer-alias (<c>*</c>) syntax.</param>
+    /// <param name="isUnsafe">Whether the alias uses unsafe pointer-alias (<c>*</c>/<c>**</c>) syntax.</param>
     /// <param name="lifetime">Optional borrow lifetime associated with safe aliases.</param>
-    public AliasSemanticType(TypeRef targetType, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default)
+    /// <param name="isRValue">Whether this is an rvalue reference (<c>&amp;&amp;T</c> / <c>**T</c>).</param>
+    public AliasSemanticType(TypeRef targetType, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default, bool isRValue = false)
     {
         TargetType = targetType;
         IsMutable = isMutable;
         IsUnsafe = isUnsafe;
+        IsRValue = isRValue;
         Lifetime = lifetime;
     }
 
     // Structural type identity erases regions; BorrowAnalysis / BorrowEscapeAnalysis enforce lifetime constraints.
-    /// <summary>Determines structural equality with <paramref name="other"/> based on mutability, unsafety, and target type.</summary>
+    /// <summary>Determines structural equality with <paramref name="other"/> based on mutability, unsafety, value category, and target type.</summary>
     public override bool Equals(SemanticType? other) =>
-        other is AliasSemanticType alias && IsMutable == alias.IsMutable && IsUnsafe == alias.IsUnsafe && TargetType.Equals(alias.TargetType);
+        other is AliasSemanticType alias &&
+        IsMutable == alias.IsMutable &&
+        IsUnsafe == alias.IsUnsafe &&
+        IsRValue == alias.IsRValue &&
+        TargetType.Equals(alias.TargetType);
 
-    /// <summary>Computes a hash code from the kind, target type, mutability, and unsafety flags.</summary>
-    public override int GetHashCode() => HashCode.Combine(Kind, TargetType, IsMutable, IsUnsafe);
+    /// <summary>Computes a hash code from the kind, target type, mutability, unsafety, and rvalue flags.</summary>
+    public override int GetHashCode() => HashCode.Combine(Kind, TargetType, IsMutable, IsUnsafe, IsRValue);
 
     /// <summary>Returns the display representation of this alias semantic type.</summary>
     public override string ToString() => ToDisplayString();
 
-    /// <summary>Formats this alias type with its mutability, sigil (<c>&amp;</c> or <c>*</c>), and optional lifetime.</summary>
+    /// <summary>Formats this alias type with its mutability, sigil (<c>&amp;</c>, <c>&amp;&amp;</c>, <c>*</c>, or <c>**</c>), and optional lifetime.</summary>
     public override string ToDisplayString(ResolutionContext? context = null)
     {
-        string prefix = IsUnsafe ? "*" : "&";
+        string prefix = IsUnsafe ? (IsRValue ? "**" : "*") : (IsRValue ? "&&" : "&");
         string lt = !IsUnsafe && Lifetime.Kind is LifetimeKind.Static or LifetimeKind.Param ? Lifetime.ToDisplayString(context) + " " : string.Empty;
         return IsMutable ? $"mut {prefix}{lt}{TargetType.ToDisplayString(context)}" : $"{prefix}{lt}{TargetType.ToDisplayString(context)}";
     }

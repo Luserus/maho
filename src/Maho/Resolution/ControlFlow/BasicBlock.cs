@@ -23,12 +23,12 @@ internal sealed class BasicBlock
     /// <summary>
     /// Predecessor basic blocks from which control flow enters this block.
     /// </summary>
-    public List<BasicBlock> Predecessors { get; } = [];
+    public List<BasicBlock> Predecessors { get; } = new(2);
 
     /// <summary>
     /// Successor basic blocks to which control flow transitions upon executing the terminator.
     /// </summary>
-    public List<BasicBlock> Successors { get; } = [];
+    public List<BasicBlock> Successors { get; } = new(2);
 
     /// <summary>
     /// The terminator specifying how execution leaves this block (branch, conditional branch, return, fallthrough, or unreachable).

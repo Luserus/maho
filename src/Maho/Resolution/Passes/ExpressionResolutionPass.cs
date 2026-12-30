@@ -51,6 +51,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         uncollapsedLocals.Clear();
         expectedExpressionTypes.Clear();
         lambdaCapturedSymbols.Clear();
+        ResetExtensionCache();
+        ResetOperatorCaches();
         CacheIntrinsicHandles();
         ResolveFunctionBody(body, bodyScope, callableHandle, expectedReturnType);
     }
@@ -127,37 +129,54 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         loopDeclaredLocals.Clear();
         namespaceChains.Clear();
         memberAccessReceivers.Clear();
+        ResetExtensionCache();
+        ResetOperatorCaches();
         CacheIntrinsicHandles();
 
-        // 1. Resolve top-level statements / main scope locals
-        ResolveTopLevelStatements();
-
-        // 1.5. Resolve constants
-        foreach (var constant in context.ConstantSymbols.ToArray())
+        // 1. Resolve constants first so top-level statements and array initializers see folded values
+        int constCount = context.ConstantSymbols.Count;
+        for (int i = 0; i < constCount; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(constant));
+            var constant = context.ConstantSymbols[i];
+            context.CurrentTreeFilePath = constant.Syntax?.GetSource()?.FilePath ?? context.GetSymbolTreeFilePath(context.MakeHandle(EishoCodec.TableId.ConstDef, i));
             ResolveConstant(constant);
         }
 
+        // 1.5. Resolve top-level statements / main scope locals
+        ResolveTopLevelStatements();
+
         // 2. Resolve global variable initializers
-        foreach (var global in context.GlobalVariableSymbols.ToArray())
+        int globalCount = context.GlobalVariableSymbols.Count;
+        for (int i = 0; i < globalCount; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(global));
+            var global = context.GlobalVariableSymbols[i];
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(context.MakeHandle(EishoCodec.TableId.GlobalDef, i));
             if (global.Syntax is { } varDecl && visitedDeclarations.Add(varDecl))
                 ResolveVariableDeclaration(varDecl, global.EnclosingScope, default);
         }
 
         // 3. Resolve field initializers
-        foreach (var field in context.FieldSymbols.ToArray())
+        int fieldCount = context.FieldSymbols.Count;
+        for (int i = 0; i < fieldCount; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(field));
+            var field = context.FieldSymbols[i];
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(context.MakeHandle(EishoCodec.TableId.FieldDef, i));
             if (field.Syntax is { } varDecl && visitedDeclarations.Add(varDecl))
                 ResolveVariableDeclaration(varDecl, field.EnclosingScope, default);
         }
 
-        // 4. Resolve function bodies
-        foreach (var function in context.FunctionSymbols.ToArray())
+        // 4. Collect and resolve function bodies
+        // Keep const bodies, proc macros, local functions, and bodies containing Lambdas or EnumVariantPatterns sequential
+        // (lambdas synthesize closure types/conformances; EnumVariantPattern creates local symbols).
+        List<BodyWorkItem>? parallelItems = null;
+        List<BodyWorkItem>? sequentialItems = null;
+
+        int funcCount = context.FunctionSymbols.Count;
+        for (int i = 0; i < funcCount; i++)
         {
+            var function = context.FunctionSymbols[i];
+            if (!function.IsFreeFunction)
+                continue;
             if (context.IsPhase1Staging &&
                 !function.Flags.HasFlag(FunctionFlags.Const) &&
                 !function.Flags.HasFlag(FunctionFlags.ConstOnly) &&
@@ -165,32 +184,48 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 function.IntrinsicConstSignature is null)
                 continue;
 
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(function));
+            var fnHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, i);
             if (function.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
-                var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(function));
-                if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth++;
-                try { ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(function), function.ReturnType); }
-                finally { if (function.Flags.HasFlag(FunctionFlags.Const)) constValueDepth--; }
+                var filePath = context.GetSymbolTreeFilePath(fnHandle);
+                var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(fnHandle, function));
+                bool isConst = function.Flags.HasFlag(FunctionFlags.Const);
+                var item = new BodyWorkItem(fnHandle, syntax.Body, scope, function.ReturnType, filePath, isConst, BaseClause: null, AccessorKind: null);
+                if (isConst || ContainsSequentialOnlySyntax(syntax.Body))
+                {
+                    sequentialItems ??= [];
+                    sequentialItems.Add(item);
+                }
+                else
+                {
+                    parallelItems ??= [];
+                    parallelItems.Add(item);
+                }
             }
         }
 
-        // 4b. Resolve procedural macro bodies
-        foreach (var procMacro in context.ProcMacroSymbols.ToArray())
+        // 4b. Resolve procedural macro bodies sequentially
+        int procMacroCount = context.ProcMacroSymbols.Count;
+        for (int i = 0; i < procMacroCount; i++)
         {
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(procMacro));
+            var procMacro = context.ProcMacroSymbols[i];
+            var pmHandle = context.MakeHandle(SymbolKind.ProcMacro, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(pmHandle);
             if (procMacro.Syntax.Body is { } body && visitedBodies.Add(body))
             {
-                var scope = context.GetSyntaxScope(body, GetOwnedScope(procMacro));
+                var scope = context.GetSyntaxScope(body, GetOwnedScope(pmHandle, procMacro));
                 constValueDepth++;
-                try { ResolveFunctionBody(body, scope, ResolutionContext.GetHandle(procMacro), procMacro.ReturnType); }
+                try { ResolveFunctionBody(body, scope, pmHandle, procMacro.ReturnType); }
                 finally { constValueDepth--; }
             }
         }
 
-        // 5. Resolve method bodies
-        foreach (var method in context.MethodSymbols.ToArray())
+        // 5. Collect method bodies
+        for (int i = 0; i < funcCount; i++)
         {
+            var method = context.FunctionSymbols[i];
+            if (!method.IsMethod && !method.IsLocal)
+                continue;
             if (context.IsPhase1Staging &&
                 !method.Flags.HasFlag(FunctionFlags.Const) &&
                 !method.Flags.HasFlag(FunctionFlags.ConstOnly) &&
@@ -199,34 +234,32 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 !IsConstTypeOwner(method.Parent))
                 continue;
 
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(method));
+            var mHandle = context.MakeHandle(EishoCodec.TableId.FuncDef, i);
             if (method.Syntax is { } syntax && visitedBodies.Add(syntax.Body))
             {
-                var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(method));
+                var filePath = context.GetSymbolTreeFilePath(mHandle);
+                var scope = context.GetSyntaxScope(syntax.Body, GetOwnedScope(mHandle, method));
                 bool isConstMethod = method.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(method.Parent);
-                if (isConstMethod) constValueDepth++;
-                try
+                var baseClause = syntax.Signature.BaseClause;
+                var item = new BodyWorkItem(mHandle, syntax.Body, scope, method.ReturnType, filePath, isConstMethod, baseClause, AccessorKind: null);
+                if (method.IsLocal || isConstMethod || ContainsSequentialOnlySyntax(syntax.Body) || (baseClause is not null && ContainsSequentialOnlySyntax(baseClause)))
                 {
-                    if (syntax.Signature.BaseClause is { } baseClause)
-                    {
-                        foreach (var init in baseClause.Initializers)
-                        {
-                            foreach (var arg in init.Arguments)
-                                ResolveExpression(arg, scope, ResolutionContext.GetHandle(method));
-                        }
-                    }
-                    ResolveFunctionBody(syntax.Body, scope, ResolutionContext.GetHandle(method), method.ReturnType);
+                    sequentialItems ??= [];
+                    sequentialItems.Add(item);
                 }
-                finally
+                else
                 {
-                    if (isConstMethod) constValueDepth--;
+                    parallelItems ??= [];
+                    parallelItems.Add(item);
                 }
             }
         }
 
-        // 6. Resolve property accessors
-        foreach (var property in context.PropertySymbols.ToArray())
+        // 6. Collect property accessors
+        int propCount = context.PropertySymbols.Count;
+        for (int i = 0; i < propCount; i++)
         {
+            var property = context.PropertySymbols[i];
             if (context.IsPhase1Staging &&
                 !property.Flags.HasFlag(FunctionFlags.Const) &&
                 !property.Flags.HasFlag(FunctionFlags.ConstOnly) &&
@@ -235,9 +268,10 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 !IsConstTypeOwner(property.Parent))
                 continue;
 
-            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(ResolutionContext.GetHandle(property));
+            var propHandle = context.MakeHandle(EishoCodec.TableId.PropertyDef, i);
             if (property.Syntax is { } syntax)
             {
+                var filePath = context.GetSymbolTreeFilePath(propHandle);
                 bool isConstOwner = property.Flags.HasFlag(FunctionFlags.Const) || IsConstTypeOwner(property.Parent);
                 foreach (var accessor in syntax.Body.Accessors)
                 {
@@ -245,19 +279,172 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     {
                         var scope = context.GetSyntaxScope(accessor.Body, property.EnclosingScope);
                         var expectedReturn = accessor.Kind is PropertyAccessorKind.Get ? property.Type : voidType;
-                        currentAccessorKind = accessor.Kind;
                         var accFlags = accessor.Modifiers.Count > 0 ? property.Flags : (accessor.Kind == PropertyAccessorKind.Get ? property.GetterFlags : property.SetterFlags);
                         bool isConstAccessor = isConstOwner || accFlags.HasFlag(FunctionFlags.Const);
-                        if (isConstAccessor) constValueDepth++;
-                        try { ResolveFunctionBody(accessor.Body, scope, ResolutionContext.GetHandle(property), expectedReturn); }
-                        finally { if (isConstAccessor) constValueDepth--; }
-                        currentAccessorKind = null;
+                        var item = new BodyWorkItem(propHandle, accessor.Body, scope, expectedReturn, filePath, isConstAccessor, BaseClause: null, AccessorKind: accessor.Kind);
+                        if (isConstAccessor || ContainsSequentialOnlySyntax(accessor.Body))
+                        {
+                            sequentialItems ??= [];
+                            sequentialItems.Add(item);
+                        }
+                        else
+                        {
+                            parallelItems ??= [];
+                            parallelItems.Add(item);
+                        }
                     }
                 }
             }
         }
 
+        if (parallelItems is { Count: >= ParallelBodyThreshold })
+        {
+            EnsureExtensionCache();
+            int diagStart = context.Diagnostics.Count;
+            var profiler = context.Profiler;
+            context.IsParallelExpressionPass = true;
+            context.ResolvedTree.IsParallel = true;
+            try
+            {
+                System.Threading.Tasks.Parallel.For(
+                    0,
+                    parallelItems.Count,
+                    () =>
+                    {
+                        var worker = new ExpressionResolutionPass();
+                        worker.InitWorkerFrom(this);
+                        long allocStart = profiler is not null ? GC.GetAllocatedBytesForCurrentThread() : 0L;
+                        return (Worker: worker, AllocStart: allocStart);
+                    },
+                    (i, _, state) =>
+                    {
+                        state.Worker.ExecuteBodyWorkItem(parallelItems[i]);
+                        return state;
+                    },
+                    state =>
+                    {
+                        if (profiler is not null)
+                            profiler.RecordWorkerAlloc(GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+                    });
+            }
+            finally
+            {
+                context.ResolvedTree.IsParallel = false;
+                context.IsParallelExpressionPass = false;
+            }
+            context.Diagnostics.SortSince(diagStart);
+        }
+        else if (parallelItems is not null)
+        {
+            for (int i = 0; i < parallelItems.Count; i++)
+                ExecuteBodyWorkItem(parallelItems[i]);
+        }
+
+        if (sequentialItems is not null)
+        {
+            int seqDiagStart = context.Diagnostics.Count;
+            for (int i = 0; i < sequentialItems.Count; i++)
+                ExecuteBodyWorkItem(sequentialItems[i]);
+            if (parallelItems is { Count: >= ParallelBodyThreshold })
+                context.Diagnostics.SortSince(seqDiagStart);
+        }
+
         context.CurrentTreeFilePath = null;
+    }
+
+    private const int ParallelBodyThreshold = 16;
+
+    private readonly record struct BodyWorkItem(
+        SymbolHandle Handle,
+        FunctionBody Body,
+        Scope Scope,
+        TypeRef ExpectedReturnType,
+        string? FilePath,
+        bool IsConst,
+        BaseInitializerClause? BaseClause,
+        PropertyAccessorKind? AccessorKind);
+
+    private void InitWorkerFrom(ExpressionResolutionPass source)
+    {
+        context = source.context;
+        hInt8 = source.hInt8;
+        hInt16 = source.hInt16;
+        hInt32 = source.hInt32;
+        hInt64 = source.hInt64;
+        hInt128 = source.hInt128;
+        hNInt = source.hNInt;
+        hUInt8 = source.hUInt8;
+        hUInt16 = source.hUInt16;
+        hUInt32 = source.hUInt32;
+        hUInt64 = source.hUInt64;
+        hUInt128 = source.hUInt128;
+        hNUInt = source.hNUInt;
+        hFloat16 = source.hFloat16;
+        hFloat32 = source.hFloat32;
+        hFloat64 = source.hFloat64;
+        hFloat128 = source.hFloat128;
+        hBool = source.hBool;
+        hChar = source.hChar;
+        hStr = source.hStr;
+        voidType = source.voidType;
+        boolType = source.boolType;
+        cachedVisibleExtensions = source.cachedVisibleExtensions;
+        cachedExtensionsByTarget = source.cachedExtensionsByTarget;
+        cachedUnindexedExtensions = source.cachedUnindexedExtensions;
+    }
+
+    private void ExecuteBodyWorkItem(BodyWorkItem item)
+    {
+        context.CurrentTreeFilePath = item.FilePath;
+        if (item.IsConst)
+            constValueDepth++;
+        if (item.AccessorKind is { } accKind)
+            currentAccessorKind = accKind;
+        try
+        {
+            if (item.BaseClause is { } baseClause)
+            {
+                foreach (var init in baseClause.Initializers)
+                {
+                    foreach (var arg in init.Arguments)
+                        ResolveExpression(arg, item.Scope, item.Handle);
+                }
+            }
+            ResolveFunctionBody(item.Body, item.Scope, item.Handle, item.ExpectedReturnType);
+        }
+        finally
+        {
+            if (item.AccessorKind is not null)
+                currentAccessorKind = null;
+            if (item.IsConst)
+                constValueDepth--;
+        }
+    }
+
+    private static bool ContainsSequentialOnlySyntax(SyntaxNode root)
+    {
+        var visitor = new SequentialOnlySyntaxVisitor();
+        visitor.Visit(root);
+        return visitor.Found;
+    }
+
+    private struct SequentialOnlySyntaxVisitor : ISyntaxChildVisitor
+    {
+        public bool Found;
+
+        public void Visit(SyntaxNode node)
+        {
+            if (Found || node is Token)
+                return;
+            if (node is LambdaExpression or EnumVariantPattern or FunctionDeclaration)
+            {
+                Found = true;
+                return;
+            }
+            SyntaxSpan.VisitChildren(node, ref this);
+        }
+
+        public void Visit(string propertyName, SyntaxNode child) => Visit(child);
     }
 
     /// <summary>
@@ -320,13 +507,20 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>Checks whether a type reference corresponds to empty tuple ().</summary>
     private bool IsVoidType(TypeRef t) => t.IsEmptyTuple;
 
-    /// <summary>Retrieves the lexical child scope owned by a symbol, or returns its enclosing scope.</summary>
+    /// <summary>Retrieves the lexical child scope owned by a handle, or returns <paramref name="symbol"/>'s enclosing scope.</summary>
+    private static Scope GetOwnedScope(SymbolHandle handle, Symbol symbol) =>
+        symbol.EnclosingScope.GetChildScope(handle) ?? symbol.EnclosingScope;
+
+    /// <summary>Resolves the handle of <paramref name="symbol"/> from its enclosing scope table (O(1) via <see cref="Scope.SymbolsByName"/>).</summary>
+    private static SymbolHandle FindHandle(Symbol symbol) =>
+        ResolutionContext.FindHandleInScope(symbol);
+
     private static Scope GetOwnedScope(Symbol symbol) =>
-        symbol.EnclosingScope.GetChildScope(ResolutionContext.GetHandle(symbol)) ?? symbol.EnclosingScope;
+        GetOwnedScope(FindHandle(symbol), symbol);
 
     /// <summary>
     /// Resolves top-level statements across compilation units that opted into top-level execution.
-    /// Traverses statements under the synthetic main function and collapses remaining unconstrained locals.
+    /// Traverses statements under the synthetic <c>&lt;ModuleInit&gt;</c> function and collapses remaining unconstrained locals.
     /// </summary>
     private void ResolveTopLevelStatements()
     {
@@ -336,21 +530,23 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             {
                 context.CurrentTreeFilePath = tree.FilePath;
                 var scope = context.GetSyntaxScope(unit, context.GlobalScope);
-                SymbolHandle? main = null;
+                SymbolHandle? moduleInit = null;
                 Scope statementScope = scope;
 
-                foreach (var function in context.FunctionSymbols)
+                for (int fi = 0; fi < context.FunctionSymbols.Count; fi++)
                 {
+                    var function = context.FunctionSymbols[fi];
                     if (function.Syntax is null && ReferenceEquals(function.EnclosingScope, scope))
                     {
-                        main = ResolutionContext.GetHandle(function);
-                        statementScope = GetOwnedScope(function);
+                        var fh = context.MakeHandle(EishoCodec.TableId.FuncDef, fi);
+                        moduleInit = fh;
+                        statementScope = GetOwnedScope(fh, function);
                         break;
                     }
                 }
 
-                ResolveTopLevelMembers(unit.Members, statementScope, main ?? default);
-                CollapseRemainingLocals(statementScope, main ?? default);
+                ResolveTopLevelMembers(unit.Members, statementScope, moduleInit ?? default);
+                CollapseRemainingLocals(statementScope, moduleInit ?? default);
             }
         }
         context.CurrentTreeFilePath = null;
@@ -359,30 +555,30 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <summary>
     /// Recursively resolves top-level statements and member declarations (blocks, namespaces, expressions).
     /// </summary>
-    private void ResolveTopLevelMembers(IReadOnlyList<TopLevel> members, Scope scope, SymbolHandle main)
+    private void ResolveTopLevelMembers(IReadOnlyList<TopLevel> members, Scope scope, SymbolHandle moduleInit)
     {
         foreach (var member in members)
         {
             switch (member)
             {
                 case TopLevelBlockDeclaration block:
-                    ResolveTopLevelMembers(block.Members, context.GetSyntaxScope(block, scope), main);
+                    ResolveTopLevelMembers(block.Members, context.GetSyntaxScope(block, scope), moduleInit);
                     break;
                 case NamespaceDeclaration ns when ns.Body is NamespaceBlockBody body:
-                    ResolveTopLevelMembers(body.Members, context.GetSyntaxScope(body, scope), main);
+                    ResolveTopLevelMembers(body.Members, context.GetSyntaxScope(body, scope), moduleInit);
                     break;
                 case TopLevelVariableDeclaration varDecl:
-                    ResolveVariableDeclaration(varDecl.Declaration, scope, main);
+                    ResolveVariableDeclaration(varDecl.Declaration, scope, moduleInit);
                     break;
                 case TopLevelExpressionStatement exprStmt:
-                    ResolveExpression(exprStmt.Expression, scope, main);
+                    ResolveExpression(exprStmt.Expression, scope, moduleInit);
                     break;
                 case TopLevelReturnStatement retStmt:
                     if (retStmt.Statement.Expression is { } retExpr)
-                        ResolveExpression(retExpr, scope, main);
+                        ResolveExpression(retExpr, scope, moduleInit);
                     break;
                 case TopLevelThrowStatement throwStmt:
-                    ResolveTopLevelThrowStatement(throwStmt, scope, main);
+                    ResolveTopLevelThrowStatement(throwStmt, scope, moduleInit);
                     break;
             }
         }
@@ -428,7 +624,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 if ((t.IsLiteral || ContainsUncollapsedLiteral(t)) &&
                     (constValueDepth == 0 || (exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral)))
                 {
-                    bool hasExplicitReturn = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError;
+                    bool hasExplicitReturn = exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsOpaque;
                     var targetType = hasExplicitReturn
                         ? expectedReturnType
                         : CollapseLiteralToDefault(t);
@@ -438,7 +634,33 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 // Final expression acts as implicit return: verify type compatibility against expected return type
                 if (exprStmt.IsFinalExpression && !expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !t.IsUnresolved && !t.IsError)
                 {
-                    if (!expectedReturnType.IsAssignableFrom(t, context))
+                    if (expectedReturnType.SpecialType is OpaqueSemanticType opFinal)
+                    {
+                        if (!opFinal.TargetTrait.IsAssignableFrom(t, context))
+                        {
+                            context.Diagnostics.ReportReturnTypeMismatch(
+                                exprStmt.Expression.GetSpan() ?? default,
+                                t.ToQualifiedString(context),
+                                opFinal.TargetTrait.ToQualifiedString(context),
+                                exprLabel: t.ToLabelString(context, scope),
+                                returnLabel: opFinal.ToDisplayString(context),
+                                source: exprStmt.GetSource());
+                        }
+                        else if (context.OpaqueReturnConcreteTypes.TryGetValue(opFinal.OwnerCallable, out var prevFinal) &&
+                                 !prevFinal.Equals(t))
+                        {
+                            context.Diagnostics.ReportError(
+                                "MH0342",
+                                $"opaque return type '{opFinal.ToDisplayString(context)}' must return a single concrete type across all paths (got '{t.ToDisplayString(context)}', previously '{prevFinal.ToDisplayString(context)}'); use a trait reference ('{opFinal.TargetTrait.ToDisplayString(context)} mut&'), 'Box<{opFinal.TargetTrait.ToDisplayString(context)}>', or an enum for multiple concrete types",
+                                exprStmt.Expression.GetSpan() ?? default,
+                                exprStmt.GetSource());
+                        }
+                        else
+                        {
+                            context.OpaqueReturnConcreteTypes[opFinal.OwnerCallable] = t;
+                        }
+                    }
+                    else if (!expectedReturnType.IsAssignableFrom(t, context))
                     {
                         context.Diagnostics.ReportReturnTypeMismatch(
                             exprStmt.Expression.GetSpan() ?? default,
@@ -473,6 +695,15 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
             case LocalGotoStatement:
                 break;
+
+            case LocalConditionalDirectiveStatement condStmt:
+                foreach (var br in condStmt.Branches)
+                {
+                    Scope branchScope = context.GetSyntaxScope(br, scope);
+                    foreach (var inner in br.Statements)
+                        ResolveLocal(inner, branchScope, containingFunction, expectedReturnType);
+                }
+                break;
         }
     }
 
@@ -495,7 +726,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
         if (returnStmt.Statement.Expression is { } expr)
         {
-            if (!expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral)
+            if (!expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError && !expectedReturnType.IsLiteral && !expectedReturnType.IsOpaque)
                 expectedExpressionTypes[expr] = expectedReturnType;
 
             var returnedType = ResolveExpression(expr, scope, containingFunction);
@@ -503,6 +734,34 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
             if (returnedType.IsError || returnedType.Kind == TypeRefKind.Error)
                 return;
+
+            if (expectedReturnType.SpecialType is OpaqueSemanticType opRet)
+            {
+                if (!opRet.TargetTrait.IsAssignableFrom(returnedType, context))
+                {
+                    context.Diagnostics.ReportReturnTypeMismatch(
+                        span,
+                        returnedType.ToQualifiedString(context),
+                        opRet.TargetTrait.ToQualifiedString(context),
+                        exprLabel: returnedType.ToLabelString(context, scope),
+                        returnLabel: opRet.ToDisplayString(context),
+                        source: returnStmt.GetSource());
+                }
+                else if (context.OpaqueReturnConcreteTypes.TryGetValue(opRet.OwnerCallable, out var prevConcrete) &&
+                         !prevConcrete.Equals(returnedType))
+                {
+                    context.Diagnostics.ReportError(
+                        "MH0342",
+                        $"opaque return type '{opRet.ToDisplayString(context)}' must return a single concrete type across all paths (got '{returnedType.ToDisplayString(context)}', previously '{prevConcrete.ToDisplayString(context)}'); use a trait reference ('{opRet.TargetTrait.ToDisplayString(context)} mut&'), 'Box<{opRet.TargetTrait.ToDisplayString(context)}>', or an enum for multiple concrete types",
+                        span,
+                        returnStmt.GetSource());
+                }
+                else
+                {
+                    context.OpaqueReturnConcreteTypes[opRet.OwnerCallable] = returnedType;
+                }
+                return;
+            }
 
             if (lambdaReturnTypes.Count > 0)
                 lambdaReturnTypes.Peek().Add(returnedType);
@@ -645,12 +904,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// </summary>
     /// <param name="throwStmt">The top-level throw statement syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
-    /// <param name="main">Handle to the synthetic top-level main function.</param>
-    private void ResolveTopLevelThrowStatement(TopLevelThrowStatement throwStmt, Scope scope, SymbolHandle main)
+    /// <param name="moduleInit">Handle to the synthetic top-level <c>&lt;ModuleInit&gt;</c> function.</param>
+    private void ResolveTopLevelThrowStatement(TopLevelThrowStatement throwStmt, Scope scope, SymbolHandle moduleInit)
     {
         if (throwStmt.Statement.Expression is { } expr)
         {
-            var thrownType = ResolveExpression(expr, scope, main);
+            var thrownType = ResolveExpression(expr, scope, moduleInit);
             if (thrownType.IsError || thrownType.Kind == TypeRefKind.Error)
                 return;
 
@@ -781,6 +1040,24 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// </list>
     /// </para>
     /// </summary>
+    /// <summary>Returns whether <paramref name="expr"/> is an rvalue/temporary expression (not a direct lvalue storage place).</summary>
+    private static bool IsRValueExpression(Expression expr)
+    {
+        while (expr is ParenthesizedExpression paren)
+            expr = paren.Expression;
+
+        return expr switch
+        {
+            IdentifierNameExpression => false,
+            MemberAccessExpression => false,
+            IndexExpression => false,
+            GenericIndexExpression => false,
+            ScopeResolutionExpression => false,
+            UnaryExpression u when u.OperatorToken.Kind is TokenKind.Asterisk or TokenKind.Ampersand => false,
+            _ => true
+        };
+    }
+
     private void ResolveVariableDeclaration(VariableDeclaration declaration, Scope scope, SymbolHandle containingFunction)
     {
         var declarator = declaration.Declarator;
@@ -935,7 +1212,17 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     }
                     else
                     {
-                        if (TypeRef.UnwrapDyn(st).SpecialType is AliasSemanticType { IsMutable: true } &&
+                        if (TypeRef.UnwrapDyn(st).SpecialType is AliasSemanticType { IsRValue: true } rvalAlias)
+                        {
+                            if (!IsRValueExpression(initExpr))
+                            {
+                                context.Diagnostics.ReportRValueReferenceRequiresRValue(
+                                    initExpr.GetSpan() ?? default,
+                                    rvalAlias.ToDisplayString(context),
+                                    declaration.GetSource());
+                            }
+                        }
+                        else if (TypeRef.UnwrapDyn(st).SpecialType is AliasSemanticType { IsMutable: true } &&
                             !EvaluatePlaceWritability(initExpr, initType, scope, containingFunction, allowUninitLocal: false, isAssignmentTarget: false))
                         {
                             context.Diagnostics.ReportCannotMutateImmutable(
@@ -1009,7 +1296,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     private Symbol? ResolveLocalOrFieldSymbol(Scope scope, SymbolPart name)
     {
         var syms = scope[new SymbolName(name)];
-        return syms.FirstOrDefault(s => s is LocalVariableSymbol or FieldSymbol or GlobalVariableSymbol);
+        foreach (var entry in syms)
+        {
+            if (entry.Symbol is LocalVariableSymbol or FieldSymbol or GlobalVariableSymbol)
+                return entry.Symbol;
+        }
+        return null;
     }
 
     /// <summary>
@@ -1044,13 +1336,28 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// Resolves a top-level or member constant's initializer expression, collapsing literals or checking assignability against its declared type.
     /// </summary>
     /// <param name="constant">The constant symbol to resolve.</param>
+    private bool inTraitConstantDefault;
+
     private void ResolveConstant(ConstantSymbol constant)
     {
-        if (constant.Syntax is not { } syntax)
+        if (constant.Syntax is not { } syntax || syntax.Value is null)
             return;
 
         var constScope = context.GetSyntaxScope(syntax, constant.EnclosingScope);
-        var valType = ResolveExpression(syntax.Value, constScope, default);
+        bool prevInTraitConst = inTraitConstantDefault;
+        inTraitConstantDefault = constant.Parent != default &&
+            context.GetTypeSymbol(context.UnwrapAlias(constant.Parent)) is { TypeKind: TypeKind.Trait };
+        TypeRef valType;
+        try
+        {
+            if (syntax.Type is not null && constant.Type.IsResolved)
+                expectedExpressionTypes[syntax.Value] = constant.Type;
+            valType = ResolveExpression(syntax.Value, constScope, default);
+        }
+        finally
+        {
+            inTraitConstantDefault = prevInTraitConst;
+        }
 
         if (syntax.Type is null)
         {
@@ -1071,6 +1378,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     source: syntax.Value.GetSource());
             }
         }
+        if (constant.Value.Kind == ConstantValueKind.None)
+        {
+            var foldedConst = Passes.ConstantFoldingPass.Evaluate(syntax.Value, context);
+            if (foldedConst.Kind != ConstantValueKind.None)
+                constant.Value = foldedConst;
+        }
     }
 
     /// <summary>
@@ -1081,10 +1394,25 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     private void ResolveConstantDeclaration(ConstantDeclaration declaration, Scope scope, SymbolHandle containingFunction)
     {
-        var valType = ResolveExpression(declaration.Value, scope, containingFunction);
         var name = ResolutionContext.GetSymbolName(declaration.Identifier).Last;
         var syms = scope[new SymbolName(name)];
-        ConstantSymbol? constant = syms.OfType<ConstantSymbol>().FirstOrDefault();
+        ConstantSymbol? constant = null;
+        foreach (var entry in syms)
+        {
+            if (entry.Symbol is ConstantSymbol c)
+            {
+                constant = c;
+                break;
+            }
+        }
+
+        if (declaration.Value is null)
+            return;
+
+        if (constant is not null && declaration.Type is not null && constant.Type.IsResolved)
+            expectedExpressionTypes[declaration.Value] = constant.Type;
+
+        var valType = ResolveExpression(declaration.Value, scope, containingFunction);
 
         if (constant is not null)
         {
@@ -1106,6 +1434,12 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                         constant.Type.ToQualifiedString(context),
                         source: declaration.Value.GetSource());
                 }
+            }
+            if (constant.Value.Kind == ConstantValueKind.None)
+            {
+                var foldedLocalConst = Passes.ConstantFoldingPass.Evaluate(declaration.Value, context);
+                if (foldedLocalConst.Kind != ConstantValueKind.None)
+                    constant.Value = foldedLocalConst;
             }
         }
     }
@@ -1305,7 +1639,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         if (containingFunction == default || context.GetSymbol(containingFunction) is not { } fnSym)
             return false;
 
-        if (fnSym is FunctionSymbol topFn)
+        if (fnSym is FunctionSymbol topFn && topFn.IsFreeFunction)
         {
             visibility = AccessibilityExtensions.FromFunctionFlags(topFn.Flags, isTopLevel: true);
             return true;
@@ -1313,7 +1647,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
         Accessibility memberAcc;
         SymbolHandle? parentH;
-        if (fnSym is MethodSymbol m)
+        if (fnSym is FunctionSymbol m)
         {
             memberAcc = AccessibilityExtensions.FromFunctionFlags(m.Flags, isTopLevel: false);
             parentH = m.Parent;
@@ -1334,7 +1668,6 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
             ownerAcc = parentSym switch
             {
                 TypeSymbol ts => AccessibilityExtensions.FromTypeFlags(ts.Flags, isTopLevel: true),
-                NestedTypeSymbol nts => AccessibilityExtensions.FromTypeFlags(nts.Flags, isTopLevel: false),
                 ExtensionSymbol ext => ext.Accessibility,
                 _ => Accessibility.Public
             };
@@ -1360,7 +1693,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
         SymbolHandle? ownerH = context.GetSymbol(containingFunction) switch
         {
-            MethodSymbol m => m.Parent,
+            FunctionSymbol m when m.Parent is not null => m.Parent,
             PropertySymbol p => p.Parent,
             _ => null
         };
@@ -1400,7 +1733,6 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         bool isDestManagedTrait = context.GetSymbol(unwrappedDest) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Trait && ts.Flags.HasFlag(TypeFlags.Managed),
-            NestedTypeSymbol nts => nts.TypeKind == TypeKind.Trait && nts.Flags.HasFlag(TypeFlags.Managed),
             _ => false
         };
 
@@ -1430,7 +1762,6 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         bool isSrcClassOrTrait = srcType.Handle is { } srcH && context.GetSymbol(context.UnwrapAlias(srcH)) switch
         {
             TypeSymbol ts => ts.TypeKind is TypeKind.Class or TypeKind.Trait,
-            NestedTypeSymbol nts => nts.TypeKind is TypeKind.Class or TypeKind.Trait,
             _ => false
         };
 

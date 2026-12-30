@@ -100,13 +100,19 @@
         }
       }
     ],
+    "commands": [
+      {
+        "command": "maho.restartServer",
+        "title": "Maho: Restart Language Server"
+      }
+    ],
     "configuration": {
       "title": "Maho",
       "properties": {
         "maho.miryoPath": {
           "type": "string",
           "default": "",
-          "description": "Optional explicit path to the miryo executable used to route 'miryo ls --stdio'."
+          "description": "Optional explicit path to the miryo executable used to route 'miryo ls --stdio' (supports ${workspaceFolder}; workspace-scoped values require Workspace Trust)."
         },
         "maho.trace.server": {
           "type": "string",
@@ -117,21 +123,44 @@
           ],
           "default": "off",
           "description": "Traces the communication between VS Code and miryo ls."
+        },
+        "maho.hover.showFunctionRuntimeType": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the '(type) ...' runtime function or method type line when hovering over functions and methods."
+        },
+        "maho.hover.parameterTypeVerbosity": {
+          "type": "string",
+          "enum": [
+            "short",
+            "qualified",
+            "full"
+          ],
+          "default": "full",
+          "description": "Qualification verbosity for parameter types in hover signatures ('short', 'qualified', or 'full' with module prefix)."
+        },
+        "maho.hover.returnTypeVerbosity": {
+          "type": "string",
+          "enum": [
+            "short",
+            "qualified",
+            "full"
+          ],
+          "default": "full",
+          "description": "Qualification verbosity for return types in hover signatures ('short', 'qualified', or 'full' with module prefix)."
         }
       }
     }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
-  },
-  "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "compile": "tsc --noEmit -p ./ && npx --yes esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --minify --outfile=out/extension.js",
+    "watch": "npx --yes esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --sourcemap --outfile=out/extension.js --watch"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",
-    "typescript": "^5.4.0"
+    "typescript": "^5.4.0",
+    "vscode-languageclient": "^9.0.1"
   }
 }

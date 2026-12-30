@@ -1027,27 +1027,33 @@ public sealed partial class ParserTests
     {
         var u64Lit = Assert.IsType<MemberFunctionDeclaration>(ParseSingleMember("""
             [IntrinsicFunction("UInt64.<u64>")]
-            public literal u64(V: int);
+            public literal u64<V: int>;
             """, typeof(MemberFunctionDeclaration)));
         Assert.Equal(SpecialFunctionKind.Literal, u64Lit.Function.SpecialKind);
-        Assert.Equal("u64", Assert.IsType<SimpleName>(u64Lit.Function.Signature.Identifier).Name.Value);
-        Assert.Single(u64Lit.Function.Signature.Parameters);
+        var u64Gen = Assert.IsType<GenericName>(u64Lit.Function.Signature.Identifier);
+        Assert.Equal("u64", u64Gen.Name.Value);
+        Assert.Single(u64Gen.GenericParameters);
+        Assert.Empty(u64Lit.Function.Signature.Parameters);
         Assert.IsType<FunctionEmptyBody>(u64Lit.Function.Body);
 
         var distLit = Assert.IsType<MemberFunctionDeclaration>(ParseSingleMember("""
-            public literal km(V: int) => Distance.FromKm(V);
+            public literal km<V: int> => Distance.FromKm(V);
             """, typeof(MemberFunctionDeclaration)));
         Assert.Equal(SpecialFunctionKind.Literal, distLit.Function.SpecialKind);
-        Assert.Equal("km", Assert.IsType<SimpleName>(distLit.Function.Signature.Identifier).Name.Value);
+        var distGen = Assert.IsType<GenericName>(distLit.Function.Signature.Identifier);
+        Assert.Equal("km", distGen.Name.Value);
+        Assert.Single(distGen.GenericParameters);
         Assert.Null(distLit.Function.Signature.ArrowToken);
         Assert.IsType<FunctionLambdaBody>(distLit.Function.Body);
 
         var strLit = Assert.IsType<MemberFunctionDeclaration>(ParseSingleMember("""
             [IntrinsicFunction("Str.<str>")]
-            public literal str(v: str) -> Str&;
+            public literal str<v: str> -> Str&;
             """, typeof(MemberFunctionDeclaration)));
         Assert.Equal(SpecialFunctionKind.Literal, strLit.Function.SpecialKind);
-        Assert.Equal("str", Assert.IsType<SimpleName>(strLit.Function.Signature.Identifier).Name.Value);
+        var strGen = Assert.IsType<GenericName>(strLit.Function.Signature.Identifier);
+        Assert.Equal("str", strGen.Name.Value);
+        Assert.Single(strGen.GenericParameters);
         Assert.NotNull(strLit.Function.Signature.ArrowToken);
         var modifiedRet = Assert.IsType<ModifiedType>(strLit.Function.Signature.ReturnType);
         Assert.IsType<ReferenceTypeModifier>(modifiedRet.Modifier);

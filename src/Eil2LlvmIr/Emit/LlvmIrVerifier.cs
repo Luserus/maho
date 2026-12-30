@@ -28,7 +28,7 @@ public static class LlvmIrVerifier
             if (line.Length == 0 || line.StartsWith(';'))
                 continue;
 
-            int commentIdx = line.IndexOf(';');
+            int commentIdx = FindCommentStart(line);
             if (commentIdx >= 0)
                 line = line[..commentIdx].Trim();
             if (line.Length == 0)
@@ -79,8 +79,17 @@ public static class LlvmIrVerifier
                 }
             }
 
-            foreach (char c in line)
+            bool inString = false;
+            for (int i = 0; i < line.Length; i++)
             {
+                char c = line[i];
+                if (c == '"')
+                {
+                    inString = !inString;
+                    continue;
+                }
+                if (inString)
+                    continue;
                 if (c == '{') braceDepth++;
                 else if (c == '}') braceDepth--;
                 if (braceDepth < 0)
@@ -105,6 +114,20 @@ public static class LlvmIrVerifier
         }
 
         return diags;
+    }
+
+    private static int FindCommentStart(string line)
+    {
+        bool inString = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '"')
+                inString = !inString;
+            else if (c == ';' && !inString)
+                return i;
+        }
+        return -1;
     }
 
     private static void CheckTerminator(

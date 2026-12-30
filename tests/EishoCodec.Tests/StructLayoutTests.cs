@@ -26,7 +26,7 @@ public sealed class StructLayoutTests
     public void AllRowStructsMatchSpecificationSizes()
     {
         // Tier 1
-        Assert.Equal(56, Unsafe.SizeOf<ModuleDefRow>());
+        Assert.Equal(80, Unsafe.SizeOf<ModuleDefRow>());
         Assert.Equal(16, Unsafe.SizeOf<ModuleRefRow>());
         Assert.Equal(16, Unsafe.SizeOf<NamespaceRow>());
         Assert.Equal(16, Unsafe.SizeOf<ExportedTypeRow>());
@@ -91,6 +91,9 @@ public sealed class StructLayoutTests
     {
         Assert.Equal(60, (int)Marshal.OffsetOf<MetaFileHeader>(nameof(MetaFileHeader.HeaderCrc32)));
         Assert.Equal(48, (int)Marshal.OffsetOf<ModuleDefRow>(nameof(ModuleDefRow.ConcreteIlEnd)));
+        Assert.Equal(56, (int)Marshal.OffsetOf<ModuleDefRow>(nameof(ModuleDefRow.OriginScopeStr)));
+        Assert.Equal(64, (int)Marshal.OffsetOf<ModuleDefRow>(nameof(ModuleDefRow.GlobalIdLo)));
+        Assert.Equal(72, (int)Marshal.OffsetOf<ModuleDefRow>(nameof(ModuleDefRow.GlobalIdHi)));
         Assert.Equal(8, (int)Marshal.OffsetOf<TypeDefRow>(nameof(TypeDefRow.PackedFlags)));
         Assert.Equal(28, (int)Marshal.OffsetOf<TypeDefRow>(nameof(TypeDefRow.FirstVariant)));
         Assert.Equal(8, (int)Marshal.OffsetOf<FuncDefRow>(nameof(FuncDefRow.PackedFlags)));

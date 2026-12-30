@@ -138,6 +138,62 @@ public sealed class SumTypesTests
         Assert.Empty(compilation.Diagnostics);
     }
 
+    [Fact]
+    public void VariantCreation_OnStructWithoutNew_ReportsMH0630_AndTracksParameterUsage()
+    {
+        var compilation = Compilation.FromSource(Prelude + """
+            public struct Vector2
+            {
+                public x: int32;
+                public y: int32;
+            }
+            public func Add(left: Vector2, right: Vector2) -> Vector2
+            {
+                return Vector2{ x = left.x + right.x, y = left.y + right.y };
+            }
+            """);
+
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0630" && d.Message.Contains("Vector2"));
+        Assert.DoesNotContain(compilation.Diagnostics, d => d.Code == "MH4001");
+    }
+
+    [Fact]
+    public void VariantCreation_OnNonStructVariant_ReportsMH0630()
+    {
+        var compilation = Compilation.FromSource(Prelude + """
+            public enum Shape
+            {
+                Point;
+            }
+            public func Run() -> ()
+            {
+                Shape.Point { x = 1 };
+            }
+            """);
+
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0630" && d.Message.Contains("Point"));
+    }
+
+    [Fact]
+    public void VariantCreation_StructVariant_ValidatesMissingUnknownAndTypeMismatchFields()
+    {
+        var compilation = Compilation.FromSource(Prelude + """
+            public enum Shape
+            {
+                Circle { radius: int32; }
+            }
+            public func Run() -> ()
+            {
+                Shape.Circle { unknown = 1 };
+                Shape.Circle { radius = true };
+            }
+            """);
+
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH0578" && d.Message.Contains("radius"));
+        Assert.Contains(compilation.Diagnostics, d => d.Message.Contains("unknown"));
+        Assert.Contains(compilation.Diagnostics, d => d.Message.Contains("bool"));
+    }
+
     // ==========================================
     // 2. Union Declaration & Algebraic Laws
     // ==========================================
@@ -195,9 +251,9 @@ public sealed class SumTypesTests
         var typeB = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "B");
         var typeC = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "C");
 
-        TypeRef refA = TypeRef.Resolved(ResolutionContext.GetHandle(typeA));
-        TypeRef refB = TypeRef.Resolved(ResolutionContext.GetHandle(typeB));
-        TypeRef refC = TypeRef.Resolved(ResolutionContext.GetHandle(typeC));
+        TypeRef refA = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeA));
+        TypeRef refB = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeB));
+        TypeRef refC = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeC));
 
         // 1. Commutativity: (A | B) == (B | A)
         TypeRef u1 = TypeRef.Union([refA, refB]);
@@ -233,8 +289,8 @@ public sealed class SumTypesTests
         var typeA = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "A");
         var typeB = Assert.Single(compilation.Context.TypeSymbols, s => s.Name.Text == "B");
 
-        TypeRef refA = TypeRef.Resolved(ResolutionContext.GetHandle(typeA));
-        TypeRef refB = TypeRef.Resolved(ResolutionContext.GetHandle(typeB));
+        TypeRef refA = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeA));
+        TypeRef refB = TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeB));
         TypeRef uAB = TypeRef.Union([refA, refB]);
 
         Assert.True(uAB.IsAssignableFrom(refA, compilation.Context));

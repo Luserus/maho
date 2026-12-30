@@ -66,43 +66,60 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="diagnosticAnchor">Fallback syntax node used when anchoring diagnostics.</param>
     private void TypeCheckCollectionExpression(CollectionExpression collection, TypeRef targetType, Scope scope, SymbolHandle containingFunction, SyntaxNode diagnosticAnchor)
     {
-        // 1. Resolve arguments in with(...) trailer
+        if (!targetType.IsError && !targetType.IsUnresolved)
+            context.SetExpressionType(collection, targetType);
+
+        // 1. Resolve arguments in with(...) trailer (defer Array with(...) typing until element type is known)
         CollectionConstructorModifier? withMod = null;
+        bool isArrayTarget = targetType.SpecialType is ArraySemanticType;
+        TypeRef? arrayElemType = targetType.SpecialType is ArraySemanticType arrSemTarget ? arrSemTarget.ElementType : null;
         foreach (var mod in collection.Modifiers)
         {
             if (mod is CollectionConstructorModifier cMod)
             {
                 withMod = cMod;
                 foreach (var arg in cMod.Arguments)
-                    ResolveExpression(arg, scope, containingFunction);
-            }
-        }
-
-        // 2. Validate with(...) contract on targetType
-        if (withMod is not null)
-        {
-            bool hasCollectionWith = false;
-            if (context.DiscoveredOperators.TryGetOperators(OperatorKind.CollectionWith, out var withCandidates))
-            {
-                var targetSym = targetType.Handle.HasValue ? context.GetSymbol(targetType.Handle.Value) : null;
-                IReadOnlyList<TypeRef> baseTypes = targetSym switch
                 {
-                    TypeSymbol ts => ts.BaseTypes,
-                    NestedTypeSymbol nts => nts.BaseTypes,
-                    _ => []
-                };
-
-                foreach (var cand in withCandidates)
-                {
-                    if (baseTypes.Any(b => b.Handle == cand.TraitHandle))
+                    if (isArrayTarget && arrayElemType is { IsError: false, IsUnresolved: false } elemTarget)
+                        expectedExpressionTypes[arg] = elemTarget;
+                    var argTy = ResolveExpression(arg, scope, containingFunction);
+                    if (isArrayTarget && arrayElemType is { IsError: false, IsUnresolved: false } et)
                     {
-                        hasCollectionWith = true;
-                        break;
+                        if (argTy.IsLiteral)
+                            CollapseExpression(arg, et, scope, containingFunction);
+                        else if (!argTy.IsError && !argTy.IsUnresolved && !IsAssignableOrImplicitCast(et, argTy, arg))
+                            context.Diagnostics.ReportAssignmentTypeMismatch(
+                                arg.GetSpan() ?? default,
+                                argTy.ToQualifiedString(context),
+                                et.ToQualifiedString(context),
+                                rhsLabel: argTy.ToLabelString(context, scope),
+                                lhsLabel: et.ToLabelString(context, scope),
+                                source: collection.GetSource());
                     }
                 }
             }
+        }
 
-            if (!hasCollectionWith)
+        // 2. Validate with(...) contract on targetType and record the invoked CollectionWith method
+        if (withMod is not null)
+        {
+            if (isArrayTarget)
+            {
+                if (withMod.Arguments.Count != 1)
+                {
+                    context.Diagnostics.ReportArgumentCountMismatch(
+                        withMod.GetSpan() ?? withMod.WithKeyword.Span,
+                        1,
+                        withMod.Arguments.Count,
+                        collection.GetSource());
+                }
+            }
+            else if (TryFindCollectionTraitContract(targetType, OperatorKind.CollectionWith, out _, out var resolvedWithMethod))
+            {
+                if (resolvedWithMethod != default)
+                    context.ResolvedTree.AddReference(withMod, resolvedWithMethod);
+            }
+            else
             {
                 context.Diagnostics.ReportCollectionMissingWithContract(
                     withMod.WithKeyword.Span,
@@ -115,44 +132,46 @@ internal sealed partial class ExpressionResolutionPass
         int expectedTerms = 1;
         IReadOnlyList<TypeRef>? expectedTermTypes = null;
         bool hasCollectionAddContract = context.DiscoveredOperators.TryGetOperators(OperatorKind.CollectionAdd, out var addCandidates) && addCandidates.Count > 0;
+        bool isCollectionAddTarget = false;
+        SymbolHandle resolvedAddMethod = default;
 
-        // Check if targetType implements Collection<T...> (OperatorKind.CollectionAdd)
-        if (hasCollectionAddContract)
+        // Check if targetType implements Collection<T...> (OperatorKind.CollectionAdd) via base list or extension conformance
+        if (hasCollectionAddContract &&
+            TryFindCollectionTraitContract(targetType, OperatorKind.CollectionAdd, out var addTermTypes, out resolvedAddMethod))
         {
-            var targetSym = targetType.Handle.HasValue ? context.GetSymbol(targetType.Handle.Value) : null;
-            IReadOnlyList<TypeRef> baseTypes = targetSym switch
-            {
-                TypeSymbol ts => ts.BaseTypes,
-                NestedTypeSymbol nts => nts.BaseTypes,
-                _ => []
-            };
-
-            foreach (var cand in addCandidates)
-            {
-                var match = baseTypes.FirstOrDefault(b => b.Handle == cand.TraitHandle);
-                if (match.Handle.HasValue)
-                {
-                    if (match.SpecialType is GenericSemanticType gst)
-                    {
-                        expectedTerms = gst.TypeArguments.Count;
-                        expectedTermTypes = gst.TypeArguments;
-                    }
-                    break;
-                }
-            }
+            isCollectionAddTarget = true;
+            expectedTerms = addTermTypes.Count;
+            expectedTermTypes = addTermTypes;
+            if (resolvedAddMethod != default)
+                context.ResolvedTree.AddReference(collection, resolvedAddMethod);
         }
 
         if (expectedTermTypes is null)
         {
-            if (targetType.SpecialType is SliceSemanticType sliceSem)
+            TypeRef? seqElemType = targetType.SpecialType switch
             {
-                expectedTerms = 1;
-                expectedTermTypes = [sliceSem.ElementType];
-            }
-            else if (targetType.SpecialType is ArraySemanticType arraySem)
+                SliceSemanticType sliceSem => sliceSem.ElementType,
+                ArraySemanticType arraySem => arraySem.ElementType,
+                _ => null
+            };
+            if (seqElemType is { } elemTy)
             {
-                expectedTerms = 1;
-                expectedTermTypes = [arraySem.ElementType];
+                if (targetType.SpecialType is ArraySemanticType fixedArr && fixedArr.Sizes.Count > 0)
+                {
+                    ValidateFixedArrayInitializerLength(collection, fixedArr, targetType, scope, withMod);
+                }
+
+                bool hasMultiTerm = collection.Expressions.Any(e => e is MultiTermExpression);
+                if (hasMultiTerm && elemTy.SpecialType is TupleSemanticType tupElem)
+                {
+                    expectedTerms = tupElem.Elements.Count;
+                    expectedTermTypes = tupElem.Elements.Select(e => e.Type).ToList();
+                }
+                else
+                {
+                    expectedTerms = 1;
+                    expectedTermTypes = [elemTy];
+                }
             }
             else if (!hasCollectionAddContract)
             {
@@ -184,6 +203,13 @@ internal sealed partial class ExpressionResolutionPass
                 continue;
             }
 
+            if (!isCollectionAddTarget && item is MultiTermExpression &&
+                targetType.SpecialType is ArraySemanticType or SliceSemanticType)
+            {
+                var elemTy = targetType.SpecialType is ArraySemanticType a ? a.ElementType : ((SliceSemanticType)targetType.SpecialType).ElementType;
+                context.SetExpressionType(item, elemTy);
+            }
+
             for (int i = 0; i < terms.Count && (expectedTermTypes is null || i < expectedTermTypes.Count); i++)
             {
                 var termExpr = terms[i];
@@ -209,5 +235,252 @@ internal sealed partial class ExpressionResolutionPass
                 }
             }
         }
+    }
+
+    private void ValidateFixedArrayInitializerLength(CollectionExpression collection, ArraySemanticType fixedArr, TypeRef targetType, Scope scope, CollectionConstructorModifier? withMod)
+    {
+        var dims = new int[fixedArr.Sizes.Count];
+        for (int i = 0; i < fixedArr.Sizes.Count; i++)
+        {
+            var folded = Passes.ConstantFoldingPass.Evaluate(fixedArr.Sizes[i], context);
+            if (folded.Kind != ConstantValueKind.Int &&
+                fixedArr.Sizes[i] is NamedExpression sizeNamed &&
+                context.ResolvedTree.TryGetReference(sizeNamed, out var sizeH) &&
+                context.GetSymbol(sizeH) is ConstantSymbol sizeConst &&
+                sizeConst.Value.Kind == ConstantValueKind.Int)
+            {
+                folded = sizeConst.Value;
+            }
+            if (folded.Kind != ConstantValueKind.Int)
+                folded = Passes.ConstantFoldingPass.EvaluateWithoutTypes(fixedArr.Sizes[i], scope, context);
+
+            if (folded.Kind != ConstantValueKind.Int || folded.AsInt < 0 || folded.AsInt > int.MaxValue)
+                return;
+
+            dims[i] = (int)folded.AsInt;
+        }
+
+        if (dims.Length == 1)
+        {
+            int expected = dims[0];
+            if (withMod is not null)
+            {
+                if (collection.Expressions.Count > expected)
+                {
+                    context.Diagnostics.ReportArrayLengthMismatch(
+                        collection.GetSpan() ?? collection.LeftBracket.Span,
+                        expected,
+                        collection.Expressions.Count,
+                        targetType.ToDisplayString(context),
+                        collection.GetSource());
+                }
+                else if (collection.Expressions.Count == expected)
+                {
+                    context.Diagnostics.ReportRedundantArrayWith(
+                        withMod.GetSpan() ?? withMod.WithKeyword.Span,
+                        expected,
+                        targetType.ToDisplayString(context),
+                        collection.GetSource());
+                }
+            }
+            else if (collection.Expressions.Count != expected)
+            {
+                context.Diagnostics.ReportArrayLengthMismatch(
+                    collection.GetSpan() ?? collection.LeftBracket.Span,
+                    expected,
+                    collection.Expressions.Count,
+                    targetType.ToDisplayString(context),
+                    collection.GetSource());
+            }
+            return;
+        }
+
+        bool hasNestedCollections = collection.Expressions.Any(static e => e is CollectionExpression);
+        if (hasNestedCollections)
+        {
+            ValidateNestedArrayInitializer(collection, dims, 0, targetType);
+            return;
+        }
+
+        long total = 1;
+        for (int i = 0; i < dims.Length; i++)
+        {
+            total *= dims[i];
+            if (total > int.MaxValue)
+                return;
+        }
+
+        int totalInt = (int)total;
+        if (withMod is not null)
+        {
+            if (collection.Expressions.Count > totalInt)
+            {
+                context.Diagnostics.ReportArrayLengthMismatch(
+                    collection.GetSpan() ?? collection.LeftBracket.Span,
+                    totalInt,
+                    collection.Expressions.Count,
+                    targetType.ToDisplayString(context),
+                    collection.GetSource());
+            }
+            else if (collection.Expressions.Count == totalInt)
+            {
+                context.Diagnostics.ReportRedundantArrayWith(
+                    withMod.GetSpan() ?? withMod.WithKeyword.Span,
+                    totalInt,
+                    targetType.ToDisplayString(context),
+                    collection.GetSource());
+            }
+        }
+        else if (collection.Expressions.Count != totalInt)
+        {
+            context.Diagnostics.ReportArrayLengthMismatch(
+                collection.GetSpan() ?? collection.LeftBracket.Span,
+                totalInt,
+                collection.Expressions.Count,
+                targetType.ToDisplayString(context),
+                collection.GetSource());
+        }
+    }
+
+    private void ValidateNestedArrayInitializer(CollectionExpression collection, int[] dims, int dimIndex, TypeRef targetType)
+    {
+        int expected = dims[dimIndex];
+        if (collection.Expressions.Count != expected)
+        {
+            context.Diagnostics.ReportArrayLengthMismatch(
+                collection.GetSpan() ?? collection.LeftBracket.Span,
+                expected,
+                collection.Expressions.Count,
+                targetType.ToDisplayString(context),
+                collection.GetSource());
+        }
+
+        if (dimIndex + 1 >= dims.Length)
+            return;
+
+        foreach (var elem in collection.Expressions)
+        {
+            if (elem is CollectionExpression nested)
+                ValidateNestedArrayInitializer(nested, dims, dimIndex + 1, targetType);
+        }
+    }
+
+    private bool TryFindCollectionTraitContract(
+        TypeRef targetType,
+        OperatorKind operatorKind,
+        out IReadOnlyList<TypeRef> traitTypeArgs,
+        out SymbolHandle resolvedMethod)
+    {
+        traitTypeArgs = [];
+        resolvedMethod = default;
+
+        if (!context.DiscoveredOperators.TryGetOperators(operatorKind, out var candidates) || candidates.Count == 0)
+            return false;
+
+        var targetH = targetType.Handle is { } th ? context.UnwrapAlias(th) : default;
+        if (targetH == default)
+            return false;
+
+        var targetSym = context.GetSymbol(targetH);
+        if (targetSym is null)
+            return false;
+
+        Dictionary<SymbolHandle, TypeRef>? targetSubst = null;
+        if (targetType.SpecialType is GenericSemanticType targetGst && targetGst.TypeArguments.Count > 0)
+        {
+            IReadOnlyList<SymbolHandle> gpHandles = targetSym switch
+            {
+                TypeSymbol ts => ts.GenericParameters,
+                _ => []
+            };
+            if (gpHandles.Count > 0)
+            {
+                targetSubst = new Dictionary<SymbolHandle, TypeRef>();
+                int count = System.Math.Min(gpHandles.Count, targetGst.TypeArguments.Count);
+                for (int i = 0; i < count; i++)
+                    targetSubst[gpHandles[i]] = targetGst.TypeArguments[i];
+            }
+        }
+
+        IReadOnlyList<TypeRef> baseTypes = targetSym switch
+        {
+            TypeSymbol ts => ts.BaseTypes,
+            _ => []
+        };
+
+        var targetConfs = new List<TraitConformance>();
+        context.CollectConformancesForTarget(targetH, targetConfs);
+
+        foreach (var cand in candidates)
+        {
+            TypeRef matchedTrait = TypeRef.Unresolved;
+            TraitConformance? matchedConf = null;
+
+            foreach (var conf in targetConfs)
+            {
+                if (conf.TraitHandle == cand.TraitHandle)
+                {
+                    matchedConf = conf;
+                    if (conf.TraitType.IsResolved)
+                        matchedTrait = conf.TraitType;
+                    break;
+                }
+            }
+
+            if (!matchedTrait.IsResolved)
+            {
+                var baseMatch = baseTypes.FirstOrDefault(b => b.Handle == cand.TraitHandle);
+                if (baseMatch.Handle.HasValue)
+                    matchedTrait = baseMatch;
+            }
+
+            if (matchedConf is null && !matchedTrait.Handle.HasValue)
+                continue;
+
+            if (matchedTrait.SpecialType is GenericSemanticType gst)
+            {
+                if (targetSubst is { Count: > 0 })
+                {
+                    var substituted = new List<TypeRef>(gst.TypeArguments.Count);
+                    foreach (var arg in gst.TypeArguments)
+                        substituted.Add(SubstituteTypeRef(arg, targetSubst, context));
+                    traitTypeArgs = substituted;
+                }
+                else
+                {
+                    traitTypeArgs = gst.TypeArguments;
+                }
+            }
+
+            resolvedMethod = cand.MethodHandle;
+            if (matchedConf is not null &&
+                matchedConf.MethodMap.TryGetValue(cand.MethodHandle, out var mappedH) &&
+                mappedH != default)
+            {
+                resolvedMethod = mappedH;
+            }
+
+            if (resolvedMethod == cand.MethodHandle &&
+                context.GetTypeSymbol(cand.TraitHandle) is { } ifaceSym &&
+                context.GetFunctionSymbol(cand.MethodHandle) is { } ifaceMethod)
+            {
+                var ownedScope = GetOwnedScope(targetSym);
+                foreach (var sym in ownedScope.Symbols.Values)
+                {
+                    if (sym is FunctionSymbol m &&
+                        m.Name.MatchesName(ifaceMethod.Name) &&
+                        (!m.Flags.HasFlag(FunctionFlags.TraitScoped) ||
+                         (m.ExplicitTraitName is { } ein && ein.Last.MatchesName(ifaceSym.Name))))
+                    {
+                        resolvedMethod = FindHandle(m);
+                        break;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        return false;
     }
 }

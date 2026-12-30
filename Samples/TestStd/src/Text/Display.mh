@@ -1,0 +1,8 @@
+namespace Std.Text;
+
+// Human-readable text formatting trait (separate from Std.Numeric).
+public unsealed trait Display
+{
+    func Format(this&, out: FormatBuffer mut&) -> ();
+}
+

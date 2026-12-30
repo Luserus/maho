@@ -63,7 +63,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource(UseSitePrelude + """
             public struct Custom64
             {
-                public literal i64(v: int) { let res: Custom64; return res; }
+                public literal i64<v: int> { let res: Custom64; return res; }
             }
 
             public struct Host
@@ -342,12 +342,6 @@ public sealed partial class IntrinsicDiscoveryTests
                 [OperatorFunction("IndirectMemberAccess")]
                 func Arrow(this&) -> TResult&;
             }
-
-            public trait Assign<TRhs>
-            {
-                [OperatorFunction("Assignment")]
-                func Assign(this mut&, value: TRhs) -> ();
-            }
             """);
 
         Assert.False(compilation.HasErrors);
@@ -361,8 +355,6 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.Single(indexOps);
         Assert.True(compilation.Context.DiscoveredOperators.TryGetOperators("IndirectMemberAccess", out var arrowOps));
         Assert.Single(arrowOps);
-        Assert.True(compilation.Context.DiscoveredOperators.TryGetOperators("Assignment", out var assignOps));
-        Assert.Single(assignOps);
     }
 
     [Fact]
@@ -566,7 +558,7 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.False(compilation.HasErrors);
         var int32Sym = compilation.Context.TypeSymbols.First(t => t.Name.Text == "Int32");
         var addMethodHandle = ((ProductTypeSymbol)int32Sym).Methods[0];
-        var addMethod = compilation.Context.GetMethodSymbol(addMethodHandle);
+        var addMethod = compilation.Context.GetFunctionSymbol(addMethodHandle);
         Assert.NotNull(addMethod);
         Assert.True(addMethod.Flags.HasFlag(FunctionFlags.Intrinsic));
         Assert.Equal("Int32.Add(Int32, Int32)", addMethod.IntrinsicSignature);

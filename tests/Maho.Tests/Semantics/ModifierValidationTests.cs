@@ -45,7 +45,7 @@ public sealed class ModifierValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public int32 GlobalCount = 10;
+            public let GlobalCount: int32 = 10;
             """);
 
         Assert.True(compilation.HasErrors);
@@ -58,7 +58,7 @@ public sealed class ModifierValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public static int32 GlobalCount = 10;
+            public static GlobalCount: int32 = 10;
             """);
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
@@ -70,7 +70,7 @@ public sealed class ModifierValidationTests
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
 
-            static public int32 GlobalCount = 10;
+            static public GlobalCount: int32 = 10;
             """);
 
         Assert.True(compilation.HasErrors);

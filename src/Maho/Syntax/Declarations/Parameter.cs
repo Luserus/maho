@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Maho.Syntax;
 
 /// <summary> Parameter syntax node containing the declared variable and optional default value. </summary>
-internal sealed class Parameter : SyntaxNode
+internal sealed class Parameter : CompositeSyntaxNode
 {
     /// <summary> Attribute lists attached to the parameter. </summary>
     public IReadOnlyList<AttributeListSyntax> Attributes { get; }

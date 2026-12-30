@@ -2,9 +2,19 @@ using System.Collections.Generic;
 
 namespace Maho.Syntax;
 
-/// <summary>One declared generic parameter, optionally variadic or constrained to a compile-time value kind.</summary>
-internal sealed class GenericParameterSyntax : SyntaxNode
+/// <summary>Declaration-site variance modifier on a generic type parameter.</summary>
+internal enum GenericParameterVariance : byte
 {
+    Invariant = 0,
+    Covariant = 1,
+    Contravariant = 2
+}
+
+/// <summary>One declared generic parameter, optionally variadic or constrained to a compile-time value kind.</summary>
+internal sealed class GenericParameterSyntax : CompositeSyntaxNode
+{
+    public Token? VarianceToken { get; }
+    public GenericParameterVariance Variance { get; }
     public Token Identifier { get; }
     public IReadOnlyList<Token> Ellipsis { get; }
     public Token? Colon { get; }
@@ -26,8 +36,12 @@ internal sealed class GenericParameterSyntax : SyntaxNode
         Token? equalsToken = null,
         TypeSyntax? defaultType = null,
         IReadOnlyList<Token>? outlivesLifetimes = null,
-        TypeSyntax? constantType = null)
+        TypeSyntax? constantType = null,
+        Token? varianceToken = null,
+        GenericParameterVariance variance = GenericParameterVariance.Invariant)
     {
+        VarianceToken = varianceToken;
+        Variance = variance;
         Identifier = identifier;
         Ellipsis = ellipsis;
         Colon = colon;

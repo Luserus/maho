@@ -33,13 +33,19 @@ internal partial class MiryoJsonContext : JsonSerializerContext
 {
 }
 
-/// <summary>Compact single-line JSON context for stdin/stdout IPC with <c>server-manager</c>.</summary>
+/// <summary>Compact single-line JSON context for stdin/stdout IPC with <c>server-manager</c> and <c>mahoc --batch</c>.</summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     PropertyNameCaseInsensitive = true)]
 [JsonSerializable(typeof(CompilerProjectContext))]
 [JsonSerializable(typeof(CompilerToolingRequest))]
 [JsonSerializable(typeof(CompilerToolingResponse))]
+[JsonSerializable(typeof(MahocBatchJobRequest))]
+[JsonSerializable(typeof(MahocBatchJobResponse))]
+[JsonSerializable(typeof(MahocPipeAnalysisSummary))]
+[JsonSerializable(typeof(CompilerProfileReport))]
+[JsonSerializable(typeof(CompilerStageTiming))]
+[JsonSerializable(typeof(CompilerStageTiming[]))]
 public partial class MiryoCompactJsonContext : JsonSerializerContext
 {
 }

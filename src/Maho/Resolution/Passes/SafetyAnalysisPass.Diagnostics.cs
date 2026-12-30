@@ -13,7 +13,7 @@ internal sealed partial class SafetyAnalysisPass
     private void ReportUnusedAndRedundantDiagnostics()
     {
         var items = new List<(IReadOnlyList<SymbolHandle> Parameters, IReadOnlyList<LocalVariableSymbol> Locals, FunctionBlockBody Body, bool CheckParams)>(
-            context.FunctionSymbols.Count + context.MethodSymbols.Count);
+            context.FunctionSymbols.Count);
 
         foreach (var fn in context.FunctionSymbols)
         {
@@ -24,27 +24,14 @@ internal sealed partial class SafetyAnalysisPass
                 continue;
             }
 
-            // Skip unused parameter hints on [Export] functions since their ABI signature is fixed.
-            bool checkParams = !fn.Flags.HasFlag(FunctionFlags.Exported);
+            bool checkParams = fn.Parent is null
+                ? !fn.Flags.HasFlag(FunctionFlags.Exported)
+                : !(fn.Flags.HasFlag(FunctionFlags.Override) ||
+                    fn.Flags.HasFlag(FunctionFlags.TraitScoped) ||
+                    fn.ExplicitTraitName is not null ||
+                    (fn.Parent is { } ph && context.GetTypeSymbol(ph) is { TypeKind: TypeKind.Trait }));
+
             items.Add((fn.Parameters, fn.LocalVariables, body, checkParams));
-        }
-
-        foreach (var method in context.MethodSymbols)
-        {
-            if (method.Flags.HasFlag(FunctionFlags.Intrinsic) ||
-                method.Flags.HasFlag(FunctionFlags.Extern) ||
-                method.Syntax?.Body is not FunctionBlockBody body)
-            {
-                continue;
-            }
-
-            bool isTraitOrOverride =
-                method.Flags.HasFlag(FunctionFlags.Override) ||
-                method.Flags.HasFlag(FunctionFlags.TraitScoped) ||
-                method.ExplicitTraitName is not null ||
-                (method.Parent is { } ph && context.GetTypeSymbol(ph) is { TypeKind: TypeKind.Trait });
-
-            items.Add((method.Parameters, method.LocalVariables, body, !isTraitOrOverride));
         }
 
         if (items.Count < ParallelThreshold)
@@ -55,14 +42,16 @@ internal sealed partial class SafetyAnalysisPass
                 var item = items[i];
                 AnalyzeBodyUsage(item.Parameters, item.Locals, item.Body, item.CheckParams, ownership);
             }
+            ReportUnnecessaryUsingDirectives();
             return;
         }
 
         int diagStart = context.Diagnostics.Count;
+        var profiler = context.Profiler;
         System.Threading.Tasks.Parallel.For(
             0,
             items.Count,
-            () => (Worker: new SafetyAnalysisPass { context = context }, Ownership: new OwnershipTypeClassifier(context)),
+            () => (Worker: new SafetyAnalysisPass { context = context }, Ownership: new OwnershipTypeClassifier(context), AllocStart: profiler is not null ? System.GC.GetAllocatedBytesForCurrentThread() : 0L),
             (i, _, state) =>
             {
                 var item = items[i];
@@ -70,9 +59,113 @@ internal sealed partial class SafetyAnalysisPass
                 state.Worker.AnalyzeBodyUsage(item.Parameters, item.Locals, item.Body, item.CheckParams, state.Ownership);
                 return state;
             },
-            static _ => { });
+            state =>
+            {
+                if (profiler is not null)
+                    profiler.RecordWorkerAlloc(System.GC.GetAllocatedBytesForCurrentThread() - state.AllocStart);
+            });
 
         context.Diagnostics.SortSince(diagStart);
+        ReportUnnecessaryUsingDirectives();
+    }
+
+    /// <summary>
+    /// Emits <c>MH4004</c> info hints for duplicate, enclosing-namespace-redundant, or unused <c>using</c> directives.
+    /// </summary>
+    private void ReportUnnecessaryUsingDirectives()
+    {
+        if (context.RecordedUsings.Count == 0)
+            return;
+
+        // Collect all namespaces touched via resolved references, conformances, or extension owners per source file
+        // so extension methods and trait conformances brought into scope by 'using' are never falsely flagged.
+        var usedNamespacesBySource = new Dictionary<Text.SourceText, HashSet<NamespaceTrieNode>>();
+        void MarkSourceNs(Text.SourceText? src, NamespaceTrieNode? ns)
+        {
+            if (src is null || ns is null || ns.Parent is null)
+                return;
+            if (!usedNamespacesBySource.TryGetValue(src, out var set))
+            {
+                set = [];
+                usedNamespacesBySource[src] = set;
+            }
+            set.Add(ns);
+        }
+
+        NamespaceTrieNode? GetSymbolNamespace(Symbol? sym)
+        {
+            return sym switch
+            {
+                TypeSymbol t => t.ContainingNamespace,
+                FunctionSymbol f => f.Parent is { } mp ? GetSymbolNamespace(context.GetSymbol(mp)) : f.ContainingNamespace,
+                GlobalVariableSymbol g => g.ContainingNamespace,
+                ConstantSymbol c => c.ContainingNamespace,
+                AliasSymbol a => a.ContainingNamespace,
+                AttributeSymbol at => at.ContainingNamespace,
+                MacroSymbol m => m.ContainingNamespace,
+                ProcMacroSymbol pm => pm.ContainingNamespace,
+                ExtensionSymbol ex => ex.EnclosingScope.EnclosingNamespaces.Count > 0 ? ex.EnclosingScope.EnclosingNamespaces[0] : null,
+                PropertySymbol ps when ps.Parent is { } pp => GetSymbolNamespace(context.GetSymbol(pp)),
+                FieldSymbol fs when fs.Parent is { } fp => GetSymbolNamespace(context.GetSymbol(fp)),
+                EnumVariantSymbol ev => GetSymbolNamespace(context.GetSymbol(ev.ContainingType)),
+                UnionVariantSymbol uv => GetSymbolNamespace(context.GetSymbol(uv.ContainingType)),
+                _ => null
+            };
+        }
+
+        foreach (var (node, handle) in context.ResolvedTree.References)
+        {
+            var src = node.GetSource();
+            if (src is null)
+                continue;
+            MarkSourceNs(src, GetSymbolNamespace(context.GetSymbol(handle)));
+        }
+
+        foreach (var (node, conf) in context.ResolvedTree.Conformances)
+        {
+            var src = node.GetSource();
+            if (src is null)
+                continue;
+            if (conf.OwnerHandle != default)
+                MarkSourceNs(src, GetSymbolNamespace(context.GetSymbol(conf.OwnerHandle)));
+            if (conf.TraitHandle != default)
+                MarkSourceNs(src, GetSymbolNamespace(context.GetSymbol(conf.TraitHandle)));
+        }
+
+        for (int i = 0; i < context.RecordedUsings.Count; i++)
+        {
+            var rec = context.RecordedUsings[i];
+            if (rec.Namespace is null)
+                continue;
+            var src = rec.Syntax.GetSource();
+            if (src is null)
+                continue;
+
+            bool isEnclosed = false;
+            for (var sc = rec.Scope; sc is not null; sc = sc.Parent)
+            {
+                if (sc.EnclosingNamespaces.Contains(rec.Namespace))
+                {
+                    isEnclosed = true;
+                    break;
+                }
+            }
+
+            bool isUsed = context.WasUsingNamespaceUsed(rec.Scope, rec.Namespace);
+            if (!isUsed && usedNamespacesBySource.TryGetValue(src, out var usedInSrc) && usedInSrc.Contains(rec.Namespace))
+                isUsed = true;
+
+            if (rec.IsDuplicate || isEnclosed || !isUsed)
+            {
+                string nsDisplay = ResolutionContext.GetNamespacePath(rec.Namespace, context.GlobalNamespace);
+                if (string.IsNullOrEmpty(nsDisplay))
+                    nsDisplay = rec.Syntax.Namespace.ToString() ?? string.Empty;
+                context.Diagnostics.ReportUnnecessaryUsingDirective(
+                    rec.Syntax.GetSpan() ?? default,
+                    nsDisplay,
+                    src);
+            }
+        }
     }
 
     private void AnalyzeBodyUsage(
@@ -93,7 +186,7 @@ internal sealed partial class SafetyAnalysisPass
         foreach (var local in locals)
         {
             if (local.Syntax is { } declSyntax)
-                localByDecl[declSyntax] = ResolutionContext.GetHandle(local);
+                localByDecl[declSyntax] = ResolutionContext.FindHandleInScope(local);
         }
 
         CollectUsageFromLocals(body.Locals, readLocals, readParams, firstEventByLocal, initializedLocals, localByDecl, isTopBlock: true);
@@ -120,7 +213,7 @@ internal sealed partial class SafetyAnalysisPass
             if (string.IsNullOrEmpty(name) || name[0] == '_')
                 continue;
 
-            var handle = ResolutionContext.GetHandle(local);
+            var handle = ResolutionContext.FindHandleInScope(local);
             if (!readLocals.Contains(handle))
             {
                 if (local.Syntax?.Declarator.Identifier.GetSpan() is { } span && span.Length > 0)
@@ -172,6 +265,10 @@ internal sealed partial class SafetyAnalysisPass
                     break;
                 case LocalReturnStatement retStmt when retStmt.Statement.Expression is { } retExpr:
                     CollectUsageFromExpr(retExpr, readLocals, readParams, firstEventByLocal, trackFirstEvent: isTopBlock);
+                    break;
+                case LocalConditionalDirectiveStatement condStmt:
+                    foreach (var br in condStmt.Branches)
+                        CollectUsageFromLocals(br.Statements, readLocals, readParams, firstEventByLocal, initializedLocals, localByDecl, isTopBlock: false);
                     break;
                 case LocalThrowStatement throwStmt when throwStmt.Statement.Expression is { } throwExpr:
                     CollectUsageFromExpr(throwExpr, readLocals, readParams, firstEventByLocal, trackFirstEvent: false);
@@ -249,6 +346,14 @@ internal sealed partial class SafetyAnalysisPass
             case UnaryExpression unary:
                 CollectUsageFromExpr(unary.Operand, readLocals, readParams, firstEventByLocal, trackFirstEvent);
                 break;
+            case FromEndExpression fromEnd:
+                CollectUsageFromExpr(fromEnd.Operand, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case RangeExpression range:
+                if (range.Start is not null) CollectUsageFromExpr(range.Start, readLocals, readParams, firstEventByLocal, false);
+                if (range.End is not null) CollectUsageFromExpr(range.End, readLocals, readParams, firstEventByLocal, false);
+                if (range.Step is not null) CollectUsageFromExpr(range.Step, readLocals, readParams, firstEventByLocal, false);
+                break;
             case CallExpression call:
                 CollectUsageFromExpr(call.Callee, readLocals, readParams, firstEventByLocal, false);
                 foreach (var arg in call.Arguments)
@@ -298,6 +403,9 @@ internal sealed partial class SafetyAnalysisPass
             case AsExpression asExpr:
                 CollectUsageFromExpr(asExpr.Expression, readLocals, readParams, firstEventByLocal, trackFirstEvent);
                 break;
+            case IsExpression isExpr:
+                CollectUsageFromExpr(isExpr.Expression, readLocals, readParams, firstEventByLocal, trackFirstEvent);
+                break;
             case TupleExpression tuple:
                 foreach (var el in tuple.Arguments)
                     CollectUsageFromExpr(el, readLocals, readParams, firstEventByLocal, false);
@@ -315,6 +423,11 @@ internal sealed partial class SafetyAnalysisPass
                 break;
             case ObjectInitializerExpression objInit:
                 foreach (var entry in objInit.Initializer.Expressions)
+                    CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case VariantCreationExpression varCreate:
+                CollectUsageFromExpr(varCreate.Target, readLocals, readParams, firstEventByLocal, false);
+                foreach (var entry in varCreate.Initializer.Expressions)
                     CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
                 break;
             case ConstructorCallExpression ctor:

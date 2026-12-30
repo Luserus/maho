@@ -261,8 +261,8 @@ public sealed class LocalToolchainManager : IToolchainManager
 
         foreach (var (name, targetBinary) in targets)
         {
-            // Keep existing shim targets if a sibling binary hasn't been installed yet.
-            if (!File.Exists(targetBinary) && name is "miryo" or "miryo-update" or "server-manager")
+            // Only create shims for binaries that are actually installed.
+            if (!File.Exists(targetBinary))
                 continue;
             WriteShim(shimsDir, name, targetBinary);
         }

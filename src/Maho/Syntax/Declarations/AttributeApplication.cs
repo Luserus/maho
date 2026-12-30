@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> One attribute application inside an attribute list. </summary>
-internal sealed class AttributeApplication : SyntaxNode
+internal sealed class AttributeApplication : CompositeSyntaxNode
 {
     /// <summary> Optional dollar token indicating a macro attribute application (e.g. [$Name]). </summary>
     public Token? DollarToken { get; }

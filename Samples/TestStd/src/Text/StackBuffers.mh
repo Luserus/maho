@@ -1,0 +1,57 @@
+using Std.Runtime;
+
+namespace Std.Text;
+
+// Fixed-size stack scratch buffers for zero-allocation formatting and coalesced I/O.
+public struct StackBuf32 : ExplicitCast<UInt8 mut*>
+{
+    internal b0: UInt64;
+    internal b1: UInt64;
+    internal b2: UInt64;
+    internal b3: UInt64;
+
+    public func Zero() -> StackBuf32
+    {
+        return new StackBuf32 { b0 = 0, b1 = 0, b2 = 0, b3 = 0 };
+    }
+
+    unsafeonly func ExplicitCast.Cast(this&) -> UInt8 mut*
+    {
+        let raw: Struct* = this as Struct*;
+        return PtrFromAddressMut::<UInt8>(raw.address);
+    }
+}
+
+public struct StackBuf256 : ExplicitCast<UInt8 mut*>
+{
+    internal s0: StackBuf32;
+    internal s1: StackBuf32;
+    internal s2: StackBuf32;
+    internal s3: StackBuf32;
+    internal s4: StackBuf32;
+    internal s5: StackBuf32;
+    internal s6: StackBuf32;
+    internal s7: StackBuf32;
+
+    public func Zero() -> StackBuf256
+    {
+        return new StackBuf256
+        {
+            s0 = StackBuf32.Zero(),
+            s1 = StackBuf32.Zero(),
+            s2 = StackBuf32.Zero(),
+            s3 = StackBuf32.Zero(),
+            s4 = StackBuf32.Zero(),
+            s5 = StackBuf32.Zero(),
+            s6 = StackBuf32.Zero(),
+            s7 = StackBuf32.Zero()
+        };
+    }
+
+    unsafeonly func ExplicitCast.Cast(this&) -> UInt8 mut*
+    {
+        let raw: Struct* = this as Struct*;
+        return PtrFromAddressMut::<UInt8>(raw.address);
+    }
+}
+

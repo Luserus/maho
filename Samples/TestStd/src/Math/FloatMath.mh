@@ -1,0 +1,73 @@
+namespace Std.Math;
+
+// Pure generic IEEE-754 floating-point math helpers (zero libm dependency).
+public func IsNaN<T>(value: T) -> Bool where T : FloatingPoint, Copy => value != value;
+
+public func IsInfinite<T>(value: T) -> Bool where T : FloatingPoint, Copy
+{
+    if (value != value)
+        return false;
+    let diff: T = value - value;
+    return diff != diff;
+}
+
+public func IsFinite<T>(value: T) -> Bool where T : FloatingPoint, Copy =>
+    !IsNaN(value) && !IsInfinite(value);
+
+public func Trunc<T>(value: T) -> T where T : FloatingPoint, Copy
+{
+    if (!IsFinite(value))
+        return value;
+    if (Abs(value) >= T.MaxExactTrunc)
+        return value;
+    return T.FromInt64(value.ToInt64());
+}
+
+public func Floor<T>(value: T) -> T where T : FloatingPoint, Copy
+{
+    let t: T = Trunc(value);
+    if (value < t)
+        return t - T.One;
+    return t;
+}
+
+public func Ceil<T>(value: T) -> T where T : FloatingPoint, Copy
+{
+    let t: T = Trunc(value);
+    if (value > t)
+        return t + T.One;
+    return t;
+}
+
+public func Round<T>(value: T) -> T where T : FloatingPoint, Copy
+{
+    let half: T = T.Half;
+    if (value >= T.Zero)
+        return Floor(value + half);
+    return Ceil(value - half);
+}
+
+public func Fract<T>(value: T) -> T where T : FloatingPoint, Copy => value - Trunc(value);
+
+public func Sqrt<T>(value: T) -> T where T : FloatingPoint, Copy
+{
+    let zero: T = T.Zero;
+    let one: T = T.One;
+    let half: T = T.Half;
+    if (value < zero || IsNaN(value))
+        return T.NaN;
+    if (value == zero || IsInfinite(value))
+        return value;
+
+    let mut guess: T = if (value > one) { value * half } else { one };
+    let mut i: Int32 = 0;
+    while (i < 32)
+    {
+        let next: T = half * (guess + (value / guess));
+        if (next == guess)
+            return next;
+        guess = next;
+        i = i + 1;
+    }
+    return guess;
+}

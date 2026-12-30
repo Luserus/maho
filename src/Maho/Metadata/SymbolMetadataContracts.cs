@@ -200,7 +200,7 @@ public sealed record MetadataAliasDescriptor(
 public sealed record MetadataTraitConformanceDescriptor(
     string TargetTypeName,
     string TraitTypeName,
-    Resolution.Accessibility Accessibility = Resolution.Accessibility.Public);
+    Accessibility Accessibility = Accessibility.Public);
 
 /// <summary>
 /// Canonical, serialization-agnostic compiler metadata symbol-table protocol.

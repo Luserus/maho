@@ -30,10 +30,10 @@ public sealed partial class DeclarationResolutionTests
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
         TypeSymbol globalType = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "GlobalType");
-        NestedTypeSymbol nestedType = Assert.Single(context.NestedTypeSymbols, s => s.Name.ToString() == "NestedType");
+        TypeSymbol nestedType = Assert.Single(context.TypeSymbols, s => s.IsNested && s.Name.ToString() == "NestedType");
 
-        var globalHandle = ResolutionContext.GetHandle(globalType);
-        var nestedHandle = ResolutionContext.GetHandle(nestedType);
+        var globalHandle = ResolutionContext.FindHandleInScope(globalType);
+        var nestedHandle = ResolutionContext.FindHandleInScope(nestedType);
 
         // Direct types via TypeRef
         TypeRef directGlobalRef = TypeRef.Resolved(globalHandle);
@@ -54,9 +54,9 @@ public sealed partial class DeclarationResolutionTests
         AliasSymbol chainedGlobalAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "ChainedGlobalAlias");
         AliasSymbol brokenAlias = Assert.Single(context.AliasSymbols, s => s.Name.ToString() == "BrokenAlias");
 
-        TypeRef globalAliasRef = TypeRef.Resolved(ResolutionContext.GetHandle(directGlobalAlias));
-        TypeRef chainedAliasRef = TypeRef.Resolved(ResolutionContext.GetHandle(chainedGlobalAlias));
-        TypeRef brokenAliasRef = TypeRef.Resolved(ResolutionContext.GetHandle(brokenAlias));
+        TypeRef globalAliasRef = TypeRef.Resolved(ResolutionContext.FindHandleInScope(directGlobalAlias));
+        TypeRef chainedAliasRef = TypeRef.Resolved(ResolutionContext.FindHandleInScope(chainedGlobalAlias));
+        TypeRef brokenAliasRef = TypeRef.Resolved(ResolutionContext.FindHandleInScope(brokenAlias));
 
         Assert.Equal(globalHandle, context.GetType(globalAliasRef));
         Assert.Equal(globalHandle, globalAliasRef.GetType(context));
@@ -68,8 +68,8 @@ public sealed partial class DeclarationResolutionTests
         Assert.Null(brokenAliasRef.GetType(context));
 
         // Aliased nested type (via Target set to nestedHandle)
-        var nestedAliasHandle = (SymbolKind.Alias, new SymbolID(context.AliasSymbols.Count));
-        var nestedAlias = new AliasSymbol(nestedAliasHandle.Item2, context.GlobalScope, new SymbolPart("NestedAlias"), default(NamespaceTrieNode), null)
+        var nestedAliasHandle = new SymbolHandle(SymbolKind.Alias, context.AliasSymbols.Count);
+        var nestedAlias = new AliasSymbol(context.GlobalScope, new SymbolPart("NestedAlias"), default(NamespaceTrieNode), null)
         {
             Target = TypeRef.Resolved(nestedHandle)
         };
@@ -90,13 +90,13 @@ public sealed partial class DeclarationResolutionTests
         Assert.Null(TypeRef.Error.GetType(context));
 
         // Cyclic aliases
-        var cyclicHandleA = (SymbolKind.Alias, new SymbolID(context.AliasSymbols.Count));
-        var cyclicHandleB = (SymbolKind.Alias, new SymbolID(context.AliasSymbols.Count + 1));
-        var cyclicAliasA = new AliasSymbol(cyclicHandleA.Item2, context.GlobalScope, new SymbolPart("CyclicA"), default(NamespaceTrieNode), null)
+        var cyclicHandleA = new SymbolHandle(SymbolKind.Alias, context.AliasSymbols.Count);
+        var cyclicHandleB = new SymbolHandle(SymbolKind.Alias, context.AliasSymbols.Count + 1);
+        var cyclicAliasA = new AliasSymbol(context.GlobalScope, new SymbolPart("CyclicA"), default(NamespaceTrieNode), null)
         {
             Target = TypeRef.Resolved(cyclicHandleB)
         };
-        var cyclicAliasB = new AliasSymbol(cyclicHandleB.Item2, context.GlobalScope, new SymbolPart("CyclicB"), default(NamespaceTrieNode), null)
+        var cyclicAliasB = new AliasSymbol(context.GlobalScope, new SymbolPart("CyclicB"), default(NamespaceTrieNode), null)
         {
             Target = TypeRef.Resolved(cyclicHandleA)
         };
@@ -132,9 +132,9 @@ public sealed partial class DeclarationResolutionTests
         var localB = Assert.Single(context.LocalVariableSymbols, symbol => symbol.Name.ToString() == "b");
         var localC = Assert.Single(context.LocalVariableSymbols, symbol => symbol.Name.ToString() == "c");
 
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(typeA)), localA.Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(typeB)), localB.Type);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(typeC)), localC.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeA)), localA.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeB)), localB.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(typeC)), localC.Type);
     }
 
     [Fact]
@@ -165,24 +165,19 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(2, first.LocalVariables.Count);
         Assert.Equal(3, second.LocalVariables.Count);
 
-        // Independent ID spaces starting from 0
-        Assert.Equal((SymbolID)0, first[0].ID);
-        Assert.Equal((SymbolID)1, first[1].ID);
+        // Independent index spaces starting from 0
         Assert.Equal("a", first[0].Name.ToString());
         Assert.Equal("b", first[1].Name.ToString());
 
-        Assert.Equal((SymbolID)0, second[0].ID);
-        Assert.Equal((SymbolID)1, second[1].ID);
-        Assert.Equal((SymbolID)2, second[2].ID);
         Assert.Equal("x", second[0].Name.ToString());
         Assert.Equal("y", second[1].Name.ToString());
         Assert.Equal("z", second[2].Name.ToString());
 
-        // Indexer with SymbolID and SymbolHandle
-        Assert.Same(first.LocalVariables[0], first[first[0].ID]);
-        Assert.Same(first.LocalVariables[1], first[ResolutionContext.GetHandle(first[1])]);
-        Assert.Same(second.LocalVariables[0], second[second[0].ID]);
-        Assert.Same(second.LocalVariables[2], second[ResolutionContext.GetHandle(second[2])]);
+        // Indexer with int and SymbolHandle
+        Assert.Same(first.LocalVariables[0], first[0]);
+        Assert.Same(first.LocalVariables[1], first[ResolutionContext.FindHandleInScope(first[1])]);
+        Assert.Same(second.LocalVariables[0], second[0]);
+        Assert.Same(second.LocalVariables[2], second[ResolutionContext.FindHandleInScope(second[2])]);
 
         // TryGetLocalVariable
         Assert.True(first.TryGetLocalVariable(0, out var symA));
@@ -214,10 +209,10 @@ public sealed partial class DeclarationResolutionTests
         var paramC = Assert.Single(context.ParameterSymbols, p => p.Name.ToString() == "c");
 
         var handleA = Assert.Single(paramA.Attributes);
-        Assert.Equal(ResolutionContext.GetHandle(markerAttr), handleA);
+        Assert.Equal(ResolutionContext.FindHandleInScope(markerAttr), handleA);
 
         var handleB = Assert.Single(paramB.Attributes);
-        Assert.Equal(ResolutionContext.GetHandle(configAttr), handleB);
+        Assert.Equal(ResolutionContext.FindHandleInScope(configAttr), handleB);
 
         Assert.Empty(paramC.Attributes);
     }
@@ -246,7 +241,7 @@ public sealed partial class DeclarationResolutionTests
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
         Assert.DoesNotContain(context.Diagnostics.Diagnostics, d => d.DiagnosticCode == "MH0592");
         var int32 = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "Int32");
-        var int32Handle = ResolutionContext.GetHandle(int32);
+        var int32Handle = ResolutionContext.FindHandleInScope(int32);
 
         var ptr = Assert.Single(context.GlobalVariableSymbols, s => s.Name.ToString() == "ptr");
         var refVal = Assert.Single(context.GlobalVariableSymbols, s => s.Name.ToString() == "refVal");
@@ -320,8 +315,8 @@ public sealed partial class DeclarationResolutionTests
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
         var int32 = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "Int32");
         var str = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "String");
-        var int32Handle = ResolutionContext.GetHandle(int32);
-        var strHandle = ResolutionContext.GetHandle(str);
+        var int32Handle = ResolutionContext.FindHandleInScope(int32);
+        var strHandle = ResolutionContext.FindHandleInScope(str);
 
         var pair = Assert.Single(context.GlobalVariableSymbols, s => s.Name.ToString() == "pair");
         var unnamed = Assert.Single(context.GlobalVariableSymbols, s => s.Name.ToString() == "unnamed");
@@ -364,19 +359,19 @@ public sealed partial class DeclarationResolutionTests
         Assert.Equal(5, context.FunctionSymbols.Count);
 
         var int32 = Assert.Single(context.TypeSymbols, s => s.Name.ToString() == "Int32");
-        var int32Handle = ResolutionContext.GetHandle(int32);
+        var int32Handle = ResolutionContext.FindHandleInScope(int32);
 
-        var fnPlain = Assert.Single(context.FunctionSymbols, f => context.ParameterSymbols[f.Parameters[0].ID].Type == TypeRef.Resolved(int32Handle));
-        var fnPtr = Assert.Single(context.FunctionSymbols, f => context.ParameterSymbols[f.Parameters[0].ID].Type.Kind == TypeRefKind.Pointer);
+        var fnPlain = Assert.Single(context.FunctionSymbols, f => context.ParameterSymbols[f.Parameters[0].RowIndex].Type == TypeRef.Resolved(int32Handle));
+        var fnPtr = Assert.Single(context.FunctionSymbols, f => context.ParameterSymbols[f.Parameters[0].RowIndex].Type.Kind == TypeRefKind.Pointer);
         var fnSliceRef = Assert.Single(context.FunctionSymbols, f =>
-            context.ParameterSymbols[f.Parameters[0].ID].Type.SpecialType is ReferenceSemanticType rf &&
+            context.ParameterSymbols[f.Parameters[0].RowIndex].Type.SpecialType is ReferenceSemanticType rf &&
             rf.ElementType.SpecialType is SliceSemanticType sl &&
             sl.ElementType == TypeRef.Resolved(int32Handle));
         var fnGroupedSliceRef = Assert.Single(context.FunctionSymbols, f =>
-            context.ParameterSymbols[f.Parameters[0].ID].Type.SpecialType is ReferenceSemanticType rf &&
+            context.ParameterSymbols[f.Parameters[0].RowIndex].Type.SpecialType is ReferenceSemanticType rf &&
             rf.ElementType.SpecialType is SliceSemanticType sl &&
             sl.ElementType.Kind == TypeRefKind.Reference);
-        var fnArr = Assert.Single(context.FunctionSymbols, f => context.ParameterSymbols[f.Parameters[0].ID].Type.Kind == TypeRefKind.Array);
+        var fnArr = Assert.Single(context.FunctionSymbols, f => context.ParameterSymbols[f.Parameters[0].RowIndex].Type.Kind == TypeRefKind.Array);
     }
 
     [Fact]
@@ -397,9 +392,9 @@ public sealed partial class DeclarationResolutionTests
 
         Assert.Equal(TypeRefKind.Pointer, alias.Target.Kind);
         Assert.True(alias.Target.IsResolved);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(alias)), ptr.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(alias)), ptr.Type);
         Assert.Equal(TypeRefKind.Pointer, ptr.Type.UnwrapAlias(context).Kind);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(int32)), ((PointerSemanticType)ptr.Type.UnwrapAlias(context).SpecialType!).ElementType);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(int32)), ((PointerSemanticType)ptr.Type.UnwrapAlias(context).SpecialType!).ElementType);
     }
 
     [Fact]
@@ -445,8 +440,8 @@ public sealed partial class DeclarationResolutionTests
         Assert.False(local.Type.IsInferred);
         Assert.True(local.Type.IsResolved);
         var holder = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Holder");
-        var nestedVar = Assert.Single(context.NestedTypeSymbols, t => t.Name.ToString() == "var");
-        Assert.Equal(ResolutionContext.GetHandle(nestedVar), local.Type.Handle);
+        var nestedVar = Assert.Single(context.TypeSymbols, t => t.IsNested && t.Name.ToString() == "var");
+        Assert.Equal(ResolutionContext.FindHandleInScope(nestedVar), local.Type.Handle);
     }
 
     [Fact]
@@ -463,7 +458,7 @@ public sealed partial class DeclarationResolutionTests
         var fn1 = Assert.Single(ctx1.FunctionSymbols, f => f.Name.ToString() == "Test");
         var varSym = Assert.Single(ctx1.TypeSymbols, t => t.Name.ToString() == "var");
         var param = Assert.Single(ctx1.ParameterSymbols);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(varSym)), param.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(varSym)), param.Type);
 
         // When struct var is NOT in scope, parameter type "var" reports error
         var (_, diag2, _, root2) = CompilerTestBed.Parse("""
@@ -510,15 +505,15 @@ public sealed partial class DeclarationResolutionTests
         Assert.Empty(context.FieldSymbols); // x and y are in the sink!
 
         // Sink symbols contains the throwaway declarations and their member symbols
-        Assert.Equal(2, context.SinkSymbols.FunctionSymbols.Count);
-        Assert.All(context.SinkSymbols.FunctionSymbols, f => Assert.Equal("_", f.Name.ToString()));
+        Assert.Equal(2, context.SinkSymbols.FunctionSymbols.Count(f => f.IsFreeFunction));
+        Assert.All(context.SinkSymbols.FunctionSymbols.Where(f => f.IsFreeFunction), f => Assert.Equal("_", f.Name.ToString()));
 
         Assert.Equal(2, context.SinkSymbols.TypeSymbols.Count);
         Assert.All(context.SinkSymbols.TypeSymbols, t => Assert.Equal("_", t.Name.ToString()));
 
         // Members of struct _ are also in the sink!
         Assert.Equal(2, context.SinkSymbols.FieldSymbols.Count);
-        Assert.Single(context.SinkSymbols.MethodSymbols);
+        Assert.Single(context.SinkSymbols.FunctionSymbols, f => !f.IsFreeFunction);
 
         // Local _ variables are in the sink local variables, not Test's primary local variables
         var testMethod = Assert.Single(context.FunctionSymbols, f => f.Name.ToString() == "Test");
@@ -550,9 +545,9 @@ public sealed partial class DeclarationResolutionTests
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
         var valueSym = Assert.Single(context.TypeSymbols, t => t.Name.ToString() == "Value");
-        var valueHandle = ResolutionContext.GetHandle(valueSym);
+        var valueHandle = ResolutionContext.FindHandleInScope(valueSym);
 
-        var sinkFn = Assert.Single(context.SinkSymbols.FunctionSymbols);
+        var sinkFn = Assert.Single(context.SinkSymbols.FunctionSymbols, f => f.IsFreeFunction);
         Assert.Equal(2, sinkFn.LocalVariables.Count);
         Assert.Equal(TypeRef.Resolved(valueHandle), sinkFn.LocalVariables[0].Type);
         Assert.Equal(TypeRef.Resolved(valueHandle), sinkFn.LocalVariables[1].Type);
@@ -560,7 +555,7 @@ public sealed partial class DeclarationResolutionTests
         var sinkType = Assert.Single(context.SinkSymbols.TypeSymbols);
         var sinkField = Assert.Single(context.SinkSymbols.FieldSymbols);
         Assert.Equal(TypeRef.Resolved(valueHandle), sinkField.Type);
-        var sinkMethod = Assert.Single(context.SinkSymbols.MethodSymbols);
+        var sinkMethod = Assert.Single(context.SinkSymbols.FunctionSymbols, f => !f.IsFreeFunction);
         Assert.Equal(TypeRef.Resolved(valueHandle), sinkMethod.ReturnType);
     }
 
@@ -603,7 +598,7 @@ public sealed partial class DeclarationResolutionTests
         ResolutionContext ctx1 = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root1));
         var varSym = Assert.Single(ctx1.TypeSymbols, t => t.Name.ToString() == "var");
         var field = Assert.Single(ctx1.FieldSymbols);
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(varSym)), field.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(varSym)), field.Type);
 
         // When struct var is NOT in scope, field type "var" reports unresolved type error
         var (_, diag2, _, root2) = CompilerTestBed.Parse("""
@@ -658,7 +653,7 @@ public sealed partial class DeclarationResolutionTests
         Assert.DoesNotContain(context.FunctionSymbols, f => f.Name.ToString() == "_");
 
         // The inactivated function is in SinkSymbols
-        var sinkFn = Assert.Single(context.SinkSymbols.FunctionSymbols);
+        var sinkFn = Assert.Single(context.SinkSymbols.FunctionSymbols, f => f.IsFreeFunction);
         Assert.Equal("_", sinkFn.Name.ToString());
     }
 
@@ -692,7 +687,7 @@ public sealed partial class DeclarationResolutionTests
 
         // Attribute resolves its own attributes
         var configAttrHandle = Assert.Single(configAttr.Attributes);
-        Assert.Equal(ResolutionContext.GetHandle(tagAttr), configAttrHandle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(tagAttr), configAttrHandle);
 
         // Attribute resolves its signature parameters
         Assert.Equal(2, configAttr.Parameters.Count);
@@ -702,20 +697,20 @@ public sealed partial class DeclarationResolutionTests
         Assert.NotNull(nameParam);
 
         Assert.Equal("count", countParam.Name.ToString());
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(int32Sym)), countParam.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(int32Sym)), countParam.Type);
         var countAttrHandle = Assert.Single(countParam.Attributes);
-        Assert.Equal(ResolutionContext.GetHandle(tagAttr), countAttrHandle);
+        Assert.Equal(ResolutionContext.FindHandleInScope(tagAttr), countAttrHandle);
 
         Assert.Equal("name", nameParam.Name.ToString());
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(stringSym)), nameParam.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(stringSym)), nameParam.Type);
 
         // Nested attribute resolves its parameters
-        var memberAttr = Assert.Single(context.NestedAttributeSymbols, a => a.Name.ToString() == "MemberConfig");
+        var memberAttr = Assert.Single(context.AttributeSymbols, a => a.IsNested && a.Name.ToString() == "MemberConfig");
         Assert.Single(memberAttr.Parameters);
         var idParam = context.GetParameterSymbol(memberAttr.Parameters[0]);
         Assert.NotNull(idParam);
         Assert.Equal("id", idParam.Name.ToString());
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(int32Sym)), idParam.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(int32Sym)), idParam.Type);
 
         // Sink attribute resolves its parameters in sink
         var sinkAttr = Assert.Single(context.SinkSymbols.AttributeSymbols, a => a.Name.ToString() == "_");
@@ -723,7 +718,7 @@ public sealed partial class DeclarationResolutionTests
         var sinkParam = context.GetParameterSymbol(sinkAttr.Parameters[0]);
         Assert.NotNull(sinkParam);
         Assert.Equal("sinkParam", sinkParam.Name.ToString());
-        Assert.Equal(TypeRef.Resolved(ResolutionContext.GetHandle(int32Sym)), sinkParam.Type);
+        Assert.Equal(TypeRef.Resolved(ResolutionContext.FindHandleInScope(int32Sym)), sinkParam.Type);
         Assert.Contains(sinkParam, context.SinkSymbols.ParameterSymbols);
     }
 

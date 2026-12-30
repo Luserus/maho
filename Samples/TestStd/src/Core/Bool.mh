@@ -1,0 +1,62 @@
+namespace Std;
+
+[IntrinsicType("Bool")]
+public struct Bool : BitwiseAnd<Bool, Bool>,
+                   BitwiseOr<Bool, Bool>,
+                   BitwiseXor<Bool, Bool>,
+                   BitwiseAndAssignment<Bool>,
+                   BitwiseOrAssignment<Bool>,
+                   BitwiseXorAssignment<Bool>,
+                   BitwiseNot<Bool>,
+                   LogicalAnd<Bool, Bool>,
+                   LogicalOr<Bool, Bool>,
+                   LogicalNot<Bool>,
+                   Equality<Bool, Bool>,
+                   Inequality<Bool, Bool>,
+                   Comparable<Bool>
+{
+    [IntrinsicFunction("Bool.And")]
+    func BitwiseAnd.BitwiseAnd(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.Or")]
+    func BitwiseOr.BitwiseOr(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.Xor")]
+    func BitwiseXor.BitwiseXor(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.BitAndAssign(Bool, Bool)")]
+    func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Bool) -> ();
+
+    [IntrinsicFunction("Bool.BitOrAssign(Bool, Bool)")]
+    func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Bool) -> ();
+
+    [IntrinsicFunction("Bool.BitXorAssign(Bool, Bool)")]
+    func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Bool) -> ();
+
+    [IntrinsicFunction("Bool.Not")]
+    func BitwiseNot.BitwiseNot(this) -> Bool;
+
+    [IntrinsicFunction("Bool.LogicalAnd")]
+    func LogicalAnd.LogicalAnd(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.LogicalOr")]
+    func LogicalOr.LogicalOr(this, b: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.LogicalNot")]
+    func LogicalNot.LogicalNot(this) -> Bool;
+
+    [IntrinsicFunction("Bool.Equality")]
+    func Equality.Equality(this, rhs: Bool) -> Bool;
+
+    [IntrinsicFunction("Bool.Inequality")]
+    func Inequality.Inequality(this, rhs: Bool) -> Bool;
+
+    func Comparable.Compare(this&, other: Bool&) -> Ordering
+    {
+        let a: Bool = *this;
+        let b: Bool = *other;
+        if (a == b) { return Ordering.Equal; }
+        if (b) { return Ordering.Less; }
+        return Ordering.Greater;
+    }
+}

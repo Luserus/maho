@@ -58,12 +58,12 @@ public sealed class DropInPlaceAndOwningDerefTests
 
         Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         var fn = Assert.Single(compilation.Context.FunctionSymbols, f => f.Name.Text == "Test");
-        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.GetHandle(fn), out var facts));
+        Assert.True(compilation.Context.TryGetOwnershipFacts(ResolutionContext.FindHandleInScope(fn), out var facts));
 
         var fieldFirst = Assert.Single(compilation.Context.FieldSymbols, f => f.Name.Text == "first");
         var fieldSecond = Assert.Single(compilation.Context.FieldSymbols, f => f.Name.Text == "second");
-        var handleFirst = ResolutionContext.GetHandle(fieldFirst);
-        var handleSecond = ResolutionContext.GetHandle(fieldSecond);
+        var handleFirst = ResolutionContext.FindHandleInScope(fieldFirst);
+        var handleSecond = ResolutionContext.FindHandleInScope(fieldSecond);
 
         var allDrops = facts!.Body.Blocks.SelectMany(b => b.Statements)
             .Where(s => s.Kind == OwnershipStatementKind.Drop)

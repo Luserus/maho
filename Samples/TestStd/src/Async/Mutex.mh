@@ -1,0 +1,39 @@
+using Std.Runtime;
+
+namespace Std.Async;
+
+// Spinning mutual-exclusion lock protecting a value of type T.
+public struct Mutex<T> where T : Struct, Sized
+{
+    internal locked: AtomicBool;
+    internal value: T;
+
+    public func New(initial: T) -> Mutex<T>
+    {
+        return new Mutex<T>
+        {
+            locked = AtomicBool.New(false),
+            value = initial
+        };
+    }
+
+    public func TryLock(this mut&) -> Bool
+    {
+        return this->locked.CompareExchange(false, true, MemoryOrder.Acquire, MemoryOrder.Relaxed);
+    }
+
+    public func Acquire(this mut&) -> ()
+    {
+        while (!this->TryLock())
+        {
+            Thread.Yield();
+        }
+    }
+
+    public func Release(this mut&) -> ()
+    {
+        this->locked.Store(false, MemoryOrder.Release);
+    }
+
+    public func DataMut(this mut&) -> T mut& => &mut this->value;
+}

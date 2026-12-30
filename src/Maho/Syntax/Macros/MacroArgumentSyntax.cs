@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Represents a single argument passed to a macro invocation. </summary>
-internal sealed class MacroArgumentSyntax : SyntaxNode
+internal sealed class MacroArgumentSyntax : CompositeSyntaxNode
 {
     /// <summary> The token slice comprising the argument. </summary>
     public TokenStream Tokens { get; }

@@ -179,6 +179,7 @@ Complete registry of active compiler diagnostic codes (`MHxxxx`) emitted by `src
 | `MH0627` | Cannot invoke a generic method on a dynamically dispatched trait object (per-call-site ban). |
 | `MH0628` | Invalid `[CallingConvention]` attribute, ABI restriction (instance/generics/managed type on foreign ABI `C`, `StdCall`, `FastCall`, `SysV64`, `Win64`, `VectorCall`). |
 | `MH0629` | Invalid `[Export]` attribute (non-top-level, visibility modifier, `extern`/`intrinsic`/bodyless, receiver/generics, duplicate exported name). |
+| `MH0630` | Brace initialization without `new` targets a non-variant or non-struct enum variant. |
 
 ---
 

@@ -1,7 +1,7 @@
 namespace Maho.Syntax;
 
 /// <summary> Represents a single arm in a match expression: <c>pattern =&gt; expression</c>. </summary>
-internal sealed class MatchArm : SyntaxNode
+internal sealed class MatchArm : CompositeSyntaxNode
 {
     public PatternSyntax Pattern { get; }
     public Token ArrowToken { get; }

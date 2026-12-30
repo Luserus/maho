@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using Maho.Resolution;
 using Maho.Syntax;
+using Maho.Text;
 
 namespace Maho.Tests;
 
@@ -26,10 +28,9 @@ public sealed class SymbolDiscoveryTests
 
         LocalVariableSymbol scriptValue = Assert.Single(context.LocalVariableSymbols);
         Assert.Equal("scriptValue", scriptValue.Name.ToString());
-        Assert.Equal(ResolutionContext.GetHandle(moduleInit), scriptValue.Parent);
+        Assert.Equal(ResolutionContext.FindHandleInScope(moduleInit), scriptValue.Parent);
         Assert.Same(scriptValue, Assert.Single(moduleInit.LocalVariables));
         Assert.Same(scriptValue, moduleInit[0]);
-        Assert.Same(scriptValue, moduleInit[scriptValue.ID]);
     }
 
     [Fact]
@@ -144,14 +145,14 @@ public sealed class SymbolDiscoveryTests
 
         ResolutionContext context = new Resolver().Resolve(SyntaxTree.CreateSingleRoot(root));
 
-        Assert.Equal(2, context.TypeSymbols.Count);
-        Assert.Equal(2, context.NestedTypeSymbols.Count);
-        Assert.Single(context.FunctionSymbols);
-        Assert.Equal(2, context.MethodSymbols.Count);
+        Assert.Equal(2, context.TypeSymbols.Count(t => !t.IsNested));
+        Assert.Equal(2, context.TypeSymbols.Count(t => t.IsNested));
+        Assert.Single(context.FunctionSymbols, f => f.IsFreeFunction);
+        Assert.Equal(2, context.FunctionSymbols.Count(m => !m.IsFreeFunction));
         Assert.Equal(2, context.GlobalVariableSymbols.Count);
-        Assert.Single(context.FieldSymbols);
+        Assert.Single(context.FieldSymbols, f => !f.Name.Text.StartsWith('<'));
         Assert.Single(context.PropertySymbols);
-        Assert.Single(context.ParameterSymbols, p => !p.IsReceiver);
+        Assert.Single(context.ParameterSymbols, p => !p.IsReceiver && p.Syntax is not null);
         Assert.Single(context.LocalVariableSymbols);
         Assert.Single(context.AliasSymbols);
         Assert.Equal("ExampleAlias", context.AliasSymbols[0].Name.ToString());
@@ -213,9 +214,9 @@ public sealed class SymbolDiscoveryTests
 
         NamespaceTrieNode rootNs = Assert.Single(context.GlobalNamespace.Next, entry => entry.Key.ToString() == "RootNs").Value;
         TypeSymbol container = Assert.Single(context.TypeSymbols, symbol => symbol.Name.ToString() == "Container");
-        MethodSymbol method = Assert.Single(context.MethodSymbols, symbol => symbol.Name.ToString() == "Method");
-        var containerHandle = ResolutionContext.GetHandle(container);
-        var methodHandle = ResolutionContext.GetHandle(method);
+        FunctionSymbol method = Assert.Single(context.FunctionSymbols, symbol => symbol.Name.ToString() == "Method");
+        var containerHandle = ResolutionContext.FindHandleInScope(container);
+        var methodHandle = ResolutionContext.FindHandleInScope(method);
 
         // 1. Namespace-level aliases
         AliasSymbol nsAlias = Assert.Single(context.AliasSymbols, a => a.Name.ToString() == "NsAlias");
@@ -228,7 +229,7 @@ public sealed class SymbolDiscoveryTests
         Assert.Same(rootNs, genericNsAlias.ContainingNamespace);
         Assert.Null(genericNsAlias.ContainingSymbol);
         Assert.Single(genericNsAlias.GenericParameters);
-        GenericParameterSymbol nsParam = context.GenericParameterSymbols[genericNsAlias.GenericParameters[0].ID];
+        GenericParameterSymbol nsParam = context.GenericParameterSymbols[genericNsAlias.GenericParameters[0].RowIndex];
         Assert.Equal("T", nsParam.Name.ToString());
         Assert.Same(genericNsAlias, nsParam.GenericSymbol);
 
@@ -241,7 +242,7 @@ public sealed class SymbolDiscoveryTests
         AliasSymbol genericMemberAlias = Assert.Single(context.AliasSymbols, a => a.Name.ToString() == "GenericMemberAlias");
         Assert.Equal(containerHandle, genericMemberAlias.ContainingSymbol);
         Assert.Single(genericMemberAlias.GenericParameters);
-        GenericParameterSymbol memberParam = context.GenericParameterSymbols[genericMemberAlias.GenericParameters[0].ID];
+        GenericParameterSymbol memberParam = context.GenericParameterSymbols[genericMemberAlias.GenericParameters[0].RowIndex];
         Assert.Equal("M", memberParam.Name.ToString());
         Assert.Same(genericMemberAlias, memberParam.GenericSymbol);
 
@@ -257,7 +258,7 @@ public sealed class SymbolDiscoveryTests
         AliasSymbol genericLocalAlias = Assert.Single(context.AliasSymbols, a => a.Name.ToString() == "GenericLocalAlias");
         Assert.Equal(methodHandle, genericLocalAlias.ContainingSymbol);
         Assert.Single(genericLocalAlias.GenericParameters);
-        GenericParameterSymbol localParam = context.GenericParameterSymbols[genericLocalAlias.GenericParameters[0].ID];
+        GenericParameterSymbol localParam = context.GenericParameterSymbols[genericLocalAlias.GenericParameters[0].RowIndex];
         Assert.Equal("L", localParam.Name.ToString());
         Assert.Same(genericLocalAlias, localParam.GenericSymbol);
 
@@ -274,7 +275,7 @@ public sealed class SymbolDiscoveryTests
         Assert.Same(context.GlobalNamespace, genericTopAlias.ContainingNamespace);
         Assert.Null(genericTopAlias.ContainingSymbol);
         Assert.Single(genericTopAlias.GenericParameters);
-        GenericParameterSymbol topParam = context.GenericParameterSymbols[genericTopAlias.GenericParameters[0].ID];
+        GenericParameterSymbol topParam = context.GenericParameterSymbols[genericTopAlias.GenericParameters[0].RowIndex];
         Assert.Equal("T", topParam.Name.ToString());
         Assert.Same(genericTopAlias, topParam.GenericSymbol);
 
@@ -291,5 +292,45 @@ public sealed class SymbolDiscoveryTests
             Scope aliasScope = context.GetSyntaxScope(alias.Syntax, Scope.GlobalScope);
             Assert.NotSame(Scope.GlobalScope, aliasScope);
         });
+    }
+
+    [Fact]
+    public void SymbolPart_CompactLayoutAndSemantics()
+    {
+        Assert.Equal(16, Unsafe.SizeOf<SymbolPart>());
+
+        var src = new SourceText("alpha beta " + new string('z', 600));
+        var tok = new Token(src, new TextSpan(6, 4), TokenKind.Identifier, [], [], MatchingKeywordKind.None);
+        var fromTok = new SymbolPart(tok, arity: 3, syntaxContext: new SyntaxContextId(42));
+        var fromStr = new SymbolPart("beta", arity: 3, syntaxContext: new SyntaxContextId(42));
+        var rootCopy = fromTok.WithoutSyntaxContext();
+
+        Assert.Equal(4, fromTok.Length);
+        Assert.Equal(3, fromTok.Arity);
+        Assert.Equal(new SyntaxContextId(42), fromTok.SyntaxContext);
+        Assert.True(fromTok.AsSpan().SequenceEqual("beta"u8));
+        Assert.Equal(fromStr, fromTok);
+        Assert.Equal(fromStr.GetHashCode(), fromTok.GetHashCode());
+
+        Assert.Equal(SyntaxContextId.Root, rootCopy.SyntaxContext);
+        Assert.Equal(3, rootCopy.Arity);
+        Assert.Equal("beta", rootCopy.Text);
+        Assert.NotEqual(fromTok, rootCopy);
+        Assert.True(fromTok.MatchesName(rootCopy));
+
+        // Token with CustomValue overrides source span without losing text
+        var customTok = Token.Create(src, new TextSpan(0, 5), TokenKind.Identifier, [], [], MatchingKeywordKind.None, customValue: "customId");
+        var fromCustom = new SymbolPart(customTok, arity: 1);
+        Assert.Equal("customId", fromCustom.Text);
+        Assert.Equal(8, fromCustom.Length);
+        Assert.Equal(1, fromCustom.Arity);
+
+        // Fallback when identifier length exceeds 9-bit packed length (> 511)
+        var longTok = new Token(src, new TextSpan(11, 600), TokenKind.Identifier, [], [], MatchingKeywordKind.None);
+        var fromLong = new SymbolPart(longTok, arity: 2, syntaxContext: new SyntaxContextId(7));
+        Assert.Equal(600, fromLong.Length);
+        Assert.Equal(2, fromLong.Arity);
+        Assert.Equal(new SyntaxContextId(7), fromLong.SyntaxContext);
+        Assert.Equal(new string('z', 600), fromLong.Text);
     }
 }

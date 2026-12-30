@@ -1,6 +1,6 @@
 namespace Maho.Syntax;
 
-internal sealed class AttributeParameters : SyntaxNode
+internal sealed class AttributeParameters : CompositeSyntaxNode
 {
     public Token OpenParen { get; }
     public SeparatedSyntaxList<Parameter> Parameters { get; }

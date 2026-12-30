@@ -64,7 +64,7 @@ public sealed class MultipleSharedBaseTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutableReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -184,8 +184,8 @@ public sealed class MultipleSharedBaseTests
         Assert.Single(baseNames, n => n == "M2");
         Assert.Single(baseNames, n => n == "M3");
 
-        var derivedHandle = ResolutionContext.GetHandle(derivedSym);
-        var rootAHandle = ResolutionContext.GetHandle(compilation.Context.TypeSymbols.First(t => t.Name.Text == "RootA"));
+        var derivedHandle = ResolutionContext.FindHandleInScope(derivedSym);
+        var rootAHandle = ResolutionContext.FindHandleInScope(compilation.Context.TypeSymbols.First(t => t.Name.Text == "RootA"));
 
         Assert.True(TypeContiguityAnalyzer.IsBaseContiguous(derivedHandle, rootAHandle, compilation.Context));
     }

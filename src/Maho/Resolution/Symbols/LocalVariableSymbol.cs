@@ -5,6 +5,7 @@ namespace Maho.Resolution;
 
 internal sealed class LocalVariableSymbol : Symbol
 {
+    public override SymbolKind Kind => SymbolKind.Variable;
     public VariableFlags Flags { get; internal set; }
     public SymbolHandle? Parent { get; }
 
@@ -17,10 +18,9 @@ internal sealed class LocalVariableSymbol : Symbol
     public SyntaxNode? DeclarationNode { get; internal set; }
 
     /// <summary> Initializes a new local variable symbol with <see cref="SymbolKind.Variable"/>. </summary>
-    public LocalVariableSymbol(SymbolID id, Scope enclosingScope, SymbolPart name, SymbolHandle? parent,
-                                VariableDeclaration? syntax) : base(id, name, enclosingScope)
+    public LocalVariableSymbol(Scope enclosingScope, SymbolPart name, SymbolHandle? parent,
+                                VariableDeclaration? syntax) : base(name, enclosingScope)
     {
-        Kind = SymbolKind.Variable;
         Parent = parent;
         GenericParameters = [];
         Attributes = [];
