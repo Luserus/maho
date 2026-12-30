@@ -227,17 +227,33 @@ public sealed class LlvmModuleEmitter
                         continue;
                     string sym = module.GetFullFuncLlvmName(i);
                     var sig = layout.ResolveFuncSignature(i);
+                    var (sigRetAttrs, sigParamAttrs) = layout.ResolveFuncLlvmAttrs(i);
+                    bool isVoidRet = sig.ReturnType.IsZst || sig.ReturnType.IsNever;
                     string ret = sig.ReturnType.IsZst ? "void" : sig.ReturnType.LlvmType;
                     var ps = new List<string>(sig.ParamTypes.Length);
-                    foreach (var p in sig.ParamTypes)
+                    for (int pi = 0; pi < sig.ParamTypes.Length; pi++)
                     {
-                        if (!p.IsZst) ps.Add(p.LlvmType);
+                        var p = sig.ParamTypes[pi];
+                        if (p.IsZst) continue;
+                        string pAttr = pi < sigParamAttrs.Length ? sigParamAttrs[pi] : string.Empty;
+                        ps.Add(string.IsNullOrEmpty(pAttr) ? p.LlvmType : $"{p.LlvmType} {pAttr}");
                     }
                     if (sig.IsVarArgs) ps.Add("...");
                     string cc = MapCallingConv(sig.CallingConv);
                     string ccPart = string.IsNullOrEmpty(cc) ? string.Empty : cc + " ";
                     var (allocRetAttrs, allocFnAttrs) = LlvmFunctionEmitter.GetEishoAllocLlvmAttrs(sym, ehMode, sig.ReturnType.IsPointerLike, ps.Count);
-                    string decl = $"declare {ccPart}{allocRetAttrs}{ret} {LlvmIrBuilder.Global(sym)}({string.Join(", ", ps)}){allocFnAttrs}";
+                    string retAttrsPrefix = string.Empty;
+                    if (!isVoidRet)
+                    {
+                        string allocRetTrim = allocRetAttrs.Trim();
+                        if (allocRetTrim.Length > 0 && sigRetAttrs.Length > 0)
+                            retAttrsPrefix = $"{allocRetTrim} {sigRetAttrs} ";
+                        else if (allocRetTrim.Length > 0)
+                            retAttrsPrefix = $"{allocRetTrim} ";
+                        else if (sigRetAttrs.Length > 0)
+                            retAttrsPrefix = $"{sigRetAttrs} ";
+                    }
+                    string decl = $"declare {ccPart}{retAttrsPrefix}{ret} {LlvmIrBuilder.Global(sym)}({string.Join(", ", ps)}){allocFnAttrs}";
                     if (sig.ReturnType.IsNever) decl += " noreturn";
                     neededDeclares.Add(decl);
                     continue;
@@ -315,7 +331,7 @@ public sealed class LlvmModuleEmitter
             var fnEmitter = new LlvmFunctionEmitter(
                 rf.Module, modLayout, intrinsics, ehMode, gcMode, diagnostics, InternString, neededDeclares, graph, EnqueueFunc, vtables, neededStaticGlobals, EnqueueSpec, env, activeDefines,
                 onReflectionReferenced: () => usesReflection = true);
-            if (noReflection && rf.Row.Flags.HasFlag(FuncFlags.ReflectsReadonly) && warnedReflectStripped.Add(emitName))
+            if (noReflection && rf.Row.Flags.HasFlag(FuncFlags.ReflectsReadOnly) && warnedReflectStripped.Add(emitName))
             {
                 diagnostics.Add(new Eil2LlvmIrDiagnostic(
                     DiagnosticCodes.ReflectionMetadataStripped,

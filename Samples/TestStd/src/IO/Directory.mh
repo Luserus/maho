@@ -35,7 +35,7 @@ public struct Directory
         }
     }
 
-    public func CurrentDir() -> Result<String, IoError>
+    public func GetCurrentDir() -> Result<String, IoError>
     {
         let mut buf: List<UInt8> = List<UInt8>.WithCapacity(1024);
         let mut i: NUInt = 0;

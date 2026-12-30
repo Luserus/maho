@@ -18,9 +18,11 @@ namespace Maho.Server;
 public static class MahoServerDaemon
 {
     private sealed record CachedCompilationEntry(Compilation Compilation, long WatchGeneration);
+    private sealed record CachedMetadataEntry(byte[] Bytes, string ModuleName, long WatchGeneration);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCompilationEntry> CompilationCache = new(System.StringComparer.Ordinal);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedMetadataEntry> MetadataCache = new(System.StringComparer.Ordinal);
     private static readonly ServerWatchManager WatchManager = new();
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
@@ -281,7 +283,13 @@ public static class MahoServerDaemon
                 foreach (string errMsg in resolvedRefs.Errors)
                     filesList.Add(new CompilerServerFileResult(request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey, [], errMsg, false));
 
-                bool wantsEmit = !string.IsNullOrWhiteSpace(request.EmitMetaPath) ||
+                var backendReq = request.BackendOptions;
+                bool wantsPlugin = backendReq is not null &&
+                                   backendReq.Mode != CompilerBackendMode.Cli &&
+                                   !string.IsNullOrWhiteSpace(backendReq.PluginPath) &&
+                                   !string.IsNullOrWhiteSpace(backendReq.OutputPath);
+                bool wantsEmit = wantsPlugin ||
+                                 !string.IsNullOrWhiteSpace(request.EmitMetaPath) ||
                                  !string.IsNullOrWhiteSpace(request.EmitIlPath);
                 if (wantsEmit && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
                 {
@@ -292,18 +300,59 @@ public static class MahoServerDaemon
                         bool emitIlText = !string.IsNullOrWhiteSpace(request.EmitIlPath);
 
                         var lowered = Maho.Lowering.Lowerer.Lower(compilation, emitOpts, emitIlText);
+                        MetadataCache[cacheKey] = new CachedMetadataEntry(lowered.MetadataBytes, compilation.ModuleName, watchGen);
 
                         if (!string.IsNullOrWhiteSpace(request.EmitMetaPath))
                             WriteEmitArtifact(request.EmitMetaPath, projName, EishoCodec.EishoFormat.MetadataExtension, lowered.MetadataBytes);
                         if (emitIlText && lowered.IlText is not null)
                             WriteEmitArtifact(request.EmitIlPath!, projName, EishoCodec.EishoFormat.IlExtension, Encoding.UTF8.GetBytes(lowered.IlText));
+
+                        if (wantsPlugin && backendReq is not null)
+                        {
+                            // Pass already-cached dependency .eim byte buffers directly from memory (zero disk reads).
+                            var depBuffers = new List<(string Name, byte[]? Bytes, string? Path)>();
+                            var seenDepMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            CollectInMemoryDependencies(request.Options.ModuleReferences, emitOpts, depBuffers, seenDepMods);
+
+                            var effectiveBackendOpts = backendReq with
+                            {
+                                SearchPath = backendReq.SearchPath ?? request.EmitMetaPath
+                            };
+
+                            var pluginRes = BackendPluginHost.Compile(
+                                backendReq.PluginPath!,
+                                lowered.MetadataBytes,
+                                depBuffers,
+                                request.Options.Defines,
+                                effectiveBackendOpts);
+
+                            foreach (var d in pluginRes.Diagnostics)
+                            {
+                                if (d.Severity >= 2)
+                                {
+                                    filesList.Add(new CompilerServerFileResult(
+                                        request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey,
+                                        [],
+                                        $"{d.Code}: {d.Message}{(string.IsNullOrEmpty(d.Context) ? "" : $" [{d.Context}]")}",
+                                        false));
+                                }
+                            }
+                            if (!pluginRes.Success && !pluginRes.Diagnostics.Any(d => d.Severity >= 2))
+                            {
+                                filesList.Add(new CompilerServerFileResult(
+                                    request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey,
+                                    [],
+                                    $"Backend plugin failed with status code {pluginRes.StatusCode}.",
+                                    false));
+                            }
+                        }
                     }
                     catch (Exception emitEx)
                     {
                         filesList.Add(new CompilerServerFileResult(
                             request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey,
                             [],
-                            $"Failed to emit Eisho output: {emitEx.Message}",
+                            $"Failed to emit output: {emitEx.Message}",
                             false));
                     }
                 }
@@ -506,6 +555,41 @@ public static class MahoServerDaemon
             return Path.Combine(full, safeName + defaultExtension);
         }
         return full;
+    }
+
+    /// <summary>Collects transitive dependency <c>.eim</c> buffers directly from in-memory server caches.</summary>
+    private static void CollectInMemoryDependencies(
+        IReadOnlyList<CompilerModuleReference> refs,
+        EishoCodec.EishoEmitOptions emitOpts,
+        List<(string Name, byte[]? Bytes, string? Path)> dest,
+        HashSet<string> seen)
+    {
+        for (int i = 0; i < refs.Count; i++)
+        {
+            var r = refs[i];
+            if (r.Kind == CompilerReferenceKind.CachedCompilation)
+            {
+                string key = r.IdentifierOrPath;
+                if (!seen.Add(key))
+                    continue;
+                if (MetadataCache.TryGetValue(key, out var metaEntry))
+                {
+                    dest.Add((metaEntry.ModuleName, metaEntry.Bytes, null));
+                }
+                else if (CompilationCache.TryGetValue(key, out var compEntry))
+                {
+                    var lowered = Maho.Lowering.Lowerer.Lower(compEntry.Compilation, emitOpts, emitIlText: false);
+                    MetadataCache[key] = new CachedMetadataEntry(lowered.MetadataBytes, compEntry.Compilation.ModuleName, compEntry.WatchGeneration);
+                    dest.Add((compEntry.Compilation.ModuleName, lowered.MetadataBytes, null));
+                }
+            }
+            else if (r.Kind is CompilerReferenceKind.NativeMetadata or CompilerReferenceKind.ProtocolMetadata)
+            {
+                string p = r.IdentifierOrPath;
+                if (!string.IsNullOrWhiteSpace(p) && seen.Add(p))
+                    dest.Add((Path.GetFileNameWithoutExtension(p), null, p));
+            }
+        }
     }
 
     /// <summary>Converts wire <see cref="CompilerOptions"/> and module identity into compiler-internal <see cref="CompilationOptions"/>.</summary>

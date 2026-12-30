@@ -279,12 +279,40 @@ EOF
     prune_rid_bin "$EISHO_DUMP_PROJECT" "$rid"
     "$DOTNET_BIN" publish "$EIL2LLVMIR_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
     prune_rid_bin "$EIL2LLVMIR_PROJECT" "$rid"
+
+    # Also publish the native C-ABI backend plugin from the same Eil2LlvmIr project when building NativeAOT.
+    local plugin_lib_name="libeisho-llvm.so"
+    if [[ "$rid" == osx-* ]]; then
+        plugin_lib_name="libeisho-llvm.dylib"
+    elif [[ "$rid" == win-* ]]; then
+        plugin_lib_name="eisho-llvm.dll"
+    fi
+    if [ "$single_file" = true ]; then
+        local plugin_tmp="$eisho_tools_dir/.plugin_tmp"
+        rm -rf "$plugin_tmp"
+        mkdir -p "$plugin_tmp"
+        "$DOTNET_BIN" publish "$EIL2LLVMIR_PROJECT" -c "$config" -o "$plugin_tmp" "${bin_args[@]}" -p:OutputType=Library -p:NativeLib=Shared --no-restore --nologo -v q
+        prune_rid_bin "$EIL2LLVMIR_PROJECT" "$rid"
+        # Rename emitted NativeAOT shared lib (libeil2llvmir.{so,dylib} / eil2llvmir.dll) to canonical plugin name.
+        local raw_lib="libeil2llvmir.so"
+        if [[ "$rid" == osx-* ]]; then
+            raw_lib="libeil2llvmir.dylib"
+        elif [[ "$rid" == win-* ]]; then
+            raw_lib="eil2llvmir.dll"
+        fi
+        if [ -f "$plugin_tmp/$raw_lib" ]; then
+            mv -f "$plugin_tmp/$raw_lib" "$eisho_tools_dir/$plugin_lib_name"
+        fi
+        rm -rf "$plugin_tmp"
+    fi
+
     cat > "$eisho_tools_dir/manifest.json" <<EOF
 {
   "version": "$eisho_version",
   "tools": {
     "eisho-dump": "eisho-dump",
-    "eil2llvmir": "eil2llvmir"
+    "eil2llvmir": "eil2llvmir",
+    "backend-plugin": "$plugin_lib_name"
   }
 }
 EOF
@@ -338,6 +366,19 @@ EOF
         ln -sf "../tools/v$eisho_layout/eisho-dump" "$eisho_shims_dir/eisho-dump"
     fi
 
+    # Detect host libLLVM for default [backend.options] (backend-agnostic: forwarded opaquely to plugin).
+    local detected_llvm_lib=""
+    local detected_llvm_major=""
+    for cand_ver in 22 21 20 19 18; do
+        for cand_path in "/usr/lib/llvm-${cand_ver}/lib/libLLVM-${cand_ver}.so" "/usr/lib/x86_64-linux-gnu/libLLVM-${cand_ver}.so" "/usr/lib/aarch64-linux-gnu/libLLVM-${cand_ver}.so" "/opt/homebrew/opt/llvm@${cand_ver}/lib/libLLVM.dylib"; do
+            if [ -f "$cand_path" ]; then
+                detected_llvm_lib="$cand_path"
+                detected_llvm_major="$cand_ver"
+                break 2
+            fi
+        done
+    done
+
     # 7. Generate miryo.config inside miryo/ alongside miryo
     cat > "$miryo_dir/miryo.config" <<EOF
 # Miryo Manager Configuration
@@ -362,6 +403,14 @@ mahoc_compiler = ["../maho/compiler/v$layout_version"]
 server_manager = ["../maho/server/server-manager", "../shims/server-manager", "server-manager"]
 eisho_dump = ["../eisho/tools/v$eisho_layout/eisho-dump", "../eisho/shims/eisho-dump", "eisho-dump"]
 eil2llvmir = ["../eisho/tools/v$eisho_layout/eil2llvmir", "../eisho/shims/eil2llvmir", "eil2llvmir"]
+
+[backend]
+mode = "auto"
+plugin_path = "../eisho/tools/v$eisho_layout/$plugin_lib_name"
+
+[backend.options]
+lib_path = "$detected_llvm_lib"
+major_version = "$detected_llvm_major"
 
 [templates]
 bin_template = "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"src/Program.mh\"\nImplicitTopLevel: true\n"

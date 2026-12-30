@@ -162,7 +162,7 @@ public sealed class ReflectionEmitterTests
     [Fact]
     public void ReflectionWarnings_NoReflectionAndEmitFlags_EmitEI1012AndEI1013()
     {
-        string path = BuildSampleModule(extraFnFlags: FuncFlags.ReflectsReadonly | FuncFlags.ReflectsEmit);
+        string path = BuildSampleModule(extraFnFlags: FuncFlags.ReflectsReadOnly | FuncFlags.ReflectsEmit);
         try
         {
             var graph = ModuleGraph.Load(path, []);

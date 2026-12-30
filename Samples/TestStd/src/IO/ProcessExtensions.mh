@@ -34,13 +34,43 @@ public extension Env
             Err(_) => Optional<String>.None
         };
     }
+
+    public func GetTempDir() -> String
+    {
+        match (Env.Get("TMPDIR"))
+        {
+            Some(dir) =>
+            {
+                if (dir.Length > 0)
+                    return dir;
+            },
+            None => ()
+        };
+        match (Env.Get("TMP"))
+        {
+            Some(dir) =>
+            {
+                if (dir.Length > 0)
+                    return dir;
+            },
+            None => ()
+        };
+        match (Env.Get("TEMP"))
+        {
+            Some(dir) =>
+            {
+                if (dir.Length > 0)
+                    return dir;
+            },
+            None => ()
+        };
+        return String.FromStr("/tmp");
+    }
 }
 
 public extension Process
 {
-    public func CurrentDir() -> Result<String, IoError> => Directory.CurrentDir();
-
-    public func CurrentExePath() -> Result<String, IoError>
+    public func GetCurrentExePath() -> Result<String, IoError>
     {
         let mut buf: List<UInt8> = List<UInt8>.WithCapacity(1024);
         let mut i: NUInt = 0;

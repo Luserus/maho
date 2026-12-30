@@ -48,6 +48,7 @@ public static partial class MiryoCommandLine
         bool showTimings = false;
         bool? explicitRelease = null;
         string? explicitOptimize = null;
+        string? explicitBackendMode = null;
         MiryoVerbosity? explicitVerbosity = invocation?.Verbosity;
         string? outputDir = null;
         string? colorMode = null;
@@ -93,6 +94,14 @@ public static partial class MiryoCommandLine
                     break;
                 case "--emit-ll":
                     emitLl = true;
+                    break;
+                case string bm when bm.StartsWith("--backend=", StringComparison.OrdinalIgnoreCase):
+                    explicitBackendMode = bm[(bm.IndexOf('=') + 1)..].Trim().ToLowerInvariant();
+                    if (explicitBackendMode is not ("auto" or "plugin" or "cli"))
+                    {
+                        stderr.WriteLine($"{FormatError("error", useColors)}: invalid value '{explicitBackendMode}' for --backend= (expected auto, plugin, or cli).");
+                        return 1;
+                    }
                     break;
                 case "--trim":
                     trimExecutable = true;
@@ -305,7 +314,7 @@ public static partial class MiryoCommandLine
                 emitMetaPath, emitIlPath, keepLlDir,
                 showTimings, outputDir, colorMode, targetProjects, targetWorkspaces, excludedProjects, buildAll,
                 useColors, invocation?.RelativePaths ?? true, effectiveToolchain, config, invocation, buildOut, stderr,
-                buildTimer, miryoConfigLoadTicks, isRelease, explicitOptimize, progress, trimExecutable);
+                buildTimer, miryoConfigLoadTicks, isRelease, explicitOptimize, progress, trimExecutable, explicitBackendMode);
         }
         finally
         {
@@ -376,7 +385,8 @@ public static partial class MiryoCommandLine
         bool isRelease = false,
         string? explicitOptimize = null,
         MiryoBuildProgress? progress = null,
-        bool trimExecutable = false)
+        bool trimExecutable = false,
+        string? explicitBackendMode = null)
     {
         if (!noProject)
         {
@@ -700,6 +710,39 @@ public static partial class MiryoCommandLine
             explicitSourcePaths = [.. rootProjectForDeps.SourceFiles];
         }
 
+        // Select backend plugin when configured (auto/plugin) for single binary builds without --emit-ll.
+        string? pluginObjPath = null;
+        string effBackendMode = explicitBackendMode ?? config.ResolveBackendMode();
+        bool wantsPluginBackend = wantsNativeBuild && !emitLl &&
+                                  loadedSingleProject is { OutputType: MahoOutputType.Bin } &&
+                                  effBackendMode is "auto" or "plugin";
+        string? configuredPluginPath = wantsPluginBackend ? config.ResolveBackendPluginPath() : null;
+        if (wantsPluginBackend && !string.IsNullOrWhiteSpace(configuredPluginPath) && File.Exists(configuredPluginPath))
+        {
+            string projDirForObj = loadedSingleProject!.ProjectDirectory;
+            string objDir = Path.Combine(loadedSingleProject.ObjDirectory ?? Path.Combine(projDirForObj, "obj"), GetBuildBinSubdir(isRelease), "obj");
+            Directory.CreateDirectory(objDir);
+            string baseObjName = !string.IsNullOrWhiteSpace(loadedSingleProject.Configuration.ArtifactName)
+                ? loadedSingleProject.Configuration.ArtifactName!
+                : MiryoNativeLinker.ToKebabCase(loadedSingleProject.ProjectName);
+            pluginObjPath = Path.Combine(objDir, baseObjName + (OperatingSystem.IsWindows() ? ".obj" : ".o"));
+            string? rawOptForPlugin = explicitOptimize ?? loadedSingleProject.Configuration.Optimization;
+            MiryoOptimization.TryResolveFlag(rawOptForPlugin, isRelease, out string pluginOptFlag, out _);
+            mahocArgs.Add(pluginOptFlag);
+            mahocArgs.Add("--backend=plugin");
+            mahocArgs.Add($"--backend-plugin={configuredPluginPath}");
+            mahocArgs.Add($"--emit-obj={pluginObjPath}");
+            if (trimExecutable)
+                mahocArgs.Add("--backend-internalize");
+            foreach (var (bk, bv) in config.GetBackendOptions())
+                mahocArgs.Add($"--backend-arg={bk}={bv}");
+        }
+        else if (effBackendMode == "plugin")
+        {
+            stderr.WriteLine($"{FormatError("error", useColors)}: --backend=plugin requested, but backend plugin not found ('{configuredPluginPath ?? "(unset)"}').");
+            return 1;
+        }
+
         using var compileStage = BeginPipelineStage(stdout, "Compiling project...", "Compiled project", useColors, isStageTty);
         var compileTimer = Stopwatch.StartNew();
 
@@ -867,7 +910,42 @@ public static partial class MiryoCommandLine
 
             bool buildSuccessful = process.ExitCode == 0 && !laterStagesNotImplemented;
 
-            if (buildSuccessful && (emitLl || (wantsNativeBuild && loadedSingleProject is { OutputType: MahoOutputType.Bin })) && emitMetaPath is not null)
+            if (buildSuccessful && pluginObjPath is not null && File.Exists(pluginObjPath) && loadedSingleProject is { OutputType: MahoOutputType.Bin })
+            {
+                string projName = loadedSingleProject.ProjectName;
+                string projDir = loadedSingleProject.ProjectDirectory;
+                string baseBinDir = loadedSingleProject.BinDirectory ?? Path.Combine(projDir, "bin");
+                string configSubdir = GetBuildBinSubdir(isRelease);
+                string finalOutDir = outputDir is not null ? Path.GetFullPath(outputDir) : Path.Combine(baseBinDir, configSubdir);
+                string? rawOpt = explicitOptimize ?? loadedSingleProject.Configuration.Optimization;
+                MiryoOptimization.TryResolveFlag(rawOpt, isRelease, out string optFlag, out _);
+
+                using var linkStage = BeginPipelineStage(stdout, "Linking object...", "Linked object", useColors, isStageTty);
+                var linkResult = MiryoNativeLinker.LinkObjectExecutable(
+                    pluginObjPath,
+                    finalOutDir,
+                    projName,
+                    loadedSingleProject.Configuration.ArtifactName,
+                    projDir,
+                    loadedSingleProject.Configuration.Link,
+                    keepObjectFile: false,
+                    onComplete: (ok, elapsed, _) => linkStage.Complete(ok, elapsed),
+                    optimizationFlag: optFlag,
+                    trim: trimExecutable);
+                if (!string.IsNullOrWhiteSpace(linkResult.Diagnostics))
+                {
+                    progress?.Clear();
+                    stdout.Flush();
+                    stderr.WriteLine(linkResult.Diagnostics);
+                    stderr.Flush();
+                }
+                if (!linkResult.Success)
+                {
+                    buildSuccessful = false;
+                    errorCount++;
+                }
+            }
+            else if (buildSuccessful && (emitLl || (wantsNativeBuild && loadedSingleProject is { OutputType: MahoOutputType.Bin })) && emitMetaPath is not null)
             {
                 string projName = loadedSingleProject?.ProjectName ?? displayProjectName;
                 string? rootModule = MiryoNativeLinker.FindBundlePath(emitMetaPath, projName);
@@ -1125,7 +1203,8 @@ public static partial class MiryoCommandLine
         bool isRelease = false,
         string? explicitOptimize = null,
         MiryoBuildProgress? progress = null,
-        bool trimExecutable = false)
+        bool trimExecutable = false,
+        string? explicitBackendMode = null)
     {
         bool useColors = ShouldUseColors(colorMode);
         bool useRelativePaths = invocation?.RelativePaths ?? true;

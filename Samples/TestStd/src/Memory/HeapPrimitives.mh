@@ -2,11 +2,21 @@ using Std.Runtime;
 
 namespace Std.Memory;
 
+func DanglingPtrMut<TVal>() -> TVal mut* where TVal : Sized
+{
+    let mut align: NUInt = Metadata<TVal>.AlignOf();
+    if (align == 0)
+        align = 1;
+    unsafe { return PtrFromAddressMut::<TVal>(align); }
+}
+
 public unsafeonly func AllocUninitIn<TVal, A>(alloc: A&) -> TVal mut* where TVal : Sized where A : Allocator
 {
     let bytes: NUInt = Metadata<TVal>.SizeOf();
+    if (bytes == 0)
+        return DanglingPtrMut::<TVal>();
     let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
-    if (bytes > 0 && raw.address == 0)
+    if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     return PtrFromAddressMut::<TVal>(raw.address);
 }
@@ -21,7 +31,7 @@ public unsafeonly func AllocSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mu
 {
     let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
     if (bytes == 0)
-        return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), len);
+        return Slice<TVal>.FromRawPartsMut(DanglingPtrMut::<TVal>(), len);
     let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
     if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
@@ -36,7 +46,7 @@ public unsafeonly func AllocSlice<TVal>(len: NUInt) -> TVal[] mut& where TVal : 
 
 public func EmptyMutSlice<TVal>() -> TVal[] mut&'static where TVal : Sized
 {
-    unsafe { return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), 0); }
+    unsafe { return Slice<TVal>.FromRawPartsMut(DanglingPtrMut::<TVal>(), 0); }
 }
 
 public func AllocCheckedSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mut&'static where TVal : Sized where A : Allocator
@@ -45,8 +55,10 @@ public func AllocCheckedSliceIn<TVal, A>(alloc: A&, len: NUInt) -> TVal[] mut&'s
         return EmptyMutSlice::<TVal>();
 
     let bytes: NUInt = Metadata<TVal>.SizeOf() * len;
+    if (bytes == 0)
+        unsafe { return Slice<TVal>.FromRawPartsMut(DanglingPtrMut::<TVal>(), len); }
     let raw: Struct mut* = alloc->Allocate(bytes, Metadata<TVal>.AlignOf());
-    if (bytes > 0 && raw.address == 0)
+    if (raw.address == 0)
         throw new OutOfMemoryException { requestedBytes = bytes };
     unsafe { return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(raw.address), len); }
 }
@@ -70,11 +82,17 @@ public func ReallocCheckedSliceIn<TVal, A>(alloc: A&, buf: TVal[] mut&, copyCoun
         {
             if (oldPtr.address != 0 && oldBytes > 0)
                 alloc->Deallocate(oldPtr as Struct*, oldBytes, align);
-            return Slice<TVal>.FromRawPartsMut(PtrFromAddressMut::<TVal>(0), 0);
+            return Slice<TVal>.FromRawPartsMut(DanglingPtrMut::<TVal>(), 0);
+        }
+        if (newBytes == 0)
+        {
+            if (oldPtr.address != 0 && oldBytes > 0)
+                alloc->Deallocate(oldPtr as Struct*, oldBytes, align);
+            return Slice<TVal>.FromRawPartsMut(DanglingPtrMut::<TVal>(), newLen);
         }
 
         let nextRaw: Struct mut* = alloc->Allocate(newBytes, align);
-        if (newBytes > 0 && nextRaw.address == 0)
+        if (nextRaw.address == 0)
             throw new OutOfMemoryException { requestedBytes = newBytes };
 
         if (oldPtr.address != 0 && copyCount > 0 && elemSize > 0)

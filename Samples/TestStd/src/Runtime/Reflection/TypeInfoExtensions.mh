@@ -2,25 +2,25 @@ namespace Std.Runtime.Reflection;
 
 public extension TypeInfo
 {
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public Name<'m>: Str&'m { get(this&'m) => ReflectionLookupName::<'m>(id); }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public FullName<'m>: Str&'m { get(this&'m) => ReflectionLookupFullName::<'m>(id); }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public Namespace<'m>: Str&'m { get(this&'m) => ReflectionLookupNamespace::<'m>(id); }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public Kind: TypeKind { get(this&) => ReflectionLookupKind(id); }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public Fields<'m>: FieldInfo<'m>[]&'m { get(this&'m) => ReflectionLookupFields::<'m>(id); }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public Methods<'m>: FunctionInfo<'m>[]&'m { get(this&'m) => ReflectionLookupMethods::<'m>(id); }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func GetField<'m>(this&'m, name: Str&) -> Optional<FieldInfo<'m>>
     {
         for (let f in Fields)
@@ -31,7 +31,7 @@ public extension TypeInfo
         return Optional<FieldInfo<'m>>.None;
     }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func GetMethod<'m>(this&'m, name: Str&) -> Optional<FunctionInfo<'m>>
     {
         for (let m in Methods)

@@ -294,26 +294,15 @@ internal sealed partial class Parser
         return new TypeBaseClause(colon, baseTypes);
     }
 
-    /// <summary> Parses a <c>where T : ...</c> type/lifetime constraint clause or a <c>where N >= 0, ...</c> value constraint clause. </summary>
+    /// <summary> Parses a <c>where T : ...</c> type/lifetime constraint clause or a single <c>where N >= 0</c> value constraint clause. </summary>
     private TypeConstraintClause ParseTypeConstraintClause()
     {
         var whereKeyword = Consume();
 
         if (CurrentToken.Kind is not TokenKind.Lifetime && TokenAt(current + 1).Kind is not TokenKind.Colon)
         {
-            List<SyntaxNode> valueNodes = [];
-            while (CurrentToken.Kind is not TokenKind.LeftBrace and not TokenKind.Semicolon and not TokenKind.Equals and not TokenKind.EqualsGreaterThan and not TokenKind.EndToken &&
-                   CurrentToken.MatchingKind is not MatchingKeywordKind.Where)
-            {
-                var expr = ParseExpression();
-                valueNodes.Add(new ValueConstraint(expr));
-
-                if (CurrentToken.Kind is TokenKind.Comma)
-                    valueNodes.Add(Consume());
-                else
-                    break;
-            }
-            return new TypeConstraintClause(whereKeyword, null, null, new SeparatedSyntaxList<TypeConstraint>(valueNodes));
+            var expr = ParseExpression();
+            return new TypeConstraintClause(whereKeyword, null, null, new SeparatedSyntaxList<TypeConstraint>([new ValueConstraint(expr)]));
         }
 
         var typeToken = CurrentToken.Kind is TokenKind.Lifetime

@@ -140,7 +140,7 @@ public struct ModuleHandle : Clone
     internal rawInfo: NUInt;
     internal lease: AsyncRefCount<ModuleControlBlock>;
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public static Current: ModuleHandle
     {
         get
@@ -153,7 +153,7 @@ public struct ModuleHandle : Clone
         }
     }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public static Loaded: List<ModuleHandle>
     {
         get
@@ -193,7 +193,7 @@ public struct ModuleHandle : Clone
     }
 
     /// Looks up a loaded module (static or dynamic) by its 128-bit `ModuleGlobalId`.
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func FindById(id: ModuleGlobalId) -> Optional<ModuleHandle>
     {
         if (id.IsZero())
@@ -208,7 +208,7 @@ public struct ModuleHandle : Clone
     }
 
     /// Safely loads a Maho module shared library, verifying `__eisho_module_info` and `AbiVersion`.
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func LoadLibrary(path: Str&) -> Result<ModuleHandle, ModuleLoadError>
     {
         unsafe
@@ -281,7 +281,7 @@ public struct ModuleHandle : Clone
     }
 
     /// Runtime-checked lookup of an immutable global variable by name and type `T`.
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func GetGlobal<T, 'm>(this&'m, name: Str&) -> Optional<T&'m> where T : Sized
     {
         return match (this->Info.FindGlobal(name))
@@ -302,7 +302,7 @@ public struct ModuleHandle : Clone
     }
 
     /// Runtime-checked lookup of a mutable global variable by name and type `T`.
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func GetGlobalMut<T, 'm>(this&'m, name: Str&) -> Optional<T mut&'m> where T : Sized
     {
         return match (this->Info.FindGlobal(name))
@@ -323,7 +323,7 @@ public struct ModuleHandle : Clone
     }
 
     /// Runtime-checked lookup of a free function by name and exact function signature type `T`.
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func GetFunction<T>(this&, name: Str&) -> Optional<T> where T : Sized
     {
         return match (this->Info.FindFunction(name))

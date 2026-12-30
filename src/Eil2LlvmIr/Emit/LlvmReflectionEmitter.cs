@@ -26,6 +26,12 @@ public sealed class LlvmReflectionEmitter
     private readonly HashSet<string> emittedFuncs;
     private readonly HashSet<string> emittedGlobals;
 
+    internal TargetSpec Target => target;
+    internal ModuleGraph? Graph => graph;
+    internal LlvmVTableEmitter VTables => vtables;
+    internal Func<string, string> InternString => internString;
+    internal HashSet<string> EmittedFuncs => emittedFuncs;
+    internal HashSet<string> EmittedGlobals => emittedGlobals;
     private string SizeInt => target.SizeIntType;
 
     public LlvmReflectionEmitter(
@@ -237,7 +243,7 @@ public sealed class LlvmReflectionEmitter
         EmitFindTypeReflectHelper(ir, dedupedTypes.Count);
     }
 
-    private List<LoadedModule> BuildOrderedModules(LoadedModule rootModule)
+    internal List<LoadedModule> BuildOrderedModules(LoadedModule rootModule)
     {
         var list = new List<LoadedModule> { rootModule };
         if (graph is not null)
@@ -361,7 +367,7 @@ public sealed class LlvmReflectionEmitter
         return $"{sliceTy} {{ ptr {sym}, {SizeInt} {items.Count} }}";
     }
 
-    private static bool TryFindFieldOffset(LoadedModule mod, MetaToken fieldTok, out uint offset)
+    internal static bool TryFindFieldOffset(LoadedModule mod, MetaToken fieldTok, out uint offset)
     {
         offset = 0;
         if (!mod.Meta.HasTable(TableId.FieldLayout))
@@ -416,7 +422,7 @@ public sealed class LlvmReflectionEmitter
         return EishoFormat.ComputeHash64(buf, 0x9E37_79B9_7F4A_7C15UL);
     }
 
-    private (ulong ReturnTypeId, ulong SignatureId) ResolveFunctionSignatureIds(LoadedModule mod, FuncDefRow fd)
+    internal (ulong ReturnTypeId, ulong SignatureId) ResolveFunctionSignatureIds(LoadedModule mod, FuncDefRow fd)
     {
         if (fd.SignatureBlob == 0)
             return (0, 0);
@@ -606,7 +612,7 @@ public sealed class LlvmReflectionEmitter
         }
     }
 
-    private ulong ResolveBlobTypeId(LoadedModule mod, uint blobOffset)
+    internal ulong ResolveBlobTypeId(LoadedModule mod, uint blobOffset)
     {
         if (blobOffset == 0)
             return 0;
@@ -617,7 +623,7 @@ public sealed class LlvmReflectionEmitter
         return ResolveSigTypeIdOne(mod, bytes, ref pos);
     }
 
-    private static string ResolveNamespaceName(LoadedModule mod, MetaToken owner)
+    internal static string ResolveNamespaceName(LoadedModule mod, MetaToken owner)
     {
         if (owner.Table == TableId.Namespace)
             return ResolveNamespaceByRow(mod, owner.Row);
@@ -631,7 +637,7 @@ public sealed class LlvmReflectionEmitter
         return string.Empty;
     }
 
-    private static string ResolveNamespaceByRow(LoadedModule mod, uint nsRow)
+    internal static string ResolveNamespaceByRow(LoadedModule mod, uint nsRow)
     {
         if (!mod.Meta.HasTable(TableId.Namespace) || nsRow >= mod.Meta.Namespaces.Length)
             return string.Empty;

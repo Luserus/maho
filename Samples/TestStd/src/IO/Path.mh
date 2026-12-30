@@ -1,4 +1,3 @@
-using Std.Runtime;
 using Std.Text;
 
 namespace Std.IO;
@@ -150,48 +149,4 @@ public struct Path
         }
         return out;
     }
-
-    public func CurrentDir() -> Result<String, IoError> => Directory.CurrentDir();
-
-    public func CurrentExeDir() -> Result<String, IoError>
-    {
-        return match (Process.CurrentExePath())
-        {
-            Ok(exePath) => Result<String, IoError>.Ok(Path.Parent(exePath[..])),
-            Err(e) => Result<String, IoError>.Err(e)
-        };
-    }
-
-    public func TempDir() -> String
-    {
-        match (Env.Get("TMPDIR"))
-        {
-            Some(dir) =>
-            {
-                if (dir.Length > 0)
-                    return dir;
-            },
-            None => ()
-        };
-        match (Env.Get("TMP"))
-        {
-            Some(dir) =>
-            {
-                if (dir.Length > 0)
-                    return dir;
-            },
-            None => ()
-        };
-        match (Env.Get("TEMP"))
-        {
-            Some(dir) =>
-            {
-                if (dir.Length > 0)
-                    return dir;
-            },
-            None => ()
-        };
-        return String.FromStr("/tmp");
-    }
 }
-

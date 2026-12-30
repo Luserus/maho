@@ -11,39 +11,39 @@ public enum TypeKind with UInt8
     Enum = 5,
 }
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.LookupName()")]
 internal func ReflectionLookupName<'m>(typeId: UInt64) -> Str&'m;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.LookupFullName()")]
 internal func ReflectionLookupFullName<'m>(typeId: UInt64) -> Str&'m;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.LookupNamespace()")]
 internal func ReflectionLookupNamespace<'m>(typeId: UInt64) -> Str&'m;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.LookupKind()")]
 internal func ReflectionLookupKind(typeId: UInt64) -> TypeKind;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.LookupFields()")]
 internal func ReflectionLookupFields<'m>(typeId: UInt64) -> FieldInfo<'m>[]&'m;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.LookupMethods()")]
 internal func ReflectionLookupMethods<'m>(typeId: UInt64) -> FunctionInfo<'m>[]&'m;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.LookupTypeById()")]
 internal func ReflectionLookupTypeById<'m>(typeId: UInt64) -> Optional<TypeInfo&'m>;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.ModuleCount()")]
 internal func ReflectionModuleCount() -> NUInt;
 
-[ReflectsReadonly]
+[ReflectsReadOnly]
 [IntrinsicFunction("Reflection.ModuleInfoPtrAt()")]
 internal func ReflectionModuleInfoPtrAt(index: NUInt) -> NUInt;
 

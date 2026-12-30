@@ -539,7 +539,7 @@ internal static class MetadataLoader
         if (f.HasFlag(FuncFlags.Partial)) r |= FunctionFlags.Partial;
         if (f.HasFlag(FuncFlags.Untagged)) r |= FunctionFlags.Untagged;
         if (f.HasFlag(FuncFlags.Literal)) r |= FunctionFlags.Literal;
-        if (f.HasFlag(FuncFlags.ReflectsReadonly)) r |= FunctionFlags.ReflectsReadonly;
+        if (f.HasFlag(FuncFlags.ReflectsReadOnly)) r |= FunctionFlags.ReflectsReadOnly;
         if (f.HasFlag(FuncFlags.ReflectsEmit)) r |= FunctionFlags.ReflectsEmit;
         return r;
     }

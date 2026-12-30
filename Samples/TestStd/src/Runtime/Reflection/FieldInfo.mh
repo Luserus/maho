@@ -15,6 +15,6 @@ public struct FieldInfo<'m>
     public IsReadonly: Bool => (flags & (1 << 5)) != 0;
     public IsMut: Bool => (flags & (1 << 7)) != 0;
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public Type: Optional<TypeInfo&'m> => ReflectionLookupTypeById::<'m>(typeId);
 }

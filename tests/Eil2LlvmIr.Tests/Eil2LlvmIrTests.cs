@@ -1133,10 +1133,10 @@ public sealed class Eil2LlvmIrTests
                 SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
 
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
-            Assert.Matches(@"define i32 @.*FnDefault\(\) \{", ir);
-            Assert.Matches(@"define i32 @.*FnAggressive\(\) inlinehint \{", ir);
-            Assert.Matches(@"define i32 @.*FnAlways\(\) alwaysinline \{", ir);
-            Assert.Matches(@"define i32 @.*FnNever\(\) noinline \{", ir);
+            Assert.Matches(@"define i32 @.*FnDefault\(\) nounwind \{", ir);
+            Assert.Matches(@"define i32 @.*FnAggressive\(\) inlinehint nounwind \{", ir);
+            Assert.Matches(@"define i32 @.*FnAlways\(\) alwaysinline nounwind \{", ir);
+            Assert.Matches(@"define i32 @.*FnNever\(\) noinline nounwind \{", ir);
         }
         finally
         {
@@ -1634,10 +1634,10 @@ public sealed class Eil2LlvmIrTests
                 SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
 
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
-            Assert.Matches(@"define i32 @.*FnDefault\(\) \{", ir);
-            Assert.Matches(@"define internal i32 @.*FnInternal\(\) \{", ir);
-            Assert.Matches(@"define weak i32 @.*FnWeak\(\) \{", ir);
-            Assert.Matches(@"define linkonce_odr i32 @.*FnLinkOnceOdr\(\) \{", ir);
+            Assert.Matches(@"define i32 @.*FnDefault\(\) nounwind \{", ir);
+            Assert.Matches(@"define internal i32 @.*FnInternal\(\) nounwind \{", ir);
+            Assert.Matches(@"define weak i32 @.*FnWeak\(\) nounwind \{", ir);
+            Assert.Matches(@"define linkonce_odr i32 @.*FnLinkOnceOdr\(\) nounwind \{", ir);
         }
         finally
         {
@@ -2021,6 +2021,340 @@ public sealed class Eil2LlvmIrTests
             int refEnd = ir.IndexOf("\n}", refStart, StringComparison.Ordinal);
             string refBody = ir[refStart..refEnd];
             Assert.DoesNotContain("Drop(", refBody);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void SafeThinRefAttrs_EmitsNonnullAlignDeref_SkipsRawPointersAndZstDeref_AndRespectsEhMode()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("RefAttrTest");
+        b.Namespaces.Add(new NamespaceRow { NameStr = modName, ParentNs = EishoFormat.NoneIndex });
+        b.Namespaces.SetSentinel(default);
+
+        var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+        var u64Tok = MetaToken.Make(TableId.TypeDef, 1);
+        var zstTok = MetaToken.Make(TableId.TypeDef, 2);
+
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Int32"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Marker"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.SetSentinel(default);
+
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, SignatureStr = b.Strings.Add("Int32"), OpOrSysId = EilIntrinsicOps.TypeI32 });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, SignatureStr = b.Strings.Add("UInt64"), OpOrSysId = EilIntrinsicOps.TypeU64 });
+
+        uint sig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [
+                p => p.Reference(false, LifetimeKind.Static, 0, x => x.Nominal(i32Tok)),
+                p => p.StorageAlias(true, false, false, LifetimeKind.Static, 0, x => x.Nominal(u64Tok)),
+                p => p.Reference(false, LifetimeKind.Static, 0, x => x.Nominal(zstTok)),
+                p => p.Pointer(false, x => x.Nominal(i32Tok)),
+                p => p.StorageAlias(true, true, false, LifetimeKind.Static, 0, x => x.Nominal(i32Tok)),
+                p => p.Reference(false, LifetimeKind.Static, 0, x => x.TypeVar(0)),
+            ],
+            r => r.Reference(false, LifetimeKind.Static, 0, x => x.Nominal(i32Tok))).ToBytes());
+
+        var body = new EilBodyBuilder(paramCount: 6);
+        uint b0 = body.DefineBlock();
+        body.EmitRet(b0, EilOperand.CopyVar(0));
+        var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow
+        {
+            IlOffset = off,
+            IlLength = len,
+            MaxStackOrRegs = body.TotalVarCount,
+            FirstLocalVar = EishoFormat.NoneIndex,
+            FirstExceptionClause = EishoFormat.NoneIndex,
+            FirstLocalFunc = EishoFormat.NoneIndex,
+            FirstLocalType = EishoFormat.NoneIndex,
+            DeferredConstRow = EishoFormat.NoneIndex
+        });
+        b.FuncDefs.Add(new FuncDefRow
+        {
+            NameStr = b.Strings.Add("Inspect"),
+            Owner = MetaToken.Make(TableId.Namespace, 0),
+            PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody),
+            SignatureBlob = sig,
+            BodyRow = 0
+        });
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_refattrs_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "RefAttrTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var target = TargetSpec.Parse("x86_64-unknown-linux-gnu");
+
+            var abortDiags = new List<Eil2LlvmIrDiagnostic>();
+            string abortIr = new LlvmModuleEmitter().Emit(
+                graph.Root, target, SysMode.Libc, EhMode.Abort, GcMode.None, abortDiags, graph);
+            Assert.DoesNotContain(abortDiags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Empty(LlvmIrVerifier.Verify(abortIr, "RefAttrTest"));
+
+            const string expectedParams =
+                "(ptr noundef nonnull align 4 dereferenceable(4) %arg_0, " +
+                "ptr noundef nonnull align 8 dereferenceable(8) %arg_1, " +
+                "ptr noundef nonnull %arg_2, " +
+                "ptr %arg_3, " +
+                "ptr %arg_4, " +
+                "ptr noundef nonnull %arg_5)";
+            string sym = EilMangler.Mangle(["RefAttrTest", "RefAttrTest", "Inspect"]);
+            Assert.True(
+                abortIr.Contains($"define noundef nonnull align 4 dereferenceable(4) ptr @{sym}{expectedParams} nounwind {{", StringComparison.Ordinal),
+                abortIr);
+
+            var itaniumDiags = new List<Eil2LlvmIrDiagnostic>();
+            string itaniumIr = new LlvmModuleEmitter().Emit(
+                graph.Root, target, SysMode.Libc, EhMode.Itanium, GcMode.None, itaniumDiags, graph);
+            Assert.DoesNotContain(itaniumDiags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.True(
+                itaniumIr.Contains($"define noundef nonnull align 4 dereferenceable(4) ptr @{sym}{expectedParams} {{", StringComparison.Ordinal),
+                itaniumIr);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void BorrowSharedDerefRootSlice_KeepsSliceHeaderAddress_InsteadOfLoadingDataPtr()
+    {
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("SliceBorrowTest");
+        b.Namespaces.Add(new NamespaceRow { NameStr = modName, ParentNs = EishoFormat.NoneIndex });
+        b.Namespaces.SetSentinel(default);
+
+        var strTok = MetaToken.Make(TableId.TypeDef, 0);
+        var u64Tok = MetaToken.Make(TableId.TypeDef, 1);
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("Str"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.Add(new TypeDefRow { NameStr = b.Strings.Add("UInt64"), Owner = MetaToken.Make(TableId.Namespace, 0), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct) });
+        b.TypeDefs.SetSentinel(default);
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = strTok, SignatureStr = b.Strings.Add("Str"), OpOrSysId = EilIntrinsicOps.TypeStr });
+        b.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = u64Tok, SignatureStr = b.Strings.Add("UInt64"), OpOrSysId = EilIntrinsicOps.TypeU64 });
+
+        uint fnSig = b.Blobs.Add(new TypeSignatureEncoder().Function(
+            CallingConventionKind.Default,
+            [p => p.Reference(false, LifetimeKind.Static, 0, x => x.Nominal(strTok))],
+            r => r.Pointer(false, x => x.Nominal(u64Tok))).ToBytes());
+
+        var body = new EilBodyBuilder(paramCount: 1);
+        uint t0 = body.AddTemp();
+        uint bb = body.DefineBlock();
+        var derefRoot = EilPlace.Var(0, EilPlaceProj.DerefRef());
+        body.EmitBorrow(bb, isMut: false, EilPlace.Var(t0), derefRoot, EilBorrowKind.EphemeralCall);
+        body.EmitRet(bb, EilOperand.CopyVar(t0));
+        var (off, len) = b.Il.AppendConcrete(body.ToBytes());
+        b.FunctionBodies.Add(new FunctionBodyRow
+        {
+            IlOffset = off,
+            IlLength = len,
+            MaxStackOrRegs = body.TotalVarCount,
+            FirstLocalVar = EishoFormat.NoneIndex,
+            FirstExceptionClause = EishoFormat.NoneIndex,
+            FirstLocalFunc = EishoFormat.NoneIndex,
+            FirstLocalType = EishoFormat.NoneIndex,
+            DeferredConstRow = EishoFormat.NoneIndex
+        });
+        b.FuncDefs.Add(new FuncDefRow
+        {
+            NameStr = b.Strings.Add("BorrowSelf"),
+            Owner = MetaToken.Make(TableId.Namespace, 0),
+            PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody),
+            SignatureBlob = fnSig,
+            BodyRow = 0
+        });
+        b.FuncDefs.SetSentinel(default);
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_sliceborrow_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bundlePath = Path.Combine(tempDir, "SliceBorrowTest.eim");
+            File.WriteAllBytes(bundlePath, b.BuildMetadata());
+            var graph = ModuleGraph.Load(bundlePath, []);
+            var diags = new List<Eil2LlvmIrDiagnostic>();
+            string ir = new LlvmModuleEmitter().Emit(
+                graph.Root, TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+                SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+
+            Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Empty(LlvmIrVerifier.Verify(ir, "SliceBorrowTest"));
+            Assert.DoesNotContain("load ptr, ptr %var_0", ir);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public unsafe void BackendPluginCAbi_LoadsHostLlvm_ValidatesVersion_AndEmitsDirectRuntimeObject()
+    {
+        const string llvmPath = "/usr/lib/llvm-22/lib/libLLVM-22.so";
+        if (!File.Exists(llvmPath))
+            return;
+
+        // Obtain unmanaged function pointers matching the real C-ABI calling convention.
+        delegate* unmanaged<Eil2LlvmIr.Native.LlvmCBackendExports.EishoBackendInfo*, int> getInfo = &Eil2LlvmIr.Native.LlvmCBackendExports.GetInfo;
+        delegate* unmanaged<Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileRequest*, Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileResult*, int> compile = &Eil2LlvmIr.Native.LlvmCBackendExports.Compile;
+        delegate* unmanaged<Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileResult*, void> freeResult = &Eil2LlvmIr.Native.LlvmCBackendExports.FreeResult;
+
+        // 1. Validate eisho_backend_get_info.
+        Eil2LlvmIr.Native.LlvmCBackendExports.EishoBackendInfo info = default;
+        Assert.Equal(0, getInfo(&info));
+        Assert.Equal(Eil2LlvmIr.Native.LlvmCBackendExports.AbiVersion, info.AbiVersion);
+        Assert.Equal("eisho-llvm", System.Text.Encoding.UTF8.GetString(info.NameUtf8, (int)info.NameLen));
+
+        // 2. Build minimal in-memory .eim module.
+        var b = new EishoBuilder();
+        uint modName = b.Strings.Add("PluginRtTest");
+        b.ModuleDefs.Add(new ModuleDefRow { NameStr = modName, ConcreteIlEnd = b.Il.ConcreteLength });
+        byte[] eimBytes = b.BuildMetadata();
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "eil2llvmir_plugin_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            static (byte[] Key, byte[] Val) Kv(string k, string v)
+                => (System.Text.Encoding.UTF8.GetBytes(k), System.Text.Encoding.UTF8.GetBytes(v));
+
+            // 3. Mismatched LLVM major version must be rejected cleanly.
+            {
+                var badOpts = new[] { Kv("lib_path", llvmPath), Kv("major_version", "99"), Kv("emit_rt_only", "true") };
+                fixed (byte* pEim = eimBytes)
+                fixed (byte* k0 = badOpts[0].Key, v0 = badOpts[0].Val, k1 = badOpts[1].Key, v1 = badOpts[1].Val, k2 = badOpts[2].Key, v2 = badOpts[2].Val)
+                {
+                    var optArr = stackalloc Eil2LlvmIr.Native.LlvmCBackendExports.EishoUtf8Pair[3];
+                    optArr[0] = new() { KeyUtf8 = k0, KeyLen = (uint)badOpts[0].Key.Length, ValueUtf8 = v0, ValueLen = (uint)badOpts[0].Val.Length };
+                    optArr[1] = new() { KeyUtf8 = k1, KeyLen = (uint)badOpts[1].Key.Length, ValueUtf8 = v1, ValueLen = (uint)badOpts[1].Val.Length };
+                    optArr[2] = new() { KeyUtf8 = k2, KeyLen = (uint)badOpts[2].Key.Length, ValueUtf8 = v2, ValueLen = (uint)badOpts[2].Val.Length };
+
+                    var req = new Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileRequest
+                    {
+                        AbiVersion = Eil2LlvmIr.Native.LlvmCBackendExports.AbiVersion,
+                        RootEimPtr = pEim,
+                        RootEimLen = (nuint)eimBytes.Length,
+                        OptionsPtr = optArr,
+                        OptionsCount = 3,
+                        Flags = Eil2LlvmIr.Native.LlvmCBackendExports.FlagVerifyIr
+                    };
+                    Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileResult res = default;
+                    int rc = compile(&req, &res);
+                    try
+                    {
+                        Assert.NotEqual(0, rc);
+                        Assert.True(res.DiagsCount >= 1);
+                    }
+                    finally
+                    {
+                        freeResult(&res);
+                    }
+                }
+            }
+
+            // 4. Direct llvm-c emission of runtime module -> native ELF .o (zero .ll text parsing).
+            string objPath = Path.Combine(tempDir, "eirt.o");
+            byte[] objBytes = System.Text.Encoding.UTF8.GetBytes(objPath);
+            byte[] tripleBytes = System.Text.Encoding.UTF8.GetBytes("x86_64-unknown-linux-gnu");
+            var goodOpts = new[] { Kv("lib_path", llvmPath), Kv("major_version", "22"), Kv("emit_rt_only", "true") };
+            fixed (byte* pEim = eimBytes, pOut = objBytes, pTriple = tripleBytes)
+            fixed (byte* k0 = goodOpts[0].Key, v0 = goodOpts[0].Val, k1 = goodOpts[1].Key, v1 = goodOpts[1].Val, k2 = goodOpts[2].Key, v2 = goodOpts[2].Val)
+            {
+                var optArr = stackalloc Eil2LlvmIr.Native.LlvmCBackendExports.EishoUtf8Pair[3];
+                optArr[0] = new() { KeyUtf8 = k0, KeyLen = (uint)goodOpts[0].Key.Length, ValueUtf8 = v0, ValueLen = (uint)goodOpts[0].Val.Length };
+                optArr[1] = new() { KeyUtf8 = k1, KeyLen = (uint)goodOpts[1].Key.Length, ValueUtf8 = v1, ValueLen = (uint)goodOpts[1].Val.Length };
+                optArr[2] = new() { KeyUtf8 = k2, KeyLen = (uint)goodOpts[2].Key.Length, ValueUtf8 = v2, ValueLen = (uint)goodOpts[2].Val.Length };
+
+                var req = new Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileRequest
+                {
+                    AbiVersion = Eil2LlvmIr.Native.LlvmCBackendExports.AbiVersion,
+                    RootEimPtr = pEim,
+                    RootEimLen = (nuint)eimBytes.Length,
+                    TargetTripleUtf8 = pTriple,
+                    TargetTripleLen = (uint)tripleBytes.Length,
+                    OutputPathUtf8 = pOut,
+                    OutputPathLen = (uint)objBytes.Length,
+                    OutputKind = 0, // Object
+                    OptLevel = 2,   // -O2
+                    Flags = Eil2LlvmIr.Native.LlvmCBackendExports.FlagVerifyIr,
+                    OptionsPtr = optArr,
+                    OptionsCount = 3
+                };
+                Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileResult res = default;
+                int rc = compile(&req, &res);
+                try
+                {
+                    Assert.Equal(0, rc);
+                    Assert.True(File.Exists(objPath));
+                    byte[] elf = File.ReadAllBytes(objPath);
+                    Assert.True(elf.Length > 64);
+                    Assert.Equal((byte)0x7F, elf[0]);
+                    Assert.Equal((byte)'E', elf[1]);
+                    Assert.Equal((byte)'L', elf[2]);
+                    Assert.Equal((byte)'F', elf[3]);
+                }
+                finally
+                {
+                    freeResult(&res);
+                }
+            }
+
+            // 5. Full root module + in-memory LLVMLinkModules2(mainMod, rtMod) -> single ELF .o.
+            string fullObjPath = Path.Combine(tempDir, "full.o");
+            byte[] fullObjBytes = System.Text.Encoding.UTF8.GetBytes(fullObjPath);
+            var fullOpts = new[] { Kv("lib_path", llvmPath), Kv("major_version", "22") };
+            fixed (byte* pEim = eimBytes, pOut = fullObjBytes, pTriple = tripleBytes)
+            fixed (byte* k0 = fullOpts[0].Key, v0 = fullOpts[0].Val, k1 = fullOpts[1].Key, v1 = fullOpts[1].Val)
+            {
+                var optArr = stackalloc Eil2LlvmIr.Native.LlvmCBackendExports.EishoUtf8Pair[2];
+                optArr[0] = new() { KeyUtf8 = k0, KeyLen = (uint)fullOpts[0].Key.Length, ValueUtf8 = v0, ValueLen = (uint)fullOpts[0].Val.Length };
+                optArr[1] = new() { KeyUtf8 = k1, KeyLen = (uint)fullOpts[1].Key.Length, ValueUtf8 = v1, ValueLen = (uint)fullOpts[1].Val.Length };
+
+                var req = new Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileRequest
+                {
+                    AbiVersion = Eil2LlvmIr.Native.LlvmCBackendExports.AbiVersion,
+                    RootEimPtr = pEim,
+                    RootEimLen = (nuint)eimBytes.Length,
+                    TargetTripleUtf8 = pTriple,
+                    TargetTripleLen = (uint)tripleBytes.Length,
+                    OutputPathUtf8 = pOut,
+                    OutputPathLen = (uint)fullObjBytes.Length,
+                    OutputKind = 0, // Object
+                    OptLevel = 2,   // -O2
+                    Flags = Eil2LlvmIr.Native.LlvmCBackendExports.FlagVerifyIr,
+                    OptionsPtr = optArr,
+                    OptionsCount = 2
+                };
+                Eil2LlvmIr.Native.LlvmCBackendExports.EishoCompileResult res = default;
+                int rc = compile(&req, &res);
+                try
+                {
+                    Assert.True(rc == 0, $"Full plugin compile failed with rc={rc}, diags={res.DiagsCount}");
+                    Assert.True(File.Exists(fullObjPath));
+                    byte[] elf = File.ReadAllBytes(fullObjPath);
+                    Assert.True(elf.Length > 64);
+                    Assert.Equal((byte)0x7F, elf[0]);
+                    Assert.Equal((byte)'E', elf[1]);
+                    Assert.Equal((byte)'L', elf[2]);
+                    Assert.Equal((byte)'F', elf[3]);
+                }
+                finally
+                {
+                    freeResult(&res);
+                }
+            }
         }
         finally
         {

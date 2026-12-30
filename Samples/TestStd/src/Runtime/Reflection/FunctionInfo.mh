@@ -19,6 +19,6 @@ public struct FunctionInfo<'m>
     public Address: NUInt => address;
     public SignatureId: UInt64 => signatureId;
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public ReturnType: Optional<TypeInfo&'m> => ReflectionLookupTypeById::<'m>(returnTypeId);
 }

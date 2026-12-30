@@ -23,7 +23,7 @@ internal sealed partial class DeclarationResolutionPass
         KnownIntrinsics.CallingConventionAttribute,
         KnownIntrinsics.ExportAttribute,
         KnownIntrinsics.ImportAttribute,
-        KnownIntrinsics.ReflectsReadonlyAttribute,
+        KnownIntrinsics.ReflectsReadOnlyAttribute,
         KnownIntrinsics.ReflectsEmitAttribute
     ];
 

@@ -265,8 +265,8 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             if (context.DiscoveredOperators.ImportAttribute is null && project.DiscoveredOperators.ImportAttribute is not null)
                 context.DiscoveredOperators.ImportAttribute = project.DiscoveredOperators.ImportAttribute;
 
-            if (context.DiscoveredOperators.ReflectsReadonlyAttribute is null && project.DiscoveredOperators.ReflectsReadonlyAttribute is not null)
-                context.DiscoveredOperators.ReflectsReadonlyAttribute = project.DiscoveredOperators.ReflectsReadonlyAttribute;
+            if (context.DiscoveredOperators.ReflectsReadOnlyAttribute is null && project.DiscoveredOperators.ReflectsReadOnlyAttribute is not null)
+                context.DiscoveredOperators.ReflectsReadOnlyAttribute = project.DiscoveredOperators.ReflectsReadOnlyAttribute;
 
             if (context.DiscoveredOperators.ReflectsEmitAttribute is null && project.DiscoveredOperators.ReflectsEmitAttribute is not null)
                 context.DiscoveredOperators.ReflectsEmitAttribute = project.DiscoveredOperators.ReflectsEmitAttribute;
@@ -343,7 +343,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 attr.Name.Text != KnownIntrinsics.CallingConventionAttribute &&
                 attr.Name.Text != KnownIntrinsics.ExportAttribute &&
                 attr.Name.Text != KnownIntrinsics.ImportAttribute &&
-                attr.Name.Text != KnownIntrinsics.ReflectsReadonlyAttribute &&
+                attr.Name.Text != KnownIntrinsics.ReflectsReadOnlyAttribute &&
                 attr.Name.Text != KnownIntrinsics.ReflectsEmitAttribute)
             {
                 var span = attr.Syntax?.Name.GetSpan() ?? default;
@@ -413,7 +413,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 if (HasSingleAttributeParameter(attr, KnownIntrinsics.ExportAttribute, isMarkedIntrinsic))
                     context.DiscoveredOperators.ExportAttribute = attr;
             }
-            else if (attr.Name.Text == KnownIntrinsics.ReflectsReadonlyAttribute)
+            else if (attr.Name.Text == KnownIntrinsics.ReflectsReadOnlyAttribute)
             {
                 int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
                 if (paramCount > 0 && isMarkedIntrinsic)
@@ -423,11 +423,11 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                         span,
                         "must not declare parameters",
                         attr.Syntax?.GetSource(),
-                        KnownIntrinsics.ReflectsReadonlyAttribute);
+                        KnownIntrinsics.ReflectsReadOnlyAttribute);
                 }
                 else
                 {
-                    context.DiscoveredOperators.ReflectsReadonlyAttribute = attr;
+                    context.DiscoveredOperators.ReflectsReadOnlyAttribute = attr;
                 }
             }
             else if (attr.Name.Text == KnownIntrinsics.ReflectsEmitAttribute)

@@ -402,11 +402,12 @@ public static partial class MiryoCommandLine
 
         try
         {
-            Directory.CreateDirectory(targetDir);
-
             MiryoConfiguration config = MiryoConfiguration.Load(configPath);
-            if (!config.IsLoadedFromDisk && !string.IsNullOrWhiteSpace(config.LoadWarning))
-                stdout.WriteLine(config.LoadWarning);
+            if (!config.IsLoadedFromDisk || !string.IsNullOrWhiteSpace(config.LoadWarning))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: {config.LoadWarning ?? "Configuration file 'miryo.config' not found. Run 'miryo sdk install' or 'miryo config refresh' to download it."}");
+                return 1;
+            }
 
             var templateVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -417,8 +418,14 @@ public static partial class MiryoCommandLine
 
             string sourcePathKey = isLib ? "lib_source_path" : "bin_source_path";
             string sourceContentKey = isLib ? "lib_source" : "bin_source";
+            string templateKey = isLib ? "lib_template" : "bin_template";
 
             string relSourcePath = config.GetTemplate(sourcePathKey, templateVars, templatePack);
+            if (string.IsNullOrWhiteSpace(relSourcePath))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: template '{sourcePathKey}' is missing from miryo.config. Run 'miryo config refresh' to update it.");
+                return 1;
+            }
             if (withSrc && !relSourcePath.Replace('\\', '/').StartsWith("src/", StringComparison.OrdinalIgnoreCase))
                 relSourcePath = "src/" + relSourcePath.TrimStart('/', '\\');
             else if (!withSrc && relSourcePath.Replace('\\', '/').StartsWith("src/", StringComparison.OrdinalIgnoreCase) && !config.HasCustomTemplate(sourcePathKey, templatePack))
@@ -426,8 +433,14 @@ public static partial class MiryoCommandLine
 
             templateVars["entry_file"] = relSourcePath.Replace('\\', '/');
 
-            string templateKey = isLib ? "lib_template" : "bin_template";
             string projectFileContent = config.GetTemplate(templateKey, templateVars, templatePack);
+            if (string.IsNullOrEmpty(projectFileContent))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: template '{templateKey}' is missing from miryo.config. Run 'miryo config refresh' to update it.");
+                return 1;
+            }
+
+            Directory.CreateDirectory(targetDir);
             string projectFilePath = Path.Combine(targetDir, $"{itemName}.mrpr");
             File.WriteAllText(projectFilePath, projectFileContent);
 
@@ -523,12 +536,12 @@ public static partial class MiryoCommandLine
 
         try
         {
-            Directory.CreateDirectory(targetDir);
-            Directory.CreateDirectory(Path.Combine(targetDir, "src"));
-
             MiryoConfiguration config = MiryoConfiguration.Load(configPath);
-            if (!config.IsLoadedFromDisk && !string.IsNullOrWhiteSpace(config.LoadWarning))
-                stdout.WriteLine(config.LoadWarning);
+            if (!config.IsLoadedFromDisk || !string.IsNullOrWhiteSpace(config.LoadWarning))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: {config.LoadWarning ?? "Configuration file 'miryo.config' not found. Run 'miryo sdk install' or 'miryo config refresh' to download it."}");
+                return 1;
+            }
 
             var templateVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
@@ -538,6 +551,14 @@ public static partial class MiryoCommandLine
 
             string templateKey = isRoot ? "workspace_root_template" : "workspace_template";
             string wsContent = config.GetTemplate(templateKey, templateVars, templatePack);
+            if (string.IsNullOrEmpty(wsContent))
+            {
+                stderr.WriteLine($"{FormatError("error", useColors)}: template '{templateKey}' is missing from miryo.config. Run 'miryo config refresh' to update it.");
+                return 1;
+            }
+
+            Directory.CreateDirectory(targetDir);
+            Directory.CreateDirectory(Path.Combine(targetDir, "src"));
             File.WriteAllText(wsFilePath, wsContent);
 
             if (isRoot || addGitignore)

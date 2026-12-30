@@ -60,8 +60,8 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[Import]</c> intrinsic attribute.</summary>
     public AttributeSymbol? ImportAttribute { get; internal set; }
 
-    /// <summary>The symbol handle of the <c>[ReflectsReadonly]</c> intrinsic attribute.</summary>
-    public AttributeSymbol? ReflectsReadonlyAttribute { get; internal set; }
+    /// <summary>The symbol handle of the <c>[ReflectsReadOnly]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? ReflectsReadOnlyAttribute { get; internal set; }
 
     /// <summary>The symbol handle of the <c>[ReflectsEmit]</c> intrinsic attribute.</summary>
     public AttributeSymbol? ReflectsEmitAttribute { get; internal set; }
@@ -218,7 +218,7 @@ internal sealed class DiscoveredOperators
             CallingConventionAttribute = CallingConventionAttribute,
             ExportAttribute = ExportAttribute,
             ImportAttribute = ImportAttribute,
-            ReflectsReadonlyAttribute = ReflectsReadonlyAttribute,
+            ReflectsReadOnlyAttribute = ReflectsReadOnlyAttribute,
             ReflectsEmitAttribute = ReflectsEmitAttribute
         };
 

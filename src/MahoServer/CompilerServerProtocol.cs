@@ -210,7 +210,8 @@ public sealed record CompilerServerRequest(
     string[]? WatchPaths = null,
     string? EmitMetaPath = null,
     CompilerEmitOptions? EmitOptions = null,
-    string? EmitIlPath = null);
+    string? EmitIlPath = null,
+    CompilerBackendOptions? BackendOptions = null);
 
 /// <summary>Per-file analysis result payload carrying diagnostics and any fatal analysis error.</summary>
 public sealed record CompilerServerFileResult(string SourcePath,

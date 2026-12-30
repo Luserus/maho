@@ -10,6 +10,7 @@ using Eil2LlvmIr.Graph;
 using Eil2LlvmIr.Intrinsics;
 using Eil2LlvmIr.Layout;
 using Eil2LlvmIr.Mono;
+using Eil2LlvmIr.Native;
 using Eil2LlvmIr.Target;
 
 namespace Eil2LlvmIr.Emit;
@@ -38,6 +39,14 @@ public sealed class LlvmFunctionEmitter
     private readonly GenericEnv? genericEnv;
     private readonly HashSet<string> activeDefines;
     private readonly Action? onReflectionReferenced;
+    private readonly List<string> hoistedEntryAllocas = [];
+
+    private void EmitEntryAlloca(string name, string llvmType, int align = 0)
+    {
+        hoistedEntryAllocas.Add(align > 0
+            ? $"  {name} = alloca {llvmType}, align {align}\n"
+            : $"  {name} = alloca {llvmType}\n");
+    }
 
     public LlvmFunctionEmitter(
         LoadedModule module,
@@ -75,10 +84,10 @@ public sealed class LlvmFunctionEmitter
         this.onReflectionReferenced = onReflectionReferenced;
     }
 
-    private HashSet<uint> currentThinRefParams = [];
-    private HashSet<uint> currentDirectRefVars = [];
-    private HashSet<uint> currentPtrToThinPtrVars = [];
-    private bool TryResolvePlaceFieldTypeArg(EilPlace place, out ResolvedTypeArg resolved)
+    internal HashSet<uint> currentThinRefParams = [];
+    internal HashSet<uint> currentDirectRefVars = [];
+    internal HashSet<uint> currentPtrToThinPtrVars = [];
+    internal bool TryResolvePlaceFieldTypeArg(EilPlace place, out ResolvedTypeArg resolved)
     {
         resolved = null!;
         if (graph is null || place.Projections is not { Length: > 0 } projs)
@@ -111,11 +120,11 @@ public sealed class LlvmFunctionEmitter
         return GenericEnv.TryDecodeOne(fieldMod, graph, sig, ref pos, genericEnv, out resolved);
     }
 
-    private Dictionary<uint, LlvmTypeInfo> currentSlotPointeeTypes = [];
-    private Dictionary<uint, LlvmTypeInfo> currentSlotSliceElemTypes = [];
-    private Dictionary<uint, LlvmTypeInfo> currentSlotArrayElemTypes = [];
-    private Dictionary<uint, uint> currentSlotTypeBlobs = [];
-    private Dictionary<uint, ResolvedTypeArg> currentSlotResolvedTypes = [];
+    internal Dictionary<uint, LlvmTypeInfo> currentSlotPointeeTypes = [];
+    internal Dictionary<uint, LlvmTypeInfo> currentSlotSliceElemTypes = [];
+    internal Dictionary<uint, LlvmTypeInfo> currentSlotArrayElemTypes = [];
+    internal Dictionary<uint, uint> currentSlotTypeBlobs = [];
+    internal Dictionary<uint, ResolvedTypeArg> currentSlotResolvedTypes = [];
 
     /// <summary>Lowers an EIL <paramref name="body"/> for <paramref name="funcRow"/> into an LLVM IR <c>define</c> block.</summary>
     public void EmitFunction(LlvmIrBuilder ir, int funcRow, EilBody body, string? overrideLlvmName = null, string? linkageOverride = null)
@@ -144,6 +153,7 @@ public sealed class LlvmFunctionEmitter
         }
 
         var sig = layout.ResolveFuncSignature(funcRow, typeArgs);
+        var (sigRetAttrs, sigParamAttrs) = layout.ResolveFuncLlvmAttrs(funcRow, typeArgs);
         bool isModuleInit = fd.SpecialKind == SpecialFunctionKind.ModuleInit;
         bool isVoidRet = isModuleInit || sig.ReturnType.IsZst || sig.ReturnType.IsNever;
         string retLlvm = isVoidRet ? "void" : sig.ReturnType.LlvmType;
@@ -156,7 +166,8 @@ public sealed class LlvmFunctionEmitter
             var pt = p < sig.ParamTypes.Length ? sig.ParamTypes[p] : layout.PtrType;
             if (pt.IsZst) continue;
             string argName = $"%arg_{p}";
-            paramDecls.Add($"{pt.LlvmType} {argName}");
+            string pAttr = p < sigParamAttrs.Length ? sigParamAttrs[p] : string.Empty;
+            paramDecls.Add(string.IsNullOrEmpty(pAttr) ? $"{pt.LlvmType} {argName}" : $"{pt.LlvmType} {pAttr} {argName}");
             paramSlotToArg[(uint)p] = (argName, pt);
         }
 
@@ -170,8 +181,21 @@ public sealed class LlvmFunctionEmitter
         attrs += ResolveInlineLlvmAttr(module, fnTok);
         var (allocRetAttrs, allocFnAttrs) = GetEishoAllocLlvmAttrs(llvmName, ehMode, sig.ReturnType.IsPointerLike, paramDecls.Count);
         attrs += allocFnAttrs;
+        if (ehMode == EhMode.Abort && !attrs.Contains("nounwind", StringComparison.Ordinal))
+            attrs += " nounwind";
+        string retAttrsPrefix = string.Empty;
+        if (!isVoidRet)
+        {
+            string allocRetTrim = allocRetAttrs.Trim();
+            if (allocRetTrim.Length > 0 && sigRetAttrs.Length > 0)
+                retAttrsPrefix = $"{allocRetTrim} {sigRetAttrs} ";
+            else if (allocRetTrim.Length > 0)
+                retAttrsPrefix = $"{allocRetTrim} ";
+            else if (sigRetAttrs.Length > 0)
+                retAttrsPrefix = $"{sigRetAttrs} ";
+        }
         string linkagePrefix = linkageOverride ?? ResolveLinkageLlvmPrefix(module, fnTok);
-        ir.Line($"define {linkagePrefix}{allocRetAttrs}{retLlvm} {LlvmIrBuilder.Global(llvmName)}({string.Join(", ", paramDecls)}){attrs} {{");
+        ir.Line($"define {linkagePrefix}{retAttrsPrefix}{retLlvm} {LlvmIrBuilder.Global(llvmName)}({string.Join(", ", paramDecls)}){attrs} {{");
 
         // Non-target OS methods inside Std.Runtime.Platform.<OS> compile to a trap/abort stub.
         if (LlvmModuleEmitter.IsNonTargetPlatformFunc(module, funcRow, layout.Target))
@@ -242,6 +266,9 @@ public sealed class LlvmFunctionEmitter
                 ir.Line($"store {pArg.Type.LlvmType} {pArg.Name}, ptr {allocaName}");
         }
 
+        hoistedEntryAllocas.Clear();
+        int entryAllocaInsertPos = ir.Length;
+
         if (isModuleInit)
         {
             string guard = $"@__eisho_init_done_{LlvmIrBuilder.SanitizeId(module.ModuleName)}";
@@ -289,6 +316,9 @@ public sealed class LlvmFunctionEmitter
             ir.Dedent();
         }
 
+        if (hoistedEntryAllocas.Count > 0)
+            ir.InsertAt(entryAllocaInsertPos, string.Concat(hoistedEntryAllocas));
+
         ir.Line("}");
         ir.BlankLine();
     }
@@ -327,7 +357,7 @@ public sealed class LlvmFunctionEmitter
                     else if (!dataTy.IsZst)
                     {
                         string spill = nextTemp();
-                        ir.Line($"{spill} = alloca {dataTy.LlvmType}, align {Math.Max(1, dataTy.Align)}");
+                        EmitEntryAlloca(spill, dataTy.LlvmType, Math.Max(1, dataTy.Align));
                         ir.Line($"store {dataTy.LlvmType} {dataVal}, ptr {spill}, align {Math.Max(1, dataTy.Align)}");
                         dataVal = spill;
                     }
@@ -704,7 +734,7 @@ public sealed class LlvmFunctionEmitter
                     {
                         int bufSize = Math.Max(retTy.Size, curSig.ReturnType.Size);
                         string tmpBuf = nextTemp();
-                        ir.Line($"{tmpBuf} = alloca [{bufSize} x i8], align 4");
+                        EmitEntryAlloca(tmpBuf, $"[{bufSize} x i8]", 4);
                         ir.Line($"store {expected} zeroinitializer, ptr {tmpBuf}");
                         ir.Line($"store {retTy.LlvmType} {retVal}, ptr {tmpBuf}");
                         string resized = nextTemp();
@@ -912,7 +942,7 @@ public sealed class LlvmFunctionEmitter
                 else
                 {
                     bufPtr = nextTemp();
-                    ir.Line($"{bufPtr} = alloca {llvmArr}");
+                    EmitEntryAlloca(bufPtr, llvmArr);
                 }
                 int k = Math.Min(prefixCount, total);
                 for (int i = 0; i < k; i++)
@@ -926,7 +956,7 @@ public sealed class LlvmFunctionEmitter
                 if (k < total)
                 {
                     string idxPtr = nextTemp();
-                    ir.Line($"{idxPtr} = alloca i64");
+                    EmitEntryAlloca(idxPtr, "i64");
                     ir.Line($"store i64 {k}, ptr {idxPtr}");
                     string id = nextTemp().TrimStart('%');
                     string condLbl = $"arr_with_cond_{id}";
@@ -999,10 +1029,10 @@ public sealed class LlvmFunctionEmitter
                 else
                 {
                     bufPtr = nextTemp();
-                    ir.Line($"{bufPtr} = alloca {llvmArr}");
+                    EmitEntryAlloca(bufPtr, llvmArr);
                 }
                 string idxPtr = nextTemp();
-                ir.Line($"{idxPtr} = alloca i64");
+                EmitEntryAlloca(idxPtr, "i64");
                 ir.Line($"store i64 0, ptr {idxPtr}");
                 string id = nextTemp().TrimStart('%');
                 string condLbl = $"arr_fill_cond_{id}";
@@ -1104,7 +1134,10 @@ public sealed class LlvmFunctionEmitter
                     cntStr = cv;
                 }
                 string p = nextTemp();
-                ir.Line($"{p} = alloca {llvmElem}, {layout.Target.SizeIntType} {cntStr}");
+                if (ulong.TryParse(cntStr, out _))
+                    EmitEntryAlloca(p, $"{llvmElem}, {layout.Target.SizeIntType} {cntStr}");
+                else
+                    ir.Line($"{p} = alloca {llvmElem}, {layout.Target.SizeIntType} {cntStr}");
                 StoreToPlace(ir, hdr, inst.Dst, p, layout.PtrType, slotInfo, slotType, ssaValues, nextTemp);
                 return false;
             }
@@ -1414,7 +1447,7 @@ public sealed class LlvmFunctionEmitter
                 {
                     string tmpBuf = nextTemp();
                     string payPtr = nextTemp();
-                    ir.Line($"{tmpBuf} = alloca {vTy.LlvmType}, align 4");
+                    EmitEntryAlloca(tmpBuf, vTy.LlvmType, 4);
                     ir.Line($"store {vTy.LlvmType} {cur}, ptr {tmpBuf}");
                     ir.Line($"{payPtr} = getelementptr inbounds i8, ptr {tmpBuf}, i64 4");
                     ir.Line($"store {pVal.Type.LlvmType} {pVal.Value}, ptr {payPtr}");
@@ -1789,7 +1822,7 @@ public sealed class LlvmFunctionEmitter
                     else
                     {
                         string tmp = nextTemp();
-                        ir.Line($"{tmp} = alloca {srcTy.LlvmType}");
+                        EmitEntryAlloca(tmp, srcTy.LlvmType);
                         ir.Line($"store {srcTy.LlvmType} {args[0].Value}, ptr {tmp}");
                         ir.Line($"{v} = load {dstTy.LlvmType}, ptr {tmp}");
                     }
@@ -2017,7 +2050,7 @@ public sealed class LlvmFunctionEmitter
                 {
                     // Str / Slice instance receivers take `ptr` to `{ ptr, len }` while non-receiver `Str&` params pass `{ ptr, len }` by value.
                     string spill = nextTemp();
-                    ir.Line($"{spill} = alloca {t.LlvmType}, align {Math.Max(1, t.Align)}");
+                    EmitEntryAlloca(spill, t.LlvmType, Math.Max(1, t.Align));
                     ir.Line($"store {t.LlvmType} {v}, ptr {spill}, align {Math.Max(1, t.Align)}");
                     v = spill;
                     t = expTy;
@@ -2123,7 +2156,7 @@ public sealed class LlvmFunctionEmitter
         return (val, pTy);
     }
 
-    private void ResolvePlacePrefixSliceInfo(
+    internal void ResolvePlacePrefixSliceInfo(
         EilPlace place,
         int indexProjPos,
         Dictionary<uint, LlvmTypeInfo> slotType,
@@ -2183,7 +2216,7 @@ public sealed class LlvmFunctionEmitter
         }
     }
 
-    private bool TryResolveFieldProjectionType(
+    internal bool TryResolveFieldProjectionType(
         EilPlace place,
         int fieldProjIdx,
         out LlvmTypeInfo fieldTy,
@@ -2220,7 +2253,7 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private bool IsPointerAddressField(MetaToken tok)
+    internal bool IsPointerAddressField(MetaToken tok)
     {
         if (tok.Table == TableId.FieldDef && tok.Row < module.Meta.FieldDefs.Length)
         {
@@ -2250,7 +2283,7 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private LlvmTypeInfo ResolvePlaceType(EilPlace place, Dictionary<uint, LlvmTypeInfo> slotType)
+    internal LlvmTypeInfo ResolvePlaceType(EilPlace place, Dictionary<uint, LlvmTypeInfo> slotType)
     {
         if (place.Projections is { Length: > 0 } projs)
         {
@@ -2547,7 +2580,7 @@ public sealed class LlvmFunctionEmitter
         ir.Line($"store {valType.LlvmType} {val}, ptr {addr}");
     }
 
-    private static bool TryParseTypedTaggedEnum(LlvmTypeInfo ty, out string elemLlvmType)
+    internal static bool TryParseTypedTaggedEnum(LlvmTypeInfo ty, out string elemLlvmType)
     {
         if (ty.LlvmType.StartsWith("{ i32, ", StringComparison.Ordinal) &&
             !ty.LlvmType.StartsWith("{ i32, [", StringComparison.Ordinal) &&
@@ -2560,7 +2593,7 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private static bool TryConvertTaggedEnumLayout(
+    private bool TryConvertTaggedEnumLayout(
         LlvmIrBuilder ir,
         string val,
         LlvmTypeInfo srcTy,
@@ -2574,7 +2607,7 @@ public sealed class LlvmFunctionEmitter
         if (srcIsRaw && TryParseTypedTaggedEnum(dstTy, out string dstElem))
         {
             string tmp = nextTemp();
-            ir.Line($"{tmp} = alloca {srcTy.LlvmType}, align 4");
+            EmitEntryAlloca(tmp, srcTy.LlvmType, 4);
             ir.Line($"store {srcTy.LlvmType} {val}, ptr {tmp}");
             string disc = nextTemp();
             ir.Line($"{disc} = load i32, ptr {tmp}");
@@ -2597,7 +2630,7 @@ public sealed class LlvmFunctionEmitter
             string payVal = nextTemp();
             ir.Line($"{payVal} = extractvalue {srcTy.LlvmType} {val}, 1");
             string tmp = nextTemp();
-            ir.Line($"{tmp} = alloca {dstTy.LlvmType}, align 4");
+            EmitEntryAlloca(tmp, dstTy.LlvmType, 4);
             ir.Line($"store {dstTy.LlvmType} zeroinitializer, ptr {tmp}");
             ir.Line($"store i32 {disc}, ptr {tmp}");
             string payPtr = nextTemp();
@@ -2623,9 +2656,12 @@ public sealed class LlvmFunctionEmitter
         Func<string> nextTemp)
     {
         string addr;
+        LlvmTypeInfo rootTy = layout.PtrType;
         if (place.RootKind == EilPlaceRootKind.Var)
         {
-            if (slotType.TryGetValue(place.VarIndex, out var vt) && vt.IsZst)
+            if (slotType.TryGetValue(place.VarIndex, out var vt))
+                rootTy = vt;
+            if (slotType.TryGetValue(place.VarIndex, out vt) && vt.IsZst)
                 addr = "null";
             else if (slotInfo.NeedsAlloca.Contains(place.VarIndex))
                 addr = SlotAllocaName(hdr, place.VarIndex);
@@ -2657,6 +2693,7 @@ public sealed class LlvmFunctionEmitter
                 gName = LlvmIrBuilder.SanitizeId($"{module.ModuleName}.{place.GlobalToken.ToNamedString()}");
                 neededStaticGlobals?.TryAdd(gName, gTy);
             }
+            rootTy = gTy;
             addr = LlvmIrBuilder.Global(gName);
         }
 
@@ -2682,6 +2719,12 @@ public sealed class LlvmFunctionEmitter
                             ir.Line($"{next} = load ptr, ptr {addr}");
                             addr = next;
                         }
+                        break;
+                    }
+                    if (projIdx == 0 && rootTy.IsSlice)
+                    {
+                        // Fat slice references (Str& / T[]&) are stored inline as { ptr, len };
+                        // dereferencing keeps addr pointing at that inline header instead of loading .ptr.
                         break;
                     }
                     if (projIdx > 0 &&
@@ -2761,7 +2804,7 @@ public sealed class LlvmFunctionEmitter
         return addr;
     }
 
-    private bool TryResolveScalarEnumType(MetaToken variantTok, out LlvmTypeInfo scalarTy)
+    internal bool TryResolveScalarEnumType(MetaToken variantTok, out LlvmTypeInfo scalarTy)
     {
         MetaToken ownerTok = MetaToken.Null;
         LoadedModule ownerMod = module;
@@ -2862,7 +2905,7 @@ public sealed class LlvmFunctionEmitter
     internal static bool IsWeakLinkage(LoadedModule module, MetaToken funcTok)
         => TryReadEnumAttributeArg(module, funcTok, "Linkage", out uint kindVal) && kindVal == 2;
 
-    private static string ResolveInlineLlvmAttr(LoadedModule module, MetaToken funcTok)
+    internal static string ResolveInlineLlvmAttr(LoadedModule module, MetaToken funcTok)
     {
         if (!TryReadEnumAttributeArg(module, funcTok, "Inline", out uint modeVal))
             return string.Empty;
@@ -2926,7 +2969,7 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private static bool IsDirectBitcastScalar(string llvmType) =>
+    internal static bool IsDirectBitcastScalar(string llvmType) =>
         llvmType is "i1" or "i8" or "i16" or "i32" or "i64" or "i128" or "half" or "float" or "double" or "fp128";
 
     private static string EmitIntCoerce(LlvmIrBuilder ir, string val, string fromTy, string toTy, Func<string> nextTemp)
@@ -2944,7 +2987,7 @@ public sealed class LlvmFunctionEmitter
         return val;
     }
 
-    private uint ResolveVariantDiscriminant(MetaToken token)
+    internal uint ResolveVariantDiscriminant(MetaToken token)
     {
         if (token.Table == TableId.VariantDef && token.Row < module.Meta.VariantDefs.Length)
             return module.Meta.VariantDefs[(int)token.Row].DiscriminantOrIndex;
@@ -2994,7 +3037,7 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private bool CanEmitDropForPlace(EilPlace place)
+    internal bool CanEmitDropForPlace(EilPlace place)
     {
         if (place.RootKind != EilPlaceRootKind.Var || (place.Projections is { Length: > 0 }))
             return false;
@@ -3032,7 +3075,7 @@ public sealed class LlvmFunctionEmitter
         TryEmitDropForResolvedType(ir, ptrVal, resolved, nextTemp);
     }
 
-    private bool NeedsDrop(ResolvedTypeArg type, HashSet<string>? visiting = null)
+    internal bool NeedsDrop(ResolvedTypeArg type, HashSet<string>? visiting = null)
     {
         if (type.IsTriviallyDrop)
             return false;
@@ -3083,7 +3126,7 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private List<(int ByteOffset, ResolvedTypeArg FieldType)> GetStructFieldsWithOffsets(ResolvedType nom, GenericEnv? dropEnv)
+    internal List<(int ByteOffset, ResolvedTypeArg FieldType)> GetStructFieldsWithOffsets(ResolvedType nom, GenericEnv? dropEnv)
     {
         var result = new List<(int, ResolvedTypeArg)>();
         if (graph is null || !nom.Module.Meta.HasTable(TableId.TypeDef) || !nom.Module.Meta.HasTable(TableId.FieldDef))
@@ -3229,7 +3272,7 @@ public sealed class LlvmFunctionEmitter
         ir.Line($"call void {LlvmIrBuilder.Global(sym)}(ptr {ptrVal})");
     }
 
-    private bool TryResolveResolvedTypeFromBlob(uint blob, out ResolvedTypeArg resolved)
+    internal bool TryResolveResolvedTypeFromBlob(uint blob, out ResolvedTypeArg resolved)
     {
         resolved = null!;
         if (graph is null || blob == 0)
@@ -3247,7 +3290,7 @@ public sealed class LlvmFunctionEmitter
         }
     }
 
-    private static bool TryFindDropMethod(ResolvedType type, out ResolvedFunc dropFunc)
+    internal static bool TryFindDropMethod(ResolvedType type, out ResolvedFunc dropFunc)
     {
         dropFunc = default;
         if (type.Row.TypeKind == TypeKind.Trait)
@@ -3264,6 +3307,16 @@ public sealed class LlvmFunctionEmitter
         }
         return false;
     }
+
+    internal static LlvmAtomicOrdering MapAtomicOrderNative(EilMemoryOrder order) => order switch
+    {
+        EilMemoryOrder.Relaxed => LlvmAtomicOrdering.Monotonic,
+        EilMemoryOrder.Acquire => LlvmAtomicOrdering.Acquire,
+        EilMemoryOrder.Release => LlvmAtomicOrdering.Release,
+        EilMemoryOrder.AcqRel => LlvmAtomicOrdering.AcquireRelease,
+        EilMemoryOrder.SeqCst => LlvmAtomicOrdering.SequentiallyConsistent,
+        _ => LlvmAtomicOrdering.SequentiallyConsistent
+    };
 
     private static string MapAtomicOrder(EilMemoryOrder order) => order switch
     {
@@ -3519,7 +3572,7 @@ public sealed class LlvmFunctionEmitter
         return exact;
     }
 
-    private LlvmTypeInfo ResolveTraitMethodReturnType(MetaToken ownerTok, ushort slot)
+    internal LlvmTypeInfo ResolveTraitMethodReturnType(MetaToken ownerTok, ushort slot)
     {
         LoadedModule defMod = module;
         int typeRow = -1;
@@ -3553,7 +3606,7 @@ public sealed class LlvmFunctionEmitter
         return layout.PtrType;
     }
 
-    private static string SlotAllocaName(EilBodyHeader hdr, uint slot)
+    internal static string SlotAllocaName(EilBodyHeader hdr, uint slot)
     {
         ushort namedEnd = hdr.NamedVarCount;
         return slot < namedEnd ? $"%var_{slot}" : $"%tmp_{slot - namedEnd}";
@@ -3576,10 +3629,10 @@ public sealed class LlvmFunctionEmitter
         return "zeroinitializer";
     }
 
-    private LlvmTypeInfo InferDefaultSlotType(SlotAnalysis info, uint slot)
+    internal LlvmTypeInfo InferDefaultSlotType(SlotAnalysis info, uint slot)
         => info.DropFlags.Contains(slot) ? new LlvmTypeInfo("i1", 1, 1) : layout.PtrType;
 
-    private ResolvedTypeArg[]? TryGetOwnerTypeArgs(EilPlace place, int fieldProjIdx)
+    internal ResolvedTypeArg[]? TryGetOwnerTypeArgs(EilPlace place, int fieldProjIdx)
     {
         if (place.RootKind != EilPlaceRootKind.Var)
             return null;
@@ -3611,7 +3664,7 @@ public sealed class LlvmFunctionEmitter
             : null;
     }
 
-    private int ComputeFieldByteOffset(MetaToken fieldTok, ResolvedTypeArg[]? ownerTypeArgs = null)
+    internal int ComputeFieldByteOffset(MetaToken fieldTok, ResolvedTypeArg[]? ownerTypeArgs = null)
     {
         var defMod = module;
         int targetRow;
@@ -3673,7 +3726,7 @@ public sealed class LlvmFunctionEmitter
         return TargetLayoutEngine.AlignUp(offset, Math.Max(1, tf.Align));
     }
 
-    private void InferSlotTypes(EilBody body, int funcRow, Dictionary<uint, LlvmTypeInfo> slotType, Dictionary<uint, int> minSlotBytes, LlvmTypeInfo returnType)
+    internal void InferSlotTypes(EilBody body, int funcRow, Dictionary<uint, LlvmTypeInfo> slotType, Dictionary<uint, int> minSlotBytes, LlvmTypeInfo returnType)
     {
         void BumpSize(uint varIdx, int bytes)
         {
@@ -4037,14 +4090,14 @@ public sealed class LlvmFunctionEmitter
         }
     }
 
-    private sealed class SlotAnalysis
+    internal sealed class SlotAnalysis
     {
         public HashSet<uint> NeedsAlloca { get; } = [];
         public HashSet<uint> DropFlags { get; } = [];
         public HashSet<uint> UndefInitSlots { get; } = [];
     }
 
-    private SlotAnalysis AnalyzeSlots(EilBody body)
+    internal SlotAnalysis AnalyzeSlots(EilBody body)
     {
         var analysis = new SlotAnalysis();
         ushort namedEnd = body.Header.NamedVarCount;
@@ -4154,7 +4207,7 @@ public sealed class LlvmFunctionEmitter
         or EilOpCode.TypeSizeOf or EilOpCode.TypeAlignOf or EilOpCode.TypeStrideOf or EilOpCode.TypeOffsetOf or EilOpCode.TypeTraitQuery or EilOpCode.TargetDefined
         or EilOpCode.TypeToken or EilOpCode.FuncToken or EilOpCode.FieldToken;
 
-    private static bool TryEvalConstBool(EilOperand op, Dictionary<uint, bool> constBools, out bool value)
+    internal static bool TryEvalConstBool(EilOperand op, Dictionary<uint, bool> constBools, out bool value)
     {
         if (op.Kind == EilOperandKind.Const && op.Const.Kind == EilConstKind.Int)
         {
@@ -4172,7 +4225,7 @@ public sealed class LlvmFunctionEmitter
         return false;
     }
 
-    private HashSet<uint> ComputeReachableBlocks(EilBody body, HashSet<string> defines, out Dictionary<uint, bool> constBools)
+    internal HashSet<uint> ComputeReachableBlocks(EilBody body, HashSet<string> defines, out Dictionary<uint, bool> constBools)
     {
         var byIdx = new Dictionary<uint, EilBlock>(body.Blocks.Count);
         var writeCount = new Dictionary<uint, int>();

@@ -319,6 +319,79 @@ public static class MiryoNativeLinker
         }
     }
 
+    /// <summary>Links a pre-compiled native object file (<c>.o</c>) emitted by a backend plugin into an executable via <c>clang</c>.</summary>
+    public static NativeBuildResult LinkObjectExecutable(
+        string objectPath,
+        string outputDir,
+        string projectName,
+        string? artifactName,
+        string projectDir,
+        MiryoLinkConfiguration? linkConfig,
+        bool keepObjectFile,
+        Action<bool, TimeSpan, bool>? onComplete = null,
+        string? optimizationFlag = null,
+        bool trim = false)
+    {
+        string artifactPath = GetArtifactPath(outputDir, projectName, artifactName);
+        string? clang = MahoPaths.FindClangLinker();
+        try
+        {
+            if (clang is null)
+            {
+                onComplete?.Invoke(false, TimeSpan.Zero, false);
+                return new NativeBuildResult(false, null, "error: could not locate 'clang' (checked PATH and /usr/bin/clang-22..19).");
+            }
+            if (!File.Exists(objectPath))
+            {
+                onComplete?.Invoke(false, TimeSpan.Zero, false);
+                return new NativeBuildResult(false, null, $"error: backend object file not found: '{objectPath}'.");
+            }
+            Directory.CreateDirectory(outputDir);
+            var clangArgs = new List<string>
+            {
+                string.IsNullOrWhiteSpace(optimizationFlag) ? "-O0" : optimizationFlag!,
+                "-Wno-override-module",
+                "-Wno-unknown-warning-option",
+                "-Wno-gcc-install-dir-libstdcxx",
+                "-o", artifactPath,
+                objectPath
+            };
+            if (trim)
+            {
+                clangArgs.Add("-ffunction-sections");
+                clangArgs.Add("-fdata-sections");
+                if (OperatingSystem.IsMacOS())
+                {
+                    clangArgs.Add("-Wl,-dead_strip");
+                    clangArgs.Add("-Wl,-x");
+                }
+                else if (!OperatingSystem.IsWindows())
+                {
+                    clangArgs.Add("-Wl,--gc-sections");
+                    clangArgs.Add("-Wl,--strip-all");
+                }
+            }
+            AppendLinkArgs(clangArgs, projectDir, linkConfig);
+
+            var linkTimer = Stopwatch.StartNew();
+            var linkRes = RunProcess(clang, clangArgs);
+            linkTimer.Stop();
+            bool linkOk = linkRes.ExitCode == 0;
+            onComplete?.Invoke(linkOk, linkTimer.Elapsed, false);
+            if (!linkOk)
+            {
+                string msg = string.IsNullOrWhiteSpace(linkRes.StdErr) ? linkRes.StdOut : linkRes.StdErr;
+                return new NativeBuildResult(false, null, msg.TrimEnd());
+            }
+            return new NativeBuildResult(true, artifactPath, string.IsNullOrWhiteSpace(linkRes.StdErr) ? null : linkRes.StdErr.TrimEnd());
+        }
+        finally
+        {
+            if (!keepObjectFile)
+                TryDeleteFile(objectPath);
+        }
+    }
+
     private static string ComputeLowerCacheKey(
         string rootBundlePath,
         IReadOnlyList<string>? dependencyBundlePaths,

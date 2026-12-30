@@ -253,7 +253,7 @@ public enum FuncFlags : ulong
     HasGenericConstraints = 1UL << 31,
     HasExceptionClauses = 1UL << 32,
     IsMacroGenerated = 1UL << 33,
-    ReflectsReadonly = 1UL << 34,
+    ReflectsReadOnly = 1UL << 34,
     ReflectsEmit = 1UL << 35
 }
 

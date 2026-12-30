@@ -36,7 +36,7 @@ public struct ModuleInfo<'m>
     public Globals: GlobalInfo<'m>[]&'m => globals;
     public GlobalId: ModuleGlobalId => new ModuleGlobalId { lo = globalIdLo, hi = globalIdHi };
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func FindType(this&'m, fullName: Str&) -> Optional<TypeInfo&'m>
     {
         for (let (i, t) in types.Enumerate())
@@ -47,7 +47,7 @@ public struct ModuleInfo<'m>
         return Optional<TypeInfo&'m>.None;
     }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func FindFunction(this&'m, targetName: Str&) -> Optional<FunctionInfo<'m>>
     {
         for (let f in functions)
@@ -58,7 +58,7 @@ public struct ModuleInfo<'m>
         return Optional<FunctionInfo<'m>>.None;
     }
 
-    [ReflectsReadonly]
+    [ReflectsReadOnly]
     public func FindGlobal(this&'m, targetName: Str&) -> Optional<GlobalInfo<'m>>
     {
         for (let g in globals)

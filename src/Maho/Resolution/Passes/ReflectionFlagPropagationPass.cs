@@ -4,13 +4,13 @@ using Maho.Syntax;
 namespace Maho.Resolution.Passes;
 
 /// <summary>
-/// Propagates <see cref="FunctionFlags.ReflectsReadonly"/> and <see cref="FunctionFlags.ReflectsEmit"/>
+/// Propagates <see cref="FunctionFlags.ReflectsReadOnly"/> and <see cref="FunctionFlags.ReflectsEmit"/>
 /// transitively bottom-up across direct call and property-access edges within the compilation.
 /// Cross-module callees already carry these flags via <c>FuncDefRow.PackedFlags</c> loaded by <c>MetadataLoader</c>.
 /// </summary>
 internal sealed class ReflectionFlagPropagationPass : ResolutionPass
 {
-    private const FunctionFlags EffectMask = FunctionFlags.ReflectsReadonly | FunctionFlags.ReflectsEmit;
+    private const FunctionFlags EffectMask = FunctionFlags.ReflectsReadOnly | FunctionFlags.ReflectsEmit;
 
     private struct ReferenceCollector(ResolvedTree resolvedTree, List<SymbolHandle> targets) : ISyntaxChildVisitor
     {

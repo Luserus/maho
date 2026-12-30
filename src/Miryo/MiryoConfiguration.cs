@@ -238,6 +238,49 @@ public sealed class MiryoConfiguration
         return null;
     }
 
+    /// <summary> Resolves the configured <c>[backend] mode</c> (<c>auto</c>, <c>plugin</c>, or <c>cli</c>). Defaults to <c>auto</c>. </summary>
+    public string ResolveBackendMode()
+    {
+        string? raw = GetString("backend", "mode");
+        if (string.IsNullOrWhiteSpace(raw)) return "auto";
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "plugin" => "plugin",
+            "cli" => "cli",
+            _ => "auto"
+        };
+    }
+
+    /// <summary> Resolves the configured <c>[backend] plugin_path</c> relative to its declaring config file. </summary>
+    public string? ResolveBackendPluginPath()
+    {
+        var entry = GetEntry("backend", "plugin_path");
+        string? raw = entry?.Value.EvaluateString(new Dictionary<string, string>());
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        string expanded = Environment.ExpandEnvironmentVariables(raw.Trim());
+        string baseDir = entry?.SourceDirectory ?? ConfigDirectory;
+        return Path.IsPathRooted(expanded)
+            ? Path.GetFullPath(expanded)
+            : Path.GetFullPath(Path.Combine(baseDir, expanded));
+    }
+
+    /// <summary> Returns all opaque <c>[backend.options]</c> key/value pairs forwarded verbatim to the backend plugin. </summary>
+    public IReadOnlyDictionary<string, string> GetBackendOptions()
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!sections.TryGetValue("backend.options", out var table))
+            return result;
+        var vars = new Dictionary<string, string>();
+        foreach (var (k, entry) in table)
+        {
+            string val = entry.Value.EvaluateString(vars);
+            if (!string.IsNullOrEmpty(val))
+                result[k] = val;
+        }
+        return result;
+    }
+
     /// <summary>
     /// Resolves the configured independent Eisho root directory (if any) from <c>[toolchain] eisho_root</c>.
     /// </summary>
@@ -437,6 +480,7 @@ public sealed class MiryoConfiguration
     /// <summary>
     /// Evaluates a template string with variable substitutions (e.g. project_name).
     /// Supports [templates] keys as well as named sub-sections [templates.&lt;pack&gt;].
+    /// Returns <see cref="string.Empty"/> when the template key is not defined in loaded configuration.
     /// </summary>
     public string GetTemplate(string templateName, IReadOnlyDictionary<string, string>? variables = null, string? templatePack = null)
     {
@@ -454,26 +498,10 @@ public sealed class MiryoConfiguration
             else if (templateName == "gitignore") entry = GetEntry("templates", "gitignore_template");
         }
 
-        var effectiveVars = BuildDefaultVariables(variables, entry?.SourceDirectory ?? ConfigDirectory);
-
         if (entry is null)
-        {
-            string fallback = templateName switch
-            {
-                "lib_template" => "Name: \"{project_name}\"\nOutputType: lib\nEntryFile: \"{entry_file}\"\nImplicitTopLevel: false\n",
-                "bin_template" => "Name: \"{project_name}\"\nOutputType: bin\nEntryFile: \"{entry_file}\"\nImplicitTopLevel: true\n",
-                "bin_source_path" => "Program.mh",
-                "bin_source" or "bin_source_template" => "println(\"Hello from {project_name}!\");\n",
-                "lib_source_path" => "Lib.mh",
-                "lib_source" or "lib_source_template" => "public struct {module_name};\n",
-                "workspace_template" => "Name: \"{workspace_name}\"\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\n",
-                "workspace_root_template" => "Name: \"{workspace_name}\"\nRoot: true\nVersion: \"0.1.0\"\nToolchainVersion: \"{toolchain_version}\"\n\nMembers: []\nBinDirectory: \"bin\"\n",
-                "gitignore" or "gitignore_template" => "bin/\nobj/\n",
-                _ => string.Empty
-            };
-            return ConfigValue.EvaluateStringTemplate(fallback, effectiveVars);
-        }
+            return string.Empty;
 
+        var effectiveVars = BuildDefaultVariables(variables, entry.SourceDirectory);
         return entry.Value.EvaluateString(effectiveVars);
     }
 

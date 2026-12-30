@@ -301,7 +301,7 @@ func RunReflectionCorrectness() -> ()
 
 func FindNativePluginPath(fileName: Str&) -> Optional<String>
 {
-    match (Path.CurrentExeDir())
+    match (Process.GetCurrentExePath())
     {
         Ok(exeDir) =>
         {
@@ -314,7 +314,7 @@ func FindNativePluginPath(fileName: Str&) -> Optional<String>
         },
         Err(_) => ()
     };
-    match (Path.CurrentDir())
+    match (Directory.GetCurrentDir())
     {
         Ok(cwd) =>
         {
@@ -327,7 +327,7 @@ func FindNativePluginPath(fileName: Str&) -> Optional<String>
         },
         Err(_) => ()
     };
-    let tmpDir: String = Path.TempDir();
+    let tmpDir: String = Env.GetTempDir();
     let tmpCandidate: String = Path.Join(tmpDir[..], fileName);
     if (File.Exists(tmpCandidate[..]))
         return Optional<String>.Some(tmpCandidate);

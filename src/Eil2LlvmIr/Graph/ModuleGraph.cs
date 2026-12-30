@@ -591,6 +591,97 @@ public sealed class ModuleGraph
         }
     }
 
+    /// <summary>
+    /// Loads a module graph directly from in-memory <c>.eim</c> buffers (with optional file-path fallback
+    /// for unresolved dependencies in <paramref name="searchPaths"/>).
+    /// </summary>
+    public static ModuleGraph LoadFromMemory(
+        byte[] rootBytes,
+        string rootName,
+        IReadOnlyList<(string Name, byte[]? Bytes, string? Path)>? depInputs = null,
+        IReadOnlyList<string>? searchPaths = null)
+    {
+        var root = LoadSingleModuleFromBytes(rootBytes, rootName);
+        var graph = new ModuleGraph { Root = root };
+        graph.ByName[root.ModuleName] = root;
+
+        var preloadedByName = new Dictionary<string, LoadedModule>(StringComparer.OrdinalIgnoreCase);
+        if (depInputs is not null)
+        {
+            foreach (var (name, bytes, path) in depInputs)
+            {
+                LoadedModule? depMod = null;
+                if (bytes is { Length: > 0 })
+                    depMod = LoadSingleModuleFromBytes(bytes, string.IsNullOrEmpty(path) ? name : path);
+                else if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                    depMod = LoadSingleModule(System.IO.Path.GetFullPath(path));
+
+                if (depMod is null)
+                    continue;
+                preloadedByName.TryAdd(depMod.ModuleName, depMod);
+                preloadedByName.TryAdd(NormalizeModuleKey(depMod.ModuleName), depMod);
+                if (!string.IsNullOrEmpty(name))
+                {
+                    preloadedByName.TryAdd(name, depMod);
+                    preloadedByName.TryAdd(NormalizeModuleKey(name), depMod);
+                }
+            }
+        }
+
+        var dirs = new List<string>();
+        if (searchPaths is not null)
+        {
+            foreach (string p in searchPaths)
+            {
+                if (!string.IsNullOrWhiteSpace(p))
+                {
+                    string dp = System.IO.Path.GetFullPath(p);
+                    if (!dirs.Contains(dp))
+                        dirs.Add(dp);
+                }
+            }
+        }
+
+        Dictionary<string, string>? availableByModuleName = dirs.Count > 0 ? IndexSearchDirs(dirs) : null;
+
+        var queue = new Queue<LoadedModule>();
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (!cur.Meta.HasTable(TableId.ModuleRef))
+                continue;
+            var refs = cur.Meta.ModuleRefs;
+            for (int i = 0; i < refs.Length; i++)
+            {
+                string depName = cur.GetString(refs[i].CanonicalNameStr);
+                if (string.IsNullOrEmpty(depName) || graph.ByName.ContainsKey(depName))
+                    continue;
+
+                LoadedModule? depMod = null;
+                if (!preloadedByName.TryGetValue(depName, out depMod) &&
+                    !preloadedByName.TryGetValue(NormalizeModuleKey(depName), out depMod))
+                {
+                    if (availableByModuleName is not null &&
+                        (availableByModuleName.TryGetValue(depName, out string? depPath) ||
+                         availableByModuleName.TryGetValue(NormalizeModuleKey(depName), out depPath)))
+                    {
+                        depMod = LoadSingleModule(depPath);
+                    }
+                }
+                if (depMod is null)
+                    continue;
+                if (!graph.ByName.ContainsKey(depMod.ModuleName))
+                    graph.Dependencies.Add(depMod);
+                graph.ByName[depMod.ModuleName] = depMod;
+                graph.ByName.TryAdd(depName, depMod);
+                queue.Enqueue(depMod);
+            }
+        }
+
+        return graph;
+    }
+
     public static ModuleGraph Load(string inputPath, IReadOnlyList<string> searchPaths)
     {
         string full = System.IO.Path.GetFullPath(inputPath);
@@ -1214,27 +1305,29 @@ public sealed class ModuleGraph
     }
 
     private static LoadedModule LoadSingleModule(string path)
+        => LoadSingleModuleFromBytes(File.ReadAllBytes(path), path);
+
+    private static LoadedModule LoadSingleModuleFromBytes(byte[] bytes, string sourceName)
     {
-        byte[] bytes = File.ReadAllBytes(path);
         if (bytes.Length < 4)
-            throw new InvalidDataException($"File too small to be a valid Eisho module: {path}");
+            throw new InvalidDataException($"File too small to be a valid Eisho module: {sourceName}");
 
         uint magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(0, 4));
         if (magic != EishoFormat.MetaMagic)
-            throw new InvalidDataException($"Unsupported input magic in '{path}' (expected unified .eim module).");
+            throw new InvalidDataException($"Unsupported input magic in '{sourceName}' (expected unified .eim module).");
 
         var meta = new EishoReader(bytes);
         byte[] ilBytes = meta.HasIl ? meta.Il.ToArray() : [];
 
         string modName = meta.ModuleDefs.Length > 0
             ? meta.Strings.GetString(meta.ModuleDefs[0].NameStr)
-            : System.IO.Path.GetFileNameWithoutExtension(path);
+            : System.IO.Path.GetFileNameWithoutExtension(sourceName);
         if (string.IsNullOrEmpty(modName))
-            modName = System.IO.Path.GetFileNameWithoutExtension(path);
+            modName = System.IO.Path.GetFileNameWithoutExtension(sourceName);
 
         var loaded = new LoadedModule
         {
-            Path = path,
+            Path = sourceName,
             ModuleName = modName,
             Meta = meta,
             IlBytes = ilBytes,

@@ -876,7 +876,7 @@ internal sealed class MetadataLowerer
                 {
                     bool isSetter = acc.Kind == PropertyAccessorKind.Set;
                     var rawFlags = (isSetter ? prop.SetterFlags : prop.GetterFlags)
-                        | (prop.Flags & (FunctionFlags.ReflectsReadonly | FunctionFlags.ReflectsEmit));
+                        | (prop.Flags & (FunctionFlags.ReflectsReadOnly | FunctionFlags.ReflectsEmit));
                     var eAcc = AccessibilityExtensions.FromFunctionFlags(rawFlags, isTopLevel: prop.Parent is null);
                     var eFlags = MapFuncFlags(rawFlags, eAcc);
                     if (acc.Body is not FunctionEmptyBody || prop.BackingField is not null)
@@ -2332,7 +2332,7 @@ internal sealed class MetadataLowerer
         if (raw.HasFlag(FunctionFlags.Partial)) f |= (ulong)EishoCodec.FuncFlags.Partial;
         if (raw.HasFlag(FunctionFlags.Untagged)) f |= (ulong)EishoCodec.FuncFlags.Untagged;
         if (raw.HasFlag(FunctionFlags.Literal)) f |= (ulong)EishoCodec.FuncFlags.Literal;
-        if (raw.HasFlag(FunctionFlags.ReflectsReadonly)) f |= (ulong)EishoCodec.FuncFlags.ReflectsReadonly;
+        if (raw.HasFlag(FunctionFlags.ReflectsReadOnly)) f |= (ulong)EishoCodec.FuncFlags.ReflectsReadOnly;
         if (raw.HasFlag(FunctionFlags.ReflectsEmit)) f |= (ulong)EishoCodec.FuncFlags.ReflectsEmit;
         return (EishoCodec.FuncFlags)f;
     }

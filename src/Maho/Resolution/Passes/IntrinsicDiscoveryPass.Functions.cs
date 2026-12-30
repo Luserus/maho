@@ -1156,7 +1156,7 @@ internal sealed partial class IntrinsicDiscoveryPass
     }
 
     /// <summary>
-    /// Seeds <see cref="FunctionFlags.ReflectsReadonly"/> and <see cref="FunctionFlags.ReflectsEmit"/>
+    /// Seeds <see cref="FunctionFlags.ReflectsReadOnly"/> and <see cref="FunctionFlags.ReflectsEmit"/>
     /// on functions, methods, properties, and property accessors decorated with the corresponding intrinsic attributes.
     /// </summary>
     private void DiscoverReflectionEffectAttributes()
@@ -1165,7 +1165,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         {
             fn.Flags |= ExtractReflectionEffectFlags(fn.Syntax?.Attributes);
             if (fn.IntrinsicSignature is { } sig && sig.StartsWith("Reflection.", StringComparison.Ordinal))
-                fn.Flags |= FunctionFlags.ReflectsReadonly;
+                fn.Flags |= FunctionFlags.ReflectsReadOnly;
         }
 
         foreach (var prop in context.PropertySymbols)
@@ -1205,8 +1205,8 @@ internal sealed partial class IntrinsicDiscoveryPass
         {
             foreach (var app in list.Attributes)
             {
-                if (MatchesAttributeName(app, KnownIntrinsics.ReflectsReadonlyAttribute, context.DiscoveredOperators.ReflectsReadonlyAttribute))
-                    flags |= FunctionFlags.ReflectsReadonly;
+                if (MatchesAttributeName(app, KnownIntrinsics.ReflectsReadOnlyAttribute, context.DiscoveredOperators.ReflectsReadOnlyAttribute))
+                    flags |= FunctionFlags.ReflectsReadOnly;
                 else if (MatchesAttributeName(app, KnownIntrinsics.ReflectsEmitAttribute, context.DiscoveredOperators.ReflectsEmitAttribute))
                     flags |= FunctionFlags.ReflectsEmit;
             }

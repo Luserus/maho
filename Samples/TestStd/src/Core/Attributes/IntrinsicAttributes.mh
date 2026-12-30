@@ -28,6 +28,6 @@ public intrinsic attribute Export(symbol: Str&);
 
 public intrinsic attribute CallingConvention(abi: CallingAbi);
 
-public intrinsic attribute ReflectsReadonly;
+public intrinsic attribute ReflectsReadOnly;
 
 public intrinsic attribute ReflectsEmit;

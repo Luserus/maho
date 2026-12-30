@@ -571,7 +571,7 @@ public sealed class RValueAndNumericTraitTests
         var valConstraints = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct Bounded<N : int, D : int = 1> where N >= 0, D >= 1 { }
+            public struct Bounded<N : int, D : int = 1> where N >= 0 where D >= 1 { }
             public struct Matrix<R : int, C : int> where R > 0 && C > 0 { }
 
             public func Main() -> ()
@@ -589,7 +589,7 @@ public sealed class RValueAndNumericTraitTests
         var badRank = Compilation.FromSource($$"""
             {{Prelude}}
 
-            public struct Bounded2<N : int, D : int = 1> where N >= 0, D >= 1 { }
+            public struct Bounded2<N : int, D : int = 1> where N >= 0 where D >= 1 { }
             const num = 5;
             let b: Bounded2<num, -1> = default;
             """);
@@ -598,6 +598,14 @@ public sealed class RValueAndNumericTraitTests
         var underlinedText = badRankSrc.ToString(new Maho.Text.TextSpan(badRankDiag.Span.Start, badRankDiag.Span.Length));
         Assert.Equal("-1", underlinedText);
         Assert.Contains("'-1'", badRankDiag.Message);
+
+        // Comma-separated value constraints are no longer accepted; require separate `where` clauses.
+        var commaWhere = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct BadCommaWhere<N : int, D : int = 1> where N >= 0, D >= 1 { }
+            """);
+        Assert.True(commaWhere.HasErrors);
 
         // 2. Array with(...) partial init, empty repeat init, full init hint (MH4005), and overflow (MH2050)
         var arrWithOk = Compilation.FromSource($$"""

@@ -36,6 +36,12 @@ public sealed class LlvmVTableEmitter
     private readonly Dictionary<string, VTableRecord> emittedVTables = new(StringComparer.Ordinal);
     private readonly HashSet<string> registeredFuncSymbols = new(StringComparer.Ordinal);
 
+    internal IReadOnlyCollection<TypeInfoRecord> TypeInfoRecords => typeInfos.Values;
+    internal IReadOnlyDictionary<string, (ulong TypeId, int Size, int Align)> SyntheticTypeInfos => syntheticTypeInfos;
+    internal IReadOnlyCollection<VTableRecord> VTableRecords => emittedVTables.Values;
+    internal IReadOnlyDictionary<(ulong TypeId, ulong TraitId), VTableRecord> TraitVTableMap => traitVTables;
+    internal IReadOnlyDictionary<(ulong TypeId, ulong BaseId), long> BaseOffsetMap => baseOffsets;
+
     /// <summary>Metadata record describing an emitted <c>%__eisho_TypeInfo</c> descriptor.</summary>
     public sealed record TypeInfoRecord(
         LoadedModule Module,

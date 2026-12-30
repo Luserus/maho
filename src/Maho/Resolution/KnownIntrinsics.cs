@@ -19,7 +19,7 @@ internal static class KnownIntrinsics
     public const string CallingConventionAttribute = "CallingConvention";
     public const string ExportAttribute = "Export";
     public const string ImportAttribute = "Import";
-    public const string ReflectsReadonlyAttribute = "ReflectsReadonly";
+    public const string ReflectsReadOnlyAttribute = "ReflectsReadOnly";
     public const string ReflectsEmitAttribute = "ReflectsEmit";
     public const string MacroDerive = "Derive";
 

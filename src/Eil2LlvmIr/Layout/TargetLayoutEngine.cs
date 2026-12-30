@@ -672,15 +672,10 @@ public sealed class TargetLayoutEngine
             if (!fd.Flags.HasFlag(FuncFlags.Static) &&
                 fd.Flags.HasFlag(FuncFlags.HasBody) &&
                 paramCount > 0 &&
-                paramTypes[0].IsSlice)
+                paramTypes[0].IsSlice &&
+                IsStrOrSliceOwner(fd.Owner))
             {
-                string ownerName = fd.Owner.Table == TableId.TypeDef
-                    ? module.GetTypeName(fd.Owner)
-                    : (fd.Owner.Table == TableId.ExtensionDef && fd.Owner.Row < module.Meta.ExtensionDefs.Length
-                        ? module.GetTypeName(module.Meta.ExtensionDefs[(int)fd.Owner.Row].TargetTypeToken)
-                        : string.Empty);
-                if (ownerName is "Str" or "Slice" or "Std::Str" or "Std::Slice")
-                    paramTypes[0] = PtrType;
+                paramTypes[0] = PtrType;
             }
             var retType = DecodeOne(sig, ref pos, typeArgs, ownerToken: ownerTok);
             return new LlvmFuncSignature(retType, paramTypes, abi == CallingConventionKind.Default ? fd.CallingConvention : abi, isVarArgs);
@@ -688,6 +683,230 @@ public sealed class TargetLayoutEngine
         catch (InvalidDataException)
         {
             return new LlvmFuncSignature(LlvmTypeInfo.Void(), [], fd.CallingConvention, isVarArgs);
+        }
+    }
+
+    private bool IsStrOrSliceOwner(MetaToken owner)
+    {
+        string ownerName = owner.Table == TableId.TypeDef
+            ? module.GetTypeName(owner)
+            : (owner.Table == TableId.ExtensionDef && owner.Row < module.Meta.ExtensionDefs.Length
+                ? module.GetTypeName(module.Meta.ExtensionDefs[(int)owner.Row].TargetTypeToken)
+                : string.Empty);
+        return ownerName is "Str" or "Slice" or "Std::Str" or "Std::Slice";
+    }
+
+    /// <summary>
+    /// Computes LLVM parameter and return attributes for a <c>FuncDef</c> signature:
+    /// safe thin references (<c>Reference</c> or safe <c>StorageAlias</c> lowered to <c>ptr</c>)
+    /// receive <c>noundef nonnull</c>, plus <c>align A</c> / <c>dereferenceable(S)</c> when the pointee
+    /// layout is concrete. Raw pointers, unsafe aliases, and fat aggregates never receive <c>nonnull</c>.
+    /// </summary>
+    public (string RetAttrs, string[] ParamAttrs) ResolveFuncLlvmAttrs(int funcRow, IReadOnlyList<ResolvedTypeArg>? typeArgs = null)
+    {
+        var fd = module.Meta.FuncDefs[funcRow];
+        if (fd.SignatureBlob == 0)
+            return (string.Empty, []);
+
+        try
+        {
+            var sig = module.Meta.Blobs.GetBlob(fd.SignatureBlob);
+            int pos = 0;
+            var tag = (TypeSigTag)sig[pos++];
+            if (tag != TypeSigTag.Function)
+            {
+                string retOnly = FormatSafeRefAttrs(sig, 0, typeArgs, MetaToken.Null, isStrOrSliceReceiver: false);
+                return (retOnly, []);
+            }
+
+            pos++; // abi
+            uint paramCount = VarInt.ReadUInt32(sig, ref pos);
+            var paramAttrs = new string[paramCount];
+            MetaToken ownerTok = fd.Owner.Table == TableId.TypeDef ? fd.Owner : MetaToken.Null;
+            bool mayBeSliceReceiver =
+                !fd.Flags.HasFlag(FuncFlags.Static) &&
+                fd.Flags.HasFlag(FuncFlags.HasBody) &&
+                IsStrOrSliceOwner(fd.Owner);
+
+            for (uint i = 0; i < paramCount; i++)
+            {
+                int start = pos;
+                SkipOne(sig, ref pos);
+                paramAttrs[i] = FormatSafeRefAttrs(sig, start, typeArgs, ownerTok, isStrOrSliceReceiver: mayBeSliceReceiver && i == 0);
+            }
+
+            string retAttrs = FormatSafeRefAttrs(sig, pos, typeArgs, ownerTok, isStrOrSliceReceiver: false);
+            return (retAttrs, paramAttrs);
+        }
+        catch (InvalidDataException)
+        {
+            return (string.Empty, []);
+        }
+    }
+
+    private string FormatSafeRefAttrs(ReadOnlySpan<byte> sig, int startPos, IReadOnlyList<ResolvedTypeArg>? typeArgs, MetaToken ownerToken, bool isStrOrSliceReceiver)
+    {
+        int pos = startPos;
+        while ((uint)pos < (uint)sig.Length)
+        {
+            var peek = (TypeSigTag)sig[pos];
+            if (peek == TypeSigTag.Alias)
+            {
+                pos++;
+                _ = VarInt.ReadUInt32(sig, ref pos);
+                continue;
+            }
+            if (peek == TypeSigTag.Untagged)
+            {
+                pos++;
+                continue;
+            }
+            break;
+        }
+
+        if ((uint)pos >= (uint)sig.Length)
+            return string.Empty;
+
+        var tag = (TypeSigTag)sig[pos++];
+        if (tag is not (TypeSigTag.Reference or TypeSigTag.StorageAlias))
+            return string.Empty;
+
+        if ((uint)pos >= (uint)sig.Length)
+            return string.Empty;
+
+        byte flags = sig[pos++];
+        // Unsafe pointer aliases (*T / **T) are raw pointers and may legally be null.
+        if (tag == TypeSigTag.StorageAlias && (flags & 4) != 0)
+            return string.Empty;
+        if ((flags & 2) != 0)
+            SkipOne(sig, ref pos); // lifetime
+
+        int innerStart = pos;
+        bool isConcrete = IsTypeSigConcrete(sig, ref pos, typeArgs);
+        int decodePos = innerStart;
+        var inner = DecodeOne(sig, ref decodePos, typeArgs, ownerToken: ownerToken);
+
+        if (inner.IsSlice)
+        {
+            if (!isStrOrSliceReceiver)
+                return string.Empty;
+            string alignPart = SliceType.Align > 1 ? $" align {SliceType.Align}" : string.Empty;
+            string derefPart = SliceType.Size > 0 ? $" dereferenceable({SliceType.Size})" : string.Empty;
+            return $"noundef nonnull{alignPart}{derefPart}";
+        }
+        if (inner.IsTrait || inner.IsDyn)
+            return string.Empty;
+
+        if (!isConcrete)
+            return "noundef nonnull";
+
+        string res = "noundef nonnull";
+        if (inner.Align > 1)
+            res += $" align {inner.Align}";
+        if (!inner.IsZst && inner.Size > 0)
+            res += $" dereferenceable({inner.Size})";
+        return res;
+    }
+
+    private static bool IsTypeSigConcrete(ReadOnlySpan<byte> sig, ref int pos, IReadOnlyList<ResolvedTypeArg>? typeArgs)
+    {
+        if ((uint)pos >= (uint)sig.Length)
+            return false;
+
+        var tag = (TypeSigTag)sig[pos++];
+        switch (tag)
+        {
+            case TypeSigTag.Nominal:
+                _ = VarInt.ReadUInt32(sig, ref pos);
+                return true;
+            case TypeSigTag.Pointer:
+            case TypeSigTag.ManagedReference:
+                pos++; // flags
+                SkipOne(sig, ref pos);
+                return true;
+            case TypeSigTag.Reference:
+            case TypeSigTag.StorageAlias:
+            {
+                byte flags = sig[pos++];
+                if ((flags & 2) != 0)
+                    SkipOne(sig, ref pos);
+                SkipOne(sig, ref pos);
+                return true;
+            }
+            case TypeSigTag.Slice:
+                SkipOne(sig, ref pos);
+                return true;
+            case TypeSigTag.Array:
+                pos++; // lenKind
+                _ = VarInt.ReadUInt32(sig, ref pos);
+                return IsTypeSigConcrete(sig, ref pos, typeArgs);
+            case TypeSigTag.Tuple:
+            {
+                uint count = VarInt.ReadUInt32(sig, ref pos);
+                bool ok = true;
+                for (uint i = 0; i < count; i++)
+                    ok &= IsTypeSigConcrete(sig, ref pos, typeArgs);
+                return ok;
+            }
+            case TypeSigTag.Generic:
+            {
+                _ = VarInt.ReadUInt32(sig, ref pos);
+                uint argCount = VarInt.ReadUInt32(sig, ref pos);
+                bool ok = true;
+                for (uint i = 0; i < argCount; i++)
+                    ok &= IsTypeSigConcrete(sig, ref pos, typeArgs);
+                return ok;
+            }
+            case TypeSigTag.Function:
+            {
+                pos++; // abi
+                uint paramCount = VarInt.ReadUInt32(sig, ref pos);
+                for (uint i = 0; i < paramCount; i++)
+                    SkipOne(sig, ref pos);
+                SkipOne(sig, ref pos);
+                return true;
+            }
+            case TypeSigTag.Dyn:
+            {
+                pos++; // flags
+                uint c = VarInt.ReadUInt32(sig, ref pos);
+                for (uint i = 0; i < c; i++)
+                    SkipOne(sig, ref pos);
+                return true;
+            }
+            case TypeSigTag.LifetimeVar:
+            {
+                var lk = (LifetimeKind)sig[pos++];
+                if (lk is LifetimeKind.Param or LifetimeKind.Elided)
+                    _ = VarInt.ReadUInt32(sig, ref pos);
+                return true;
+            }
+            case TypeSigTag.Literal:
+            {
+                pos++;
+                uint len = VarInt.ReadUInt32(sig, ref pos);
+                pos += (int)len;
+                return true;
+            }
+            case TypeSigTag.TypeVar:
+            case TypeSigTag.MethodVar:
+            {
+                uint idx = VarInt.ReadUInt32(sig, ref pos);
+                return typeArgs is not null && idx < (uint)typeArgs.Count;
+            }
+            case TypeSigTag.Alias:
+                _ = VarInt.ReadUInt32(sig, ref pos);
+                return IsTypeSigConcrete(sig, ref pos, typeArgs);
+            case TypeSigTag.Untagged:
+            case TypeSigTag.Optional:
+                return IsTypeSigConcrete(sig, ref pos, typeArgs);
+            case TypeSigTag.FieldVar:
+            case TypeSigTag.DerivedSelf:
+            case TypeSigTag.ConstExprRef:
+                _ = VarInt.ReadUInt32(sig, ref pos);
+                return false;
+            default:
+                return false;
         }
     }
 

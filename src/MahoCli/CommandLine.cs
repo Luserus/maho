@@ -106,7 +106,8 @@ public static partial class CommandLine
         CompilerEmitOptions? EmitOptions = null,
         string? EmitIlPath = null,
         bool Verbose = false,
-        string? ModuleVersion = null);
+        string? ModuleVersion = null,
+        CompilerBackendOptions? BackendOptions = null);
 
     // Terminal views contain protocol data only, so mahoc does not load a
     // particular compiler assembly merely to render its response.
@@ -463,7 +464,8 @@ public static partial class CommandLine
             requestWatchPaths.Count > 0 ? [.. requestWatchPaths] : null,
             string.IsNullOrWhiteSpace(cliOptions.EmitMetaPath) ? null : Path.GetFullPath(cliOptions.EmitMetaPath),
             cliOptions.EmitOptions,
-            string.IsNullOrWhiteSpace(cliOptions.EmitIlPath) ? null : Path.GetFullPath(cliOptions.EmitIlPath));
+            string.IsNullOrWhiteSpace(cliOptions.EmitIlPath) ? null : Path.GetFullPath(cliOptions.EmitIlPath),
+            cliOptions.BackendOptions);
         CompilerServerResponse response = CompilerServerClient.Compile(ToolchainVersion, request, out CompilerIpcTimings ipcTimings);
 
         CompilerProfileReport? profile = response.Profile is null
@@ -924,6 +926,18 @@ public static partial class CommandLine
         string? serverPath = null;
         string? compilerPackagePath = null;
         var watchPaths = new List<string>();
+        CompilerBackendMode backendMode = CompilerBackendMode.Auto;
+        string? backendPluginPath = null;
+        string? backendOutputPath = null;
+        string? backendRtOutputPath = null;
+        CompilerBackendOutputKind backendOutputKind = CompilerBackendOutputKind.Object;
+        bool backendInternalize = false;
+        bool backendVerifyIr = true;
+        bool backendEmitRt = false;
+        bool backendEmitReflection = false;
+        bool backendNoReflection = false;
+        var backendArgs = new Dictionary<string, string>(StringComparer.Ordinal);
+        bool hasBackendFlag = false;
 
         for (int index = 0; index < args.Length; index++)
         {
@@ -1001,6 +1015,13 @@ public static partial class CommandLine
                 case "--watch-path":
                 case "--alias":
                 case "--global-alias":
+                case "--backend":
+                case "--backend-plugin":
+                case "--backend-arg":
+                case "--backend-output":
+                case "--backend-output-kind":
+                case "--backend-rt-output":
+                case "--emit-obj":
                     options = default;
                     errorMessage = $"Option '{argument}' requires '=' syntax (use {argument}=<value>).";
                     return false;
@@ -1120,6 +1141,127 @@ public static partial class CommandLine
 
                 case "--emit-meta":
                     emitMeta = true;
+                    break;
+
+                case string bmEq when bmEq.StartsWith("--backend=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(bmEq, out string? bmVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    backendMode = bmVal!.Trim().ToLowerInvariant() switch
+                    {
+                        "auto" => CompilerBackendMode.Auto,
+                        "plugin" => CompilerBackendMode.Plugin,
+                        "cli" => CompilerBackendMode.Cli,
+                        _ => CompilerBackendMode.Auto
+                    };
+                    if (bmVal.Trim().ToLowerInvariant() is not ("auto" or "plugin" or "cli"))
+                    {
+                        options = default;
+                        errorMessage = $"Invalid value '{bmVal}' for --backend= (expected auto, plugin, or cli).";
+                        return false;
+                    }
+                    hasBackendFlag = true;
+                    break;
+
+                case string bpEq when bpEq.StartsWith("--backend-plugin=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(bpEq, out backendPluginPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    hasBackendFlag = true;
+                    break;
+
+                case string baEq when baEq.StartsWith("--backend-arg=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(baEq, out string? baPair, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    int eqPos = baPair!.IndexOf('=');
+                    if (eqPos <= 0)
+                    {
+                        options = default;
+                        errorMessage = $"Invalid --backend-arg='{baPair}' (expected key=value).";
+                        return false;
+                    }
+                    backendArgs[baPair[..eqPos].Trim()] = baPair[(eqPos + 1)..];
+                    hasBackendFlag = true;
+                    break;
+
+                case string boEq when boEq.StartsWith("--backend-output=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(boEq, out backendOutputPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    hasBackendFlag = true;
+                    break;
+
+                case string eoEq when eoEq.StartsWith("--emit-obj=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(eoEq, out backendOutputPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    backendOutputKind = CompilerBackendOutputKind.Object;
+                    hasBackendFlag = true;
+                    break;
+
+                case string brtEq when brtEq.StartsWith("--backend-rt-output=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(brtEq, out backendRtOutputPath, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    backendEmitRt = true;
+                    hasBackendFlag = true;
+                    break;
+
+                case string bokEq when bokEq.StartsWith("--backend-output-kind=", StringComparison.OrdinalIgnoreCase):
+                    if (!TryGetEqValue(bokEq, out string? bokVal, out errorMessage))
+                    {
+                        options = default;
+                        return false;
+                    }
+                    switch (bokVal!.Trim().ToLowerInvariant())
+                    {
+                        case "object" or "obj": backendOutputKind = CompilerBackendOutputKind.Object; break;
+                        case "bitcode" or "bc": backendOutputKind = CompilerBackendOutputKind.Bitcode; break;
+                        case "ir" or "text": backendOutputKind = CompilerBackendOutputKind.IrText; break;
+                        default:
+                            options = default;
+                            errorMessage = $"Invalid value '{bokVal}' for --backend-output-kind= (expected object, bitcode, or ir).";
+                            return false;
+                    }
+                    hasBackendFlag = true;
+                    break;
+
+                case "--backend-internalize":
+                    backendInternalize = true;
+                    hasBackendFlag = true;
+                    break;
+
+                case "--backend-no-verify":
+                    backendVerifyIr = false;
+                    hasBackendFlag = true;
+                    break;
+
+                case "--backend-emit-rt":
+                    backendEmitRt = true;
+                    hasBackendFlag = true;
+                    break;
+
+                case "--backend-emit-reflection":
+                    backendEmitReflection = true;
+                    hasBackendFlag = true;
+                    break;
+
+                case "--backend-no-reflection":
+                    backendNoReflection = true;
+                    hasBackendFlag = true;
                     break;
 
                 case string emitEq when emitEq.StartsWith("--emit=", StringComparison.OrdinalIgnoreCase):
@@ -1556,6 +1698,36 @@ public static partial class CommandLine
         string? emitMetaPath = emitMeta ? emitOutDir : null;
         string? emitIlPath = emitIl ? emitOutDir : null;
 
+        CompilerBackendOptions? backendOptions = null;
+        if (hasBackendFlag && backendMode != CompilerBackendMode.Cli && !string.IsNullOrWhiteSpace(backendPluginPath))
+        {
+            byte optLvl = (optimization?.Trim().ToLowerInvariant()) switch
+            {
+                "o1" or "1" => 1,
+                "o2" or "2" or "blended" or "release" => 2,
+                "o3" or "3" or "speed" => 3,
+                "os" => 4,
+                "oz" or "size" => 5,
+                _ => 0
+            };
+            backendOptions = new CompilerBackendOptions
+            {
+                Mode = backendMode,
+                PluginPath = Path.GetFullPath(backendPluginPath!),
+                OutputPath = string.IsNullOrWhiteSpace(backendOutputPath) ? null : Path.GetFullPath(backendOutputPath!),
+                RtOutputPath = string.IsNullOrWhiteSpace(backendRtOutputPath) ? null : Path.GetFullPath(backendRtOutputPath!),
+                OutputKind = backendOutputKind,
+                OptLevel = optLvl,
+                VerifyIr = backendVerifyIr,
+                Internalize = backendInternalize,
+                EmitReflection = backendEmitReflection,
+                NoReflection = backendNoReflection,
+                IsLibraryBuild = string.Equals(outputType, "lib", StringComparison.OrdinalIgnoreCase),
+                EmitRuntime = backendEmitRt,
+                Options = backendArgs
+            };
+        }
+
         options = new CliOptions(
             diagnosticsRequested,
             diagnosticsFormat,
@@ -1597,7 +1769,8 @@ public static partial class CommandLine
             emitOptions,
             emitIlPath,
             verbose,
-            moduleVersion);
+            moduleVersion,
+            backendOptions);
 
         errorMessage = null;
         return true;
@@ -1726,6 +1899,12 @@ public static partial class CommandLine
         writer.WriteLine("Options:");
         writer.WriteLine("  --emit-meta                                               Emit unified Eisho module (.eim: metadata + binary IL) to -o/--output=.");
         writer.WriteLine("  --emit-il                                                 Emit human-readable Eisho IL text (.eil) to -o/--output=.");
+        writer.WriteLine("  --backend=<auto|plugin|cli>                               Select backend execution mode (default: isolated unless --backend-plugin= is given).");
+        writer.WriteLine("  --backend-plugin=<path>                                   Path to a C-ABI codegen backend plugin shared library.");
+        writer.WriteLine("  --backend-arg=<key=value>                                 Opaque option forwarded verbatim to the backend plugin (repeatable).");
+        writer.WriteLine("  --emit-obj=<path>                                         Emit native object file directly via the configured backend plugin.");
+        writer.WriteLine("  --backend-output=<path>                                   Destination path for backend plugin output.");
+        writer.WriteLine("  --backend-output-kind=<object|bitcode|ir>                 Output artifact kind requested from the backend plugin.");
         writer.WriteLine("  --check                                                     Verify syntax and semantics without code generation.");
         writer.WriteLine("  --profile                                                   Print detailed per-stage timing breakdown (I/O, lex, parse, passes, IPC).");
         writer.WriteLine("  --pattern=<pattern>                                         File search pattern for directory inputs (default: '*.mh').");

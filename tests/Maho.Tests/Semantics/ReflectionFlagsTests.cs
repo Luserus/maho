@@ -11,7 +11,7 @@ public sealed class ReflectionFlagsTests
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
         intrinsic attribute OperatorFunction(name: Str&);
-        intrinsic attribute ReflectsReadonly;
+        intrinsic attribute ReflectsReadOnly;
         intrinsic attribute ReflectsEmit;
 
         [IntrinsicType("Layout")]
@@ -86,7 +86,7 @@ public sealed class ReflectionFlagsTests
     public void ReflectionAttributes_PropagateTransitivelyAcrossDirectCallsAndRecursion()
     {
         const string source = Prelude + """
-            [ReflectsReadonly]
+            [ReflectsReadOnly]
             public func LeafRead() -> int32 { return 1; }
 
             public func MidRead() -> int32 { return LeafRead(); }
@@ -114,20 +114,20 @@ public sealed class ReflectionFlagsTests
         FunctionSymbol Method(string name) => ctx.FunctionSymbols.First(m => m.Name.Text == name);
         PropertySymbol Prop(string name) => ctx.PropertySymbols.First(p => p.Name.Text == name);
 
-        Assert.True(Fn("LeafRead").Flags.HasFlag(FunctionFlags.ReflectsReadonly));
-        Assert.True(Fn("MidRead").Flags.HasFlag(FunctionFlags.ReflectsReadonly));
-        Assert.True(Fn("TopRead").Flags.HasFlag(FunctionFlags.ReflectsReadonly));
+        Assert.True(Fn("LeafRead").Flags.HasFlag(FunctionFlags.ReflectsReadOnly));
+        Assert.True(Fn("MidRead").Flags.HasFlag(FunctionFlags.ReflectsReadOnly));
+        Assert.True(Fn("TopRead").Flags.HasFlag(FunctionFlags.ReflectsReadOnly));
         Assert.False(Fn("TopRead").Flags.HasFlag(FunctionFlags.ReflectsEmit));
 
         Assert.True(Fn("LeafEmit").Flags.HasFlag(FunctionFlags.ReflectsEmit));
         Assert.True(Fn("CycleA").Flags.HasFlag(FunctionFlags.ReflectsEmit));
         Assert.True(Fn("CycleB").Flags.HasFlag(FunctionFlags.ReflectsEmit));
 
-        Assert.False(Fn("Pure").Flags.HasFlag(FunctionFlags.ReflectsReadonly));
+        Assert.False(Fn("Pure").Flags.HasFlag(FunctionFlags.ReflectsReadOnly));
         Assert.False(Fn("Pure").Flags.HasFlag(FunctionFlags.ReflectsEmit));
 
-        Assert.True(Prop("ReadProp").Flags.HasFlag(FunctionFlags.ReflectsReadonly));
-        Assert.True(Method("CallProp").Flags.HasFlag(FunctionFlags.ReflectsReadonly));
+        Assert.True(Prop("ReadProp").Flags.HasFlag(FunctionFlags.ReflectsReadOnly));
+        Assert.True(Method("CallProp").Flags.HasFlag(FunctionFlags.ReflectsReadOnly));
 
         // Verify .eim metadata round-trip writes transitive FuncFlags cleanly.
         var lowered = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
@@ -143,10 +143,10 @@ public sealed class ReflectionFlagsTests
             return false;
         }
 
-        Assert.True(FoundFlag("TopRead", FuncFlags.ReflectsReadonly));
+        Assert.True(FoundFlag("TopRead", FuncFlags.ReflectsReadOnly));
         Assert.True(FoundFlag("CycleB", FuncFlags.ReflectsEmit));
-        Assert.True(FoundFlag("CallProp", FuncFlags.ReflectsReadonly));
-        Assert.False(FoundFlag("Pure", FuncFlags.ReflectsReadonly));
+        Assert.True(FoundFlag("CallProp", FuncFlags.ReflectsReadOnly));
+        Assert.False(FoundFlag("Pure", FuncFlags.ReflectsReadOnly));
     }
 
     [Fact]

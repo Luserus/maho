@@ -72,8 +72,8 @@ public sealed class GenericSpecializationTests
 
             Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
             Assert.Empty(LlvmIrVerifier.Verify(modIr, "ExtMod"));
-            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "UInt64", "ToString"])}(ptr %arg_0)", modIr);
-            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "Int32", "ToString"])}(ptr %arg_0)", modIr);
+            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "UInt64", "ToString"])}(ptr noundef nonnull align 8 dereferenceable(8) %arg_0) nounwind", modIr);
+            Assert.Contains($"define i32 @{EilMangler.Mangle(["ExtMod", "Int32", "ToString"])}(ptr noundef nonnull align 4 dereferenceable(4) %arg_0) nounwind", modIr);
         }
         finally
         {
