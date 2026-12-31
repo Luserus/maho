@@ -8,7 +8,7 @@ namespace Maho.Syntax;
 /// <summary>The parsed representation of one source file.</summary>
 public sealed class SyntaxTree
 {
-    public string FilePath { get; }
+    public string? FilePath { get; }
     internal SourceText SourceText { get; }
     internal CompilationUnit Root { get; }
     /// <summary>Immutable diagnostics emitted during lexing and parsing of this file.</summary>
@@ -63,7 +63,7 @@ public sealed class SyntaxTree
     /// <returns><see langword="true"/> if the content matches this syntax tree; otherwise <see langword="false"/>.</returns>
     public bool IsEquivalent(string currentDiskPath, string? overrideText = null)
     {
-        if (!string.Equals(FilePath, currentDiskPath, System.StringComparison.Ordinal))
+        if (FilePath is null || !string.Equals(FilePath, currentDiskPath, System.StringComparison.Ordinal))
             return false;
 
         if (overrideText is not null)
@@ -117,7 +117,7 @@ public sealed class SyntaxTree
         CompilationUnit root,
         SourceText sourceText,
         DiagnosticsManager syntaxDiagnostics,
-        string filePath,
+        string? filePath = null,
         IReadOnlyList<Diagnostic>? resolutionDiagnostics = null,
         TokenStream? tokens = null,
         bool allowImplicitTopLevel = false,
@@ -136,7 +136,7 @@ public sealed class SyntaxTree
     }
 
     /// <summary>Wraps an already-constructed <see cref="CompilationUnit"/> in a synthetic <see cref="SyntaxTree"/>.</summary>
-    internal static SyntaxTree CreateSingleRoot(CompilationUnit root, string name = "<single-file>")
+    internal static SyntaxTree CreateSingleRoot(CompilationUnit root, string? name = null)
     {
         var source = new SourceText(string.Empty, name);
         return new SyntaxTree(root, source, new DiagnosticsManager(source), name);

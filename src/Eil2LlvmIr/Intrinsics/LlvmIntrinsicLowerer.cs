@@ -135,7 +135,7 @@ public sealed class LlvmIntrinsicLowerer
             {
                 EilIntrinsicOps.NegWrap => $"sub {a.Type.LlvmType} 0, {a.Value}",
                 EilIntrinsicOps.FNeg => $"fneg {a.Type.LlvmType} {a.Value}",
-                EilIntrinsicOps.BitNot => $"xor {a.Type.LlvmType} {a.Value}, -1",
+                EilIntrinsicOps.BitNot or EilIntrinsicOps.LogicalNot => $"xor {a.Type.LlvmType} {a.Value}, -1",
                 EilIntrinsicOps.CastIntS => EmitIntCast(a.Type, dstType, a.Value, signed: true),
                 EilIntrinsicOps.CastIntU => EmitIntCast(a.Type, dstType, a.Value, signed: false),
                 EilIntrinsicOps.CastFloat => EmitFloatCast(a.Type, dstType, a.Value),
@@ -148,7 +148,7 @@ public sealed class LlvmIntrinsicLowerer
             if (unary is not null)
             {
                 ir.Line($"{dst} = {unary}");
-                if (opId is EilIntrinsicOps.NegWrap or EilIntrinsicOps.FNeg or EilIntrinsicOps.BitNot ||
+                if (opId is EilIntrinsicOps.NegWrap or EilIntrinsicOps.FNeg or EilIntrinsicOps.BitNot or EilIntrinsicOps.LogicalNot ||
                     unary.StartsWith("select i1 true, ", StringComparison.Ordinal))
                     emittedType = a.Type;
                 return true;
@@ -198,8 +198,8 @@ public sealed class LlvmIntrinsicLowerer
             EilIntrinsicOps.FMul => $"fmul {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.FDiv => $"fdiv {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.FRem => $"frem {ty} {lhsVal}, {rhsVal}",
-            EilIntrinsicOps.BitAnd => $"and {ty} {lhsVal}, {rhsVal}",
-            EilIntrinsicOps.BitOr => $"or {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.BitAnd or EilIntrinsicOps.LogicalAnd => $"and {ty} {lhsVal}, {rhsVal}",
+            EilIntrinsicOps.BitOr or EilIntrinsicOps.LogicalOr => $"or {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.BitXor => $"xor {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.Shl => $"shl {ty} {lhsVal}, {rhsVal}",
             EilIntrinsicOps.ShrL => $"lshr {ty} {lhsVal}, {rhsVal}",
@@ -418,7 +418,7 @@ public sealed class LlvmIntrinsicLowerer
         EilIntrinsicOps.AddWrap or EilIntrinsicOps.SubWrap or EilIntrinsicOps.MulWrap
         or EilIntrinsicOps.DivS or EilIntrinsicOps.DivU or EilIntrinsicOps.RemS or EilIntrinsicOps.RemU
         or EilIntrinsicOps.FAdd or EilIntrinsicOps.FSub or EilIntrinsicOps.FMul or EilIntrinsicOps.FDiv or EilIntrinsicOps.FRem
-        or EilIntrinsicOps.BitAnd or EilIntrinsicOps.BitOr or EilIntrinsicOps.BitXor
+        or EilIntrinsicOps.BitAnd or EilIntrinsicOps.LogicalAnd or EilIntrinsicOps.BitOr or EilIntrinsicOps.LogicalOr or EilIntrinsicOps.BitXor
         or EilIntrinsicOps.Shl or EilIntrinsicOps.ShrL or EilIntrinsicOps.ShrA
         or EilIntrinsicOps.IEq or EilIntrinsicOps.INe
         or EilIntrinsicOps.SLt or EilIntrinsicOps.SLe or EilIntrinsicOps.SGt or EilIntrinsicOps.SGe

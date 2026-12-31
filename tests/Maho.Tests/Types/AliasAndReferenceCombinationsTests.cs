@@ -14,8 +14,8 @@ public sealed class AliasAndReferenceCombinationsTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         [IntrinsicType("UInt8")]
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
@@ -29,7 +29,7 @@ public sealed class AliasAndReferenceCombinationsTests
         public struct Never;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         public trait Arrow<TReturn>
         {
@@ -58,7 +58,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -71,7 +71,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -84,7 +84,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -97,7 +97,7 @@ public sealed class AliasAndReferenceCombinationsTests
         }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : ?Sized, !Managed
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -129,6 +129,27 @@ public sealed class AliasAndReferenceCombinationsTests
 
             [IntrinsicFunction("Struct.AddressOfMut()")]
             func AddressOfMut.AddressOf(this mut&) -> self mut&;
+        }
+
+        public unsealed noninherit trait New<TReturn, TArgs...>
+        {
+            [OperatorFunction("New")]
+            func New(args: TArgs...) -> TReturn;
+        }
+
+        public unsealed noninherit trait Constructor<TParams...>
+        {
+            [OperatorFunction("Constructor")]
+            func Init(this mut&, params: TParams...) -> ();
+        }
+
+        public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+        {
+            [IntrinsicFunction("Struct.New()")]
+            func New.New() -> T;
+
+            [IntrinsicFunction("Struct.DefaultInit()")]
+            func Constructor.Init(this mut&) -> ();
         }
 
         public trait Callable<TReturn, TParams...>
@@ -802,12 +823,12 @@ public sealed class AliasAndReferenceCombinationsTests
                 public second: int32;
             }
 
-            public func GenericValType<T>(mut value: T) -> T mut& where T : Struct, Unmanaged
+            public func GenericValType<T>(mut value: T) -> T mut& where T : Struct, !Managed
             {
                 return &value;
             }
 
-            public func GenericStruct<T>(value: T) -> T& where T : Struct, Unmanaged
+            public func GenericStruct<T>(value: T) -> T& where T : Struct, !Managed
             {
                 return &value;
             }
@@ -832,7 +853,7 @@ public sealed class AliasAndReferenceCombinationsTests
                 let rSliceAlias: int32[]& = &sliceAlias;
                 let rSliceRef: int32[]&& = &sliceRef;
                 let rPairRef: Pair&& = &rPair;
-                let pNum: int32* = &num as Struct* as int32*;
+                let pNum: int32* = unsafe { &num as Struct* as int32* };
                 let rpNum: int32*& = &pNum;
                 let gMut: int32 mut& = GenericValType::<int32>(num);
                 let gPair: Pair& = GenericStruct::<Pair>(pair);
@@ -845,12 +866,8 @@ public sealed class AliasAndReferenceCombinationsTests
 
         var badNonValType = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             public trait IPlain { func Ping(this&) -> (); }
-            public func BadAddrUnconstrained<T>(x: T) -> T& { return &x; }
-            public func BadAddrTrait(p: IPlain&) -> IPlain&
-            {
-                let alias: &IPlain = *p;
-                return &alias;
-            }
+            public func BadAddrManaged<T>(x: T) -> T& where T : Managed { return &x; }
+            public func BadAddrMaybeManaged<T>(x: T) -> T& where T : ?Managed { return &x; }
             """);
         Assert.Equal(2, badNonValType.Diagnostics.Count(d => d.Code == "MH2002"));
 

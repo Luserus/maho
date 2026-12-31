@@ -29,7 +29,7 @@ internal sealed class MetadataLowerer
         {
             var refTok = b.ModuleRefs.Add(new ModuleRefRow
             {
-                CanonicalNameStr = b.Strings.Add(dep.ModuleName),
+                CanonicalNameStr = string.IsNullOrEmpty(dep.ModuleName) ? 0u : b.Strings.Add(dep.ModuleName),
                 AliasStr = 0,
                 FingerprintGuid = 0,
                 Flags = ModuleRefFlags.Direct
@@ -273,16 +273,8 @@ internal sealed class MetadataLowerer
                 }
                 var cFlags = GenericParamConstraintFlags.None;
                 if (gp.IsVariadic) cFlags |= GenericParamConstraintFlags.IsVariadic;
-                if (gp.HasExplicitLayout) cFlags |= GenericParamConstraintFlags.HasExplicitLayout;
-                if (gp.HasExplicitSized) cFlags |= GenericParamConstraintFlags.HasExplicitSized;
-                if (gp.HasExplicitUnsized) cFlags |= GenericParamConstraintFlags.HasExplicitUnsized;
-                if (gp.HasExplicitObject) cFlags |= GenericParamConstraintFlags.HasExplicitObject;
-                if (gp.HasExplicitClass) cFlags |= GenericParamConstraintFlags.HasExplicitClass;
-                if (gp.HasExplicitManaged) cFlags |= GenericParamConstraintFlags.HasExplicitManaged;
-                if (gp.HasExplicitUnmanaged) cFlags |= GenericParamConstraintFlags.HasExplicitUnmanaged;
 
                 var eFlags = GenericParamExtraFlags.None;
-                if (gp.HasExplicitStruct) eFlags |= GenericParamExtraFlags.HasExplicitStruct;
                 if (gp.DefaultType is not null) eFlags |= GenericParamExtraFlags.HasDefault;
                 if (gp.ConstantType.IsResolved) eFlags |= GenericParamExtraFlags.HasConstantType;
                 if (gp.Variance == GenericParameterVariance.Covariant) eFlags |= GenericParamExtraFlags.Covariant;
@@ -300,16 +292,17 @@ internal sealed class MetadataLowerer
                 });
                 ctx.SymbolTokens[gh] = gpTok;
 
-                foreach (var constraint in gp.Constraints)
+                foreach (var bound in gp.TraitBounds)
                 {
-                    if (!constraint.IsResolved && !constraint.IsSpecial)
+                    if (!bound.Trait.IsResolved && !bound.Trait.IsSpecial)
                         continue;
                     b.GenericConstraints.Add(new GenericConstraintRow
                     {
                         Owner = gpTok,
                         ConstraintKind = GenericConstraintKind.TypeBound,
-                        TargetBlobOrLifetime = EncodeType(ctx, constraint, isMethod),
-                        SecondaryToken = constraint.Handle is { } ch ? GetOrCreateTypeToken(ctx, ch) : MetaToken.Null
+                        Polarity = bound.Polarity,
+                        TargetBlobOrLifetime = EncodeType(ctx, bound.Trait, isMethod),
+                        SecondaryToken = bound.Trait.Handle is { } ch ? GetOrCreateTypeToken(ctx, ch) : MetaToken.Null
                     });
                 }
 
@@ -605,7 +598,7 @@ internal sealed class MetadataLowerer
             pendingGenFields.Add(("__state", i32Ref, true, combinedGps.Count > 0 ? combinedGps : null));
 
             var hoisted = new List<(uint Slot, uint FieldIdx, TypeRef Type, bool IsParam, uint InitFlagFieldIdx)>();
-            bool genNeedsDrop = false;
+            bool genNeedsDrop = IL.GeneratorLowerer.ContainsTryFinallyYield(fn.Syntax?.Body);
             var fnParams = fn.Parameters;
             var fnLocals = fn.LocalVariables;
             bool FieldMayNeedDrop(TypeRef fType) =>
@@ -794,9 +787,9 @@ internal sealed class MetadataLowerer
 
             if (intrSig is not null || intrConstSig is not null || litSuffix is not null)
             {
-                if (string.Equals(intrSig, "NUInt.Add(NUInt, NUInt)", System.StringComparison.Ordinal))
+                if (string.Equals(intrSig, "NUInt.Add(NUInt)", System.StringComparison.Ordinal))
                     ctx.USizeAddFuncToken = funcTok;
-                else if (string.Equals(intrSig, "NUInt.Subtract(NUInt, NUInt)", System.StringComparison.Ordinal))
+                else if (string.Equals(intrSig, "NUInt.Subtract(NUInt)", System.StringComparison.Ordinal))
                     ctx.USizeSubFuncToken = funcTok;
 
                 uint opId = EilIntrinsicOps.ResolveId(intrSig ?? intrConstSig);
@@ -856,6 +849,24 @@ internal sealed class MetadataLowerer
                     ExplicitTraitToken = traitTok,
                     VTableSlot = slot
                 });
+            }
+        }
+
+        // Populate cross-module intrinsic size arithmetic tokens via MemberRef when not defined in this module.
+        if ((ctx.USizeAddFuncToken.IsNull || ctx.USizeSubFuncToken.IsNull) &&
+            res.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.NUInt, out var nUintH) &&
+            res.GetTypeSymbol(nUintH) is ProductTypeSymbol nUintSym)
+        {
+            foreach (var mH in nUintSym.Methods)
+            {
+                if (res.GetFunctionSymbol(mH) is not { IntrinsicSignature: { } sig })
+                    continue;
+                if (ctx.USizeAddFuncToken.IsNull && string.Equals(sig, "NUInt.Add(NUInt)", StringComparison.Ordinal))
+                    ctx.USizeAddFuncToken = ResolveCallableToken(ctx, mH);
+                else if (ctx.USizeSubFuncToken.IsNull && string.Equals(sig, "NUInt.Subtract(NUInt)", StringComparison.Ordinal))
+                    ctx.USizeSubFuncToken = ResolveCallableToken(ctx, mH);
+                if (!ctx.USizeAddFuncToken.IsNull && !ctx.USizeSubFuncToken.IsNull)
+                    break;
             }
         }
 
@@ -1685,14 +1696,15 @@ internal sealed class MetadataLowerer
         uint moduleVersionStr = moduleVersionText.Length > 0
             ? b.Strings.Add(moduleVersionText)
             : 0u;
+        string moduleNameText = res.ModuleName ?? string.Empty;
         var (globalIdLo, globalIdHi) = EishoFormat.ComputeModuleGlobalId128(
             originScope: string.Empty,
-            moduleName: res.ModuleName,
+            moduleName: moduleNameText,
             moduleVersion: moduleVersionText,
             abiVersion: EishoFormat.MajorVersion);
         b.ModuleDefs.Add(new ModuleDefRow
         {
-            NameStr = b.Strings.Add(res.ModuleName),
+            NameStr = moduleNameText.Length > 0 ? b.Strings.Add(moduleNameText) : 0u,
             ModuleVersionStr = moduleVersionStr,
             Flags = modFlags,
             EntryPointFunc = entryTok,
@@ -1720,7 +1732,8 @@ internal sealed class MetadataLowerer
         vFlags = FlagHelpers.WithExtAccessibility(vFlags, f.ExtensionAccessibility);
         if (f.IsVariadicPack) vFlags |= VarFlags.IsVariadicPack;
         if (f.GenericParameters.Count > 0) vFlags |= VarFlags.IsGenericDef;
-        if (f.Attributes.Count > 0 || f.Syntax?.Attributes is { Count: > 0 }) vFlags |= VarFlags.HasCustomAttrs;
+        var attrLists = f.Syntax?.Attributes ?? f.BackingFieldAttributeLists;
+        if (f.Attributes.Count > 0 || attrLists is { Count: > 0 }) vFlags |= VarFlags.HasCustomAttrs;
 
         var fieldTok = MetaToken.Make(TableId.FieldDef, (uint)b.FieldDefs.Count);
         b.FieldDefs.Add(new FieldDefRow
@@ -1731,7 +1744,7 @@ internal sealed class MetadataLowerer
             FirstGenericParam = firstGp,
             ByteOffset = EishoFormat.NoneIndex
         });
-        EmitCustomAttributes(ctx.Resolution, ctx, fieldTok, f.Syntax?.Attributes);
+        EmitCustomAttributes(ctx.Resolution, ctx, fieldTok, attrLists);
     }
 
     private static (string? Library, string? Symbol) TryExtractImportInfo(Symbol fn)

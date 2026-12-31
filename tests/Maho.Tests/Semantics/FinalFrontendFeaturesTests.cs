@@ -1,5 +1,7 @@
 using System.IO;
 using System.Linq;
+using EishoCodec;
+using Maho.Lowering;
 using Maho.Resolution;
 
 namespace Maho.Tests;
@@ -108,6 +110,102 @@ public sealed class FinalFrontendFeaturesTests
         var intrinsicTarget = MahoCompiler.CompileSource(
             "[module: Std.IntrinsicType(\"Nope\")]\n" + CompilerTestBed.FullPrelude + "\n" + AbiPrelude);
         Assert.Contains(intrinsicTarget.Diagnostics, d => d.Code == "MH0167");
+    }
+
+    [Fact]
+    public void FieldTargetAttributes_AttachToBackingField_AndRejectInvalidPlacements()
+    {
+        var valid = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + "\n" + AbiPrelude + """
+            using Std;
+
+            public attribute Tag(label: Str&);
+            public attribute PropTag(label: Str&);
+
+            public struct Box
+            {
+                [PropTag("p")]
+                [field: Tag("auto")]
+                public AutoProp: int32 { get; set; }
+
+                [field: Tag("ctx")]
+                public CtxProp: int32
+                {
+                    get { return field; }
+                    set { field = value; }
+                }
+            }
+            """);
+        Assert.DoesNotContain(valid.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+
+        var autoProp = valid.Context.PropertySymbols.Single(p => p.Name.Text == "AutoProp");
+        Assert.Single(autoProp.Attributes);
+        Assert.NotNull(autoProp.BackingField);
+        var autoBacking = valid.Context.GetFieldSymbol(autoProp.BackingField!.Value)!;
+        Assert.Single(autoBacking.Attributes);
+
+        var ctxProp = valid.Context.PropertySymbols.Single(p => p.Name.Text == "CtxProp");
+        Assert.Empty(ctxProp.Attributes);
+        Assert.NotNull(ctxProp.BackingField);
+        var ctxBacking = valid.Context.GetFieldSymbol(ctxProp.BackingField!.Value)!;
+        Assert.Single(ctxBacking.Attributes);
+
+        var lowered = Lowerer.Lower(valid, EishoEmitOptions.AotJit);
+        var reader = new EishoReader(lowered.MetadataBytes);
+        Assert.Empty(reader.Validate());
+
+        var eishoAutoProp = reader.PropertyDefs.ToArray().Single(p => reader.Strings.GetString(p.NameStr) == "AutoProp");
+        Assert.False(eishoAutoProp.BackingField.IsNull);
+        var autoBackingRow = reader.FieldDefs[(int)eishoAutoProp.BackingField.Row];
+        Assert.True(autoBackingRow.Flags.HasFlag(VarFlags.HasCustomAttrs));
+        Assert.Contains(reader.CustomAttributes.ToArray(), ca => ca.Target == eishoAutoProp.BackingField);
+
+        var eishoCtxProp = reader.PropertyDefs.ToArray().Single(p => reader.Strings.GetString(p.NameStr) == "CtxProp");
+        Assert.False(eishoCtxProp.BackingField.IsNull);
+        var ctxBackingRow = reader.FieldDefs[(int)eishoCtxProp.BackingField.Row];
+        Assert.True(ctxBackingRow.Flags.HasFlag(VarFlags.HasCustomAttrs));
+        Assert.Contains(reader.CustomAttributes.ToArray(), ca => ca.Target == eishoCtxProp.BackingField);
+
+        // Computed property with no backing field -> MH0168
+        var computed = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + "\n" + AbiPrelude + """
+            using Std;
+            public attribute Tag(label: Str&);
+            public struct S
+            {
+                [field: Tag("nope")]
+                public Computed: int32 { get { return 1; } }
+            }
+            """);
+        Assert.Contains(computed.Diagnostics, d => d.Code == "MH0168");
+
+        // Non-property declarations & accessors -> MH0168
+        var badTargets = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + "\n" + AbiPrelude + """
+            using Std;
+            public attribute Tag(label: Str&);
+
+            [field: Tag("type")]
+            public struct S
+            {
+                [field: Tag("plainField")]
+                public x: int32;
+
+                [field: Tag("method")]
+                public func M(this&) -> int32 { return 0; }
+
+                public P: int32
+                {
+                    [field: Tag("accessor")]
+                    get;
+                }
+            }
+
+            [field: Tag("global")]
+            public static g: int32 = 0;
+
+            [field: Tag("fn")]
+            public func Top() -> () {}
+            """);
+        Assert.True(badTargets.Diagnostics.Count(d => d.Code == "MH0168") >= 5,
+            string.Join("\n", badTargets.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
 
     [Fact]
@@ -272,5 +370,69 @@ public sealed class FinalFrontendFeaturesTests
                 Assert.Equal(baseline, snapshot);
             }
         }
+    }
+
+    [Fact]
+    public void OptionalModuleAndFileNames_NoSyntheticNames_AndGlobalHoverFormatting()
+    {
+        // 1. Default CompileSource has no fabricated filePath or moduleName
+        var selfContained = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + """
+            namespace Demo {
+                public struct Point { public x: int32; }
+                public func Origin() -> Point => new Point { x = 0 };
+            }
+            """);
+        Assert.DoesNotContain(selfContained.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Null(selfContained.ModuleName);
+        Assert.Null(selfContained.SyntaxTrees[0].FilePath);
+        Assert.Null(selfContained.SourcePath);
+
+        // Diagnostics on nameless source carry null SourcePath
+        var withErr = MahoCompiler.CompileSource(CompilerTestBed.FullPrelude + "\npublic func Bad() -> NoSuchType;\n");
+        Assert.Contains(withErr.Diagnostics, d => d.Severity == DiagnosticSeverity.Error && d.SourcePath is null);
+
+        // SemanticModel works cleanly without a file path
+        var selfModel = selfContained.GetSemanticModel(selfContained.SyntaxTrees[0]);
+        Assert.NotNull(selfModel);
+        var hoverOrigin = selfModel.GetHover(selfContained.SyntaxTrees[0].SourceText.Lines.Length - 2, 20);
+        Assert.NotNull(hoverOrigin);
+        Assert.DoesNotContain("::", hoverOrigin.DisplayString);
+
+        // 2. Unnamed referenced module omits Module:: in hover (renders Namespace.Symbol directly)
+        var unnamedDep = Compilation.FromSource(
+            CompilerTestBed.FullPrelude + """
+            namespace Shared {
+                public struct Token { public id: int32; }
+            }
+            """);
+        Assert.Null(unnamedDep.ModuleName);
+        var consumer = Compilation.FromSource(
+            """
+            using Shared;
+            public func Take(t: Token) -> Token => t;
+            """,
+            referencedCompilations: [unnamedDep]);
+        Assert.DoesNotContain(consumer.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        var consumerModel = consumer.GetSemanticModel(consumer.SyntaxTrees[0]);
+        Assert.NotNull(consumerModel);
+        var paramHover = consumerModel!.GetHover(2, 21);
+        Assert.NotNull(paramHover);
+        Assert.Contains("Shared.Token", paramHover.DisplayString);
+        Assert.DoesNotContain("::", paramHover.DisplayString);
+
+        // 3. AnalysisSession snippet uses null FilePath
+        var session = new AnalysisSession();
+        var snippet = session.AnalyzeSnippet("let x = 1 + 2;");
+        Assert.NotNull(snippet.SyntaxTree);
+        Assert.Null(snippet.SyntaxTree!.FilePath);
+
+        // 4. Lowering/loading unnamed module keeps ModuleDef.NameStr == 0 and round-trips ModuleName == null
+        var lowered = Lowerer.Lower(selfContained, EishoEmitOptions.AotJit);
+        var reader = new EishoReader(lowered.MetadataBytes);
+        Assert.Empty(reader.Validate());
+        Assert.Equal(0u, reader.ModuleDefs[0].NameStr);
+
+        var reloaded = Maho.Lowering.Metadata.MetadataLoader.BuildCompilation(reader);
+        Assert.Null(reloaded.ModuleName);
     }
 }

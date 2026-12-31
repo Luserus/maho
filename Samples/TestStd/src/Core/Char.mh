@@ -10,22 +10,22 @@ public struct Char : Equality<Bool, Char>,
               Comparable<Char>,
               ExplicitCast<UInt32>
 {
-    [IntrinsicFunction("Char.Equality(Char, Char)")]
+    [IntrinsicFunction("Char.Equality(Char)")]
     func Equality.Equality(this, rhs: Char) -> Bool;
 
-    [IntrinsicFunction("Char.Inequality(Char, Char)")]
+    [IntrinsicFunction("Char.Inequality(Char)")]
     func Inequality.Inequality(this, rhs: Char) -> Bool;
 
-    [IntrinsicFunction("Char.LessThan(Char, Char)")]
+    [IntrinsicFunction("Char.LessThan(Char)")]
     func LessThan.LessThan(this, rhs: Char) -> Bool;
 
-    [IntrinsicFunction("Char.LessThanOrEqual(Char, Char)")]
+    [IntrinsicFunction("Char.LessThanOrEqual(Char)")]
     func LessThanOrEqual.LessThanOrEqual(this, rhs: Char) -> Bool;
 
-    [IntrinsicFunction("Char.GreaterThan(Char, Char)")]
+    [IntrinsicFunction("Char.GreaterThan(Char)")]
     func GreaterThan.GreaterThan(this, rhs: Char) -> Bool;
 
-    [IntrinsicFunction("Char.GreaterThanOrEqual(Char, Char)")]
+    [IntrinsicFunction("Char.GreaterThanOrEqual(Char)")]
     func GreaterThanOrEqual.GreaterThanOrEqual(this, rhs: Char) -> Bool;
 
     [IntrinsicFunction("Char.Cast<UInt32>()")]

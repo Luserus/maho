@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using Maho.Resolution.Inference;
+using Maho.Diagnostics;
 using Maho.Syntax;
 
 namespace Maho.Resolution;
@@ -34,6 +37,15 @@ internal sealed partial class ExpressionResolutionPass
         if (opKind == OperatorKind.None)
             return TypeRef.Error;
 
+        var rawLhs = lhs;
+        var rawRhs = rhs;
+        bool hadDeferredOperand = inference.HasActiveState && !isFinalizingBodyInference && (rawLhs.IsTypeVar || rawRhs.IsTypeVar);
+        if (inference.HasActiveState)
+        {
+            lhs = inference.UnwrapLiteralTag(lhs);
+            rhs = inference.UnwrapLiteralTag(rhs);
+        }
+
         // 1. Uncollapsed literals on both sides:
         // Comparison operators evaluate to canonical bool; arithmetic preserves uncollapsed literal type
         if (lhs.IsLiteral && rhs.IsLiteral)
@@ -42,6 +54,19 @@ internal sealed partial class ExpressionResolutionPass
             var rLit = rhs.AsLiteral!;
             if (lLit.LiteralKind == rLit.LiteralKind)
             {
+                if (hadDeferredOperand)
+                {
+                    inference.AddDeferredObligation(new DeferredObligation(
+                        DeferredObligationKind.BinaryOperator,
+                        binary,
+                        rawLhs,
+                        rawRhs,
+                        scope,
+                        containingFunction,
+                        null,
+                        binary.OperatorToken.Span,
+                        binary.GetSource()));
+                }
                 if (opKind is OperatorKind.Equality or OperatorKind.Inequality or
                     OperatorKind.LessThan or OperatorKind.LessThanOrEqual or
                     OperatorKind.GreaterThan or OperatorKind.GreaterThanOrEqual)
@@ -53,11 +78,7 @@ internal sealed partial class ExpressionResolutionPass
             }
         }
 
-        // 2. Canonical bool operations (&&, ||)
-        if ((opKind == OperatorKind.LogicalAnd || opKind == OperatorKind.LogicalOr) && IsBool(lhs) && IsBool(rhs))
-            return boolType;
-
-        // 3. One literal operand and one concrete operand (e.g. 10 + myInt64 or myInt64 + 10)
+        // 2. One literal operand and one concrete operand (e.g. 10 + myInt64 or myInt64 + 10)
         // Collapses the literal operand directly to the operator parameter type without falling back to Int32
         if (lhs.IsLiteral && !rhs.IsLiteral && !rhs.IsUnresolved && !rhs.IsError)
         {
@@ -510,7 +531,7 @@ internal sealed partial class ExpressionResolutionPass
                     return TypeRef.Error;
                 }
 
-                if (TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, out var explicitMutAddr))
+                if (TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, isMutablePlace: true, out var explicitMutAddr))
                     return wasDyn ? TypeRef.Dyn(explicitMutAddr, isExplicitDyn: true) : explicitMutAddr;
 
                 context.Diagnostics.ReportUnaryTypeMismatch(
@@ -529,10 +550,10 @@ internal sealed partial class ExpressionResolutionPass
                 expectedExpressionTypes.TryGetValue(unary, out var expectedAddrType) &&
                 TypeRef.UnwrapDyn(expectedAddrType).SpecialType is ReferenceSemanticType { IsMutable: true } or PointerSemanticType { IsMutable: true } or AliasSemanticType { IsMutable: true, IsUnsafe: false };
 
-            if (isMutableBorrow && TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, out var mutAddrResult))
+            if (isMutableBorrow && TryResolveAddressOfOperator(OperatorKind.AddressOfMut, operand, unary, isMutablePlace: true, out var mutAddrResult))
                 return wasDyn ? TypeRef.Dyn(mutAddrResult, isExplicitDyn: true) : mutAddrResult;
 
-            if (TryResolveAddressOfOperator(OperatorKind.AddressOf, operand, unary, out var addrResult))
+            if (TryResolveAddressOfOperator(OperatorKind.AddressOf, operand, unary, isMutablePlace: false, out var addrResult))
                 return wasDyn ? TypeRef.Dyn(addrResult, isExplicitDyn: true) : addrResult;
 
             context.Diagnostics.ReportUnaryTypeMismatch(
@@ -548,15 +569,12 @@ internal sealed partial class ExpressionResolutionPass
 
         if (opKind == OperatorKind.Dereference)
         {
-            if (TypeRef.UnwrapDyn(operand).SpecialType is ManagedReferenceSemanticType derefMref)
-            {
-                var localAlias = TypeRef.Alias(derefMref.ElementType, isMutable: derefMref.IsMutable, isUnsafe: false);
-                return wasDyn ? TypeRef.Dyn(localAlias, isExplicitDyn: true) : localAlias;
-            }
-
             if (TryResolveUnaryOverload(OperatorKind.Dereference, operand, unary, out var derefResult) ||
                 TryResolveUnaryOperatorViaConformances(OperatorKind.Dereference, operand, unary, out derefResult))
             {
+                if (derefResult.IsError)
+                    return TypeRef.Error;
+
                 var unwrappedDeref = TypeRef.UnwrapDyn(derefResult).SpecialType;
                 if (unwrappedDeref is ReferenceSemanticType derefRef)
                 {
@@ -568,27 +586,29 @@ internal sealed partial class ExpressionResolutionPass
                     var unsafeAlias = TypeRef.Alias(derefPtr.ElementType, isMutable: derefPtr.IsMutable, isUnsafe: true);
                     return derefResult.SpecialType is DynSemanticType || wasDyn ? TypeRef.Dyn(unsafeAlias, isExplicitDyn: true) : unsafeAlias;
                 }
+                if (unwrappedDeref is ManagedReferenceSemanticType derefMref)
+                {
+                    var managedAlias = TypeRef.Alias(derefMref.ElementType, isMutable: derefMref.IsMutable, isUnsafe: false);
+                    return derefResult.SpecialType is DynSemanticType || wasDyn ? TypeRef.Dyn(managedAlias, isExplicitDyn: true) : managedAlias;
+                }
                 return wasDyn ? TypeRef.Dyn(derefResult, isExplicitDyn: true) : derefResult;
             }
 
-            if (operand.SpecialType is ReferenceSemanticType refType)
+            if (!operand.IsUnresolved && !operand.IsError && !operand.IsInferred)
             {
-                var alias = TypeRef.Alias(refType.ElementType, isMutable: refType.IsMutable, lifetime: refType.Lifetime);
-                return wasDyn ? TypeRef.Dyn(alias, isExplicitDyn: true) : alias;
-            }
-            if (operand.SpecialType is PointerSemanticType ptrType)
-            {
-                var alias = TypeRef.Alias(ptrType.ElementType, isMutable: ptrType.IsMutable, isUnsafe: true);
-                return wasDyn ? TypeRef.Dyn(alias, isExplicitDyn: true) : alias;
+                context.Diagnostics.ReportUnaryTypeMismatch(
+                    unary.OperatorToken.Span,
+                    unary.OperatorToken.Value,
+                    unary.Operand.GetSpan() ?? default,
+                    operand.ToQualifiedString(context),
+                    operandLabel: operand.ToLabelString(context, scope),
+                    opName: KnownIntrinsics.GetOperatorName(OperatorKind.Dereference),
+                    source: unary.GetSource());
             }
             return TypeRef.Error;
         }
 
-        // 2. Canonical bool negation
-        if (opKind == OperatorKind.LogicalNot && IsBool(operand))
-            return boolType;
-
-        // 4. Uncollapsed literal unary (e.g. -10 maintains uncollapsed Int literal)
+        // 2. Uncollapsed literal unary (e.g. -10 maintains uncollapsed Int literal)
         if (operand.IsLiteral)
             return operand;
 
@@ -675,7 +695,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="syntax">The syntax node to bind in the resolution tree if matched.</param>
     /// <param name="result">The return type of the matching unary operator method.</param>
     /// <returns><see langword="true"/> if a matching unary operator was found; otherwise <see langword="false"/>.</returns>
-    private bool TryResolveAddressOfOperator(OperatorKind addrKind, TypeRef operand, UnaryExpression unary, out TypeRef result)
+    private bool TryResolveAddressOfOperator(OperatorKind addrKind, TypeRef operand, UnaryExpression unary, bool isMutablePlace, out TypeRef result)
     {
         if (DeclarationResolutionPass.IsManagedType(context, operand) || IsPlaceRootManaged(unary.Operand))
         {
@@ -683,14 +703,8 @@ internal sealed partial class ExpressionResolutionPass
             return false;
         }
 
-        if (operand.SpecialType is PackIndexSemanticType)
-        {
-            result = TypeRef.Reference(operand, isMutable: addrKind == OperatorKind.AddressOfMut);
-            return true;
-        }
-
-        if (TryResolveUnaryOverload(addrKind, operand, unary, out result, allowImplicitValueReceiver: true) ||
-            TryResolveUnaryOperatorViaConformances(addrKind, operand, unary, out result, allowImplicitValueReceiver: true))
+        if (TryResolveUnaryOverload(addrKind, operand, unary, out result, allowImplicitValueReceiver: false, isWritablePlace: isMutablePlace) ||
+            TryResolveUnaryOperatorViaConformances(addrKind, operand, unary, out result, allowImplicitValueReceiver: isMutablePlace))
         {
             if (result.SpecialType is ReferenceSemanticType rf && rf.Lifetime.Kind == LifetimeKind.Elided)
                 result = TypeRef.Reference(rf.ElementType, isMutable: rf.IsMutable, lifetime: LifetimeRef.None);
@@ -707,14 +721,16 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="operand">The operand semantic type.</param>
     /// <param name="syntax">The syntax node at which to record the matched operator reference.</param>
     /// <param name="result">Receives the instantiated return type of the matched operator.</param>
-    /// <param name="allowImplicitValueReceiver">Whether mutable-receiver and extension value-receiver checks may be relaxed (e.g. for address-of).</param>
+    /// <param name="allowImplicitValueReceiver">Whether extension value-receiver checks may be relaxed.</param>
+    /// <param name="isWritablePlace">Whether the caller has already proven the operand expression is a writable place.</param>
     /// <returns><see langword="true"/> if a matching unary operator overload was found; otherwise <see langword="false"/>.</returns>
     private bool TryResolveUnaryOverload(
         OperatorKind kind,
         TypeRef operand,
         SyntaxNode syntax,
         out TypeRef result,
-        bool allowImplicitValueReceiver = false)
+        bool allowImplicitValueReceiver = false,
+        bool isWritablePlace = false)
     {
         result = TypeRef.Unresolved;
 
@@ -726,14 +742,21 @@ internal sealed partial class ExpressionResolutionPass
         if (candidateScopes.Count == 0)
             return false;
 
-        foreach (var candidate in candidates)
-        {
-            var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
-            if (ifaceSym is null)
-                continue;
+        var matches = new List<(SymbolHandle MethodH, FunctionSymbol Method, OperatorCandidateScope Scope, TypeRef ReturnType)>();
+        SpecificityTier bestTier = (SpecificityTier)255;
 
-            foreach (var candidateScope in candidateScopes)
+        foreach (var candidateScope in candidateScopes)
+        {
+            var tier = GetCandidateSpecificityTier(candidateScope.Owner);
+            if (matches.Count > 0 && tier > bestTier)
+                break;
+
+            foreach (var candidate in candidates)
             {
+                var ifaceSym = context.GetTypeSymbol(candidate.TraitHandle);
+                if (ifaceSym is null)
+                    continue;
+
                 foreach (var (methodH, sym) in candidateScope.Scope.Symbols)
                 {
                     if (sym is not FunctionSymbol method ||
@@ -745,16 +768,16 @@ internal sealed partial class ExpressionResolutionPass
                     // Check if instance method on receiver or static unary accepting operand
                     if (method.Parameters.Count == 0)
                     {
-                        context.ResolvedTree.AddReference(syntax, methodH);
-                        result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
-                        return true;
+                        var ret = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
+                        matches.Add((methodH, method, candidateScope, ret));
+                        bestTier = tier;
                     }
                     else if (method.Parameters.Count == 1 && context.GetParameterSymbol(method.Parameters[0]) is { } p)
                     {
                         if (p.Syntax?.Declarator.IsReceiver == true)
                         {
                             bool requiresMut = IsMutableReceiverKind(p.Syntax.Declarator.ReceiverKind);
-                            if (requiresMut && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
+                            if (requiresMut && !isWritablePlace && !allowImplicitValueReceiver && !IsOperandMutableForReceiver(operand))
                                 continue;
 
                             if (p.Syntax.Declarator.ReceiverKind == ReceiverKind.Value &&
@@ -765,19 +788,46 @@ internal sealed partial class ExpressionResolutionPass
                                 continue;
                             }
 
-                            context.ResolvedTree.AddReference(syntax, methodH);
-                            result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
-                            return true;
+                            var ret = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
+                            matches.Add((methodH, method, candidateScope, ret));
+                            bestTier = tier;
                         }
                         else if (SubstituteIfNeeded(p.Type, candidateScope.TypeArgs).IsAssignableFrom(operand, context))
                         {
-                            context.ResolvedTree.AddReference(syntax, methodH);
-                            result = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
-                            return true;
+                            var ret = SubstituteIfNeeded(method.ReturnType, candidateScope.TypeArgs);
+                            matches.Add((methodH, method, candidateScope, ret));
+                            bestTier = tier;
                         }
                     }
                 }
             }
+        }
+
+        if (matches.Count > 0)
+        {
+            var winner = matches[0];
+            if (matches.Count > 1 && bestTier == SpecificityTier.BlanketGenericExtension)
+            {
+                var bestBlankets = FilterUndominatedBlankets(
+                    context,
+                    matches,
+                    static m => m.Scope.Owner as ExtensionSymbol);
+                if (bestBlankets.Count > 1)
+                {
+                    context.Diagnostics.ReportAmbiguousExtensionMethod(
+                        syntax.GetSpan() ?? default,
+                        KnownIntrinsics.GetOperatorName(kind),
+                        syntax.GetSource(),
+                        bestBlankets.Select(b => new AmbiguityCandidate(b.Scope.Owner.Name.Text, b.Method.Syntax?.GetSpan() ?? default, b.Method.Syntax?.GetSource())).Distinct().ToList());
+                    result = TypeRef.Error;
+                    return true;
+                }
+                winner = bestBlankets[0];
+            }
+
+            context.ResolvedTree.AddReference(syntax, winner.MethodH);
+            result = winner.ReturnType;
+            return true;
         }
 
         return false;
@@ -887,6 +937,39 @@ internal sealed partial class ExpressionResolutionPass
                 unionConstructType = context.GetExpressionType(lhsUnionMae.Expression) ?? TypeRef.Unresolved;
                 if (unionConstructType.IsUnresolved && context.ResolvedTree.TryGetReference(lhsUnionMae.Expression, out var fallbackUnionH))
                     unionConstructType = TypeRef.Resolved(fallbackUnionH);
+            }
+
+            // 2a-inf. Unified Phase 1 inference: if either side contains a TypeVar, unify instead of eager defaulting.
+            if (InferenceContext.ContainsTypeVar(targetType) || InferenceContext.ContainsTypeVar(rhs))
+            {
+                LocalVariableSymbol? lhsLocalHint = null;
+                if (context.ResolvedTree.TryGetReference(assignment.LhsExpression, out var lhsSymH) &&
+                    context.GetSymbol(lhsSymH) is LocalVariableSymbol lhsLocalSym)
+                {
+                    lhsLocalHint = lhsLocalSym;
+                }
+
+                if (!TryUnifyInference(targetType, rhs, assignment.EqualsOperator.Span, assignment.GetSource(), scope, lhsLocalHint))
+                    return TypeRef.Error;
+
+                if (rhs.IsLiteral)
+                {
+                    inference.AddDeferredObligation(new DeferredObligation(
+                        DeferredObligationKind.LiteralExprCollapse,
+                        assignment.RhsExpression,
+                        targetType,
+                        rhs,
+                        scope,
+                        containingFunction,
+                        lhsLocalHint,
+                        assignment.EqualsOperator.Span,
+                        assignment.GetSource()));
+                }
+
+                var unified = inference.ResolveShallow(targetType);
+                if (lhsLocalHint is not null && !unified.IsTypeVar && !InferenceContext.ContainsTypeVar(unified))
+                    lhsLocalHint.Type = unified;
+                return unionConstructType != default ? unionConstructType : unified;
             }
 
             // 2a. If LHS is an unconstrained literal (e.g. let mut x = 100; x = Some();), collapse LHS to RHS type if compatible
@@ -1669,6 +1752,132 @@ internal sealed partial class ExpressionResolutionPass
         expr is CallExpression or ConstructorCallExpression or ObjectInitializerExpression
             or BinaryExpression or UnaryExpression or AsExpression or MatchExpression;
 
+    internal enum SpecificityTier : byte
+    {
+        DirectType = 0,
+        ConcreteExtension = 1,
+        SpecializedGenericExtension = 2,
+        BlanketGenericExtension = 3
+    }
+
+    internal static SpecificityTier GetCandidateSpecificityTier(Symbol owner)
+    {
+        if (owner is not ExtensionSymbol ext)
+            return SpecificityTier.DirectType;
+
+        var target = ext.TargetTypeRef;
+        if (ext.GenericParameters.Count == 0 && target.Handle is not { Kind: SymbolKind.GenericParameter })
+            return SpecificityTier.ConcreteExtension;
+
+        if (target.Handle is { Kind: SymbolKind.GenericParameter } && target.SpecialType is null)
+            return SpecificityTier.BlanketGenericExtension;
+
+        return SpecificityTier.SpecializedGenericExtension;
+    }
+
+    /// <summary>
+    /// Compares two blanket extensions by strict-subset constraint subsumption.
+    /// Returns -1 if <paramref name="a"/> strictly subsumes <paramref name="b"/> (more specific, wins),
+    /// +1 if <paramref name="b"/> strictly subsumes <paramref name="a"/>,
+    /// or 0 if equal or incomparable.
+    /// </summary>
+    internal static int CompareBlanketSubsumption(ResolutionContext context, ExtensionSymbol a, ExtensionSymbol b)
+    {
+        bool aImpliesB = BlanketConstraintsImply(context, a, b);
+        bool bImpliesA = BlanketConstraintsImply(context, b, a);
+        if (aImpliesB && !bImpliesA) return -1;
+        if (bImpliesA && !aImpliesB) return 1;
+        return 0;
+    }
+
+    private static bool BlanketConstraintsImply(ResolutionContext context, ExtensionSymbol stricter, ExtensionSymbol broader)
+    {
+        var broaderConstraints = GetBlanketTargetConstraints(context, broader);
+        var stricterConstraints = GetBlanketTargetConstraints(context, stricter);
+        if (broaderConstraints.Count == 0)
+            return true;
+
+        foreach (var bc in broaderConstraints)
+        {
+            if (!IsConstraintImpliedBySet(context, bc, stricterConstraints))
+                return false;
+        }
+        return true;
+    }
+
+    private static List<TypeRef> GetBlanketTargetConstraints(ResolutionContext context, ExtensionSymbol ext)
+    {
+        var list = new List<TypeRef>();
+        if (ext.TargetTypeRef.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
+            context.GetGenericParameterSymbol(gpH) is { } gpSym)
+        {
+            foreach (var c in gpSym.Constraints)
+            {
+                if (c.IsResolved || c.IsSpecial)
+                    list.Add(c);
+            }
+        }
+        return list;
+    }
+
+    private static bool IsConstraintImpliedBySet(ResolutionContext context, TypeRef required, List<TypeRef> available)
+    {
+        if (required.Handle is not { } reqH)
+            return false;
+        var uReq = context.UnwrapAlias(reqH);
+        foreach (var avail in available)
+        {
+            if (avail.Handle is not { } avH)
+                continue;
+            var uAv = context.UnwrapAlias(avH);
+            if (uAv == uReq || TypeRef.IsSubtypeOf(uAv, uReq, context))
+                return true;
+        }
+        return false;
+    }
+
+    internal static List<T> FilterUndominatedBlankets<T>(
+        ResolutionContext context,
+        IReadOnlyList<T> items,
+        Func<T, ExtensionSymbol?> getExt)
+    {
+        if (items.Count <= 1)
+            return [.. items];
+
+        var result = new List<T>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var extI = getExt(items[i]);
+            bool dominated = false;
+            if (extI is not null)
+            {
+                for (int j = 0; j < items.Count; j++)
+                {
+                    if (i == j) continue;
+                    var extJ = getExt(items[j]);
+                    if (extJ is not null && CompareBlanketSubsumption(context, extJ, extI) < 0)
+                    {
+                        dominated = true;
+                        break;
+                    }
+                }
+            }
+            if (!dominated)
+                result.Add(items[i]);
+        }
+        return result;
+    }
+
+    internal static int CompareExtensionSpecificity(ResolutionContext context, ExtensionSymbol a, ExtensionSymbol b)
+    {
+        int tierCmp = GetCandidateSpecificityTier(a).CompareTo(GetCandidateSpecificityTier(b));
+        if (tierCmp != 0)
+            return tierCmp;
+        if (GetCandidateSpecificityTier(a) == SpecificityTier.BlanketGenericExtension)
+            return CompareBlanketSubsumption(context, a, b);
+        return 0;
+    }
+
     private sealed record OperatorCandidateScope(
         Symbol Owner,
         Scope Scope,
@@ -1676,7 +1885,8 @@ internal sealed partial class ExpressionResolutionPass
         Dictionary<SymbolHandle, TypeRef>? TypeArgs);
 
     /// <summary>
-    /// Collects the direct type scope and matching visible extension scopes for operator overload lookup.
+    /// Collects the direct type scope and matching visible extension scopes ordered by specificity tier
+    /// (direct type &gt; concrete extension &gt; specialized generic extension &gt; blanket generic extension).
     /// </summary>
     private IEnumerable<OperatorCandidateScope> GetOperatorCandidateScopes(TypeRef operand)
     {
@@ -1692,6 +1902,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         var extCandidates = GetCandidateExtensionsForTarget(unwrappedHandle);
+        List<(ExtensionSymbol Ext, OperatorCandidateScope Scope)>? matchedExts = null;
         for (int i = 0; i < extCandidates.Count; i++)
         {
             var ext = extCandidates[i];
@@ -1702,8 +1913,17 @@ internal sealed partial class ExpressionResolutionPass
             if (TryUnifyExtensionTarget(ext.TargetTypeRef, concreteOperand, ext.GenericParameters, scratchExtSubs))
             {
                 var subs = scratchExtSubs.Count > 0 ? new Dictionary<SymbolHandle, TypeRef>(scratchExtSubs) : null;
-                yield return new OperatorCandidateScope(ext, ext.Scope, ext.BaseTraits, subs);
+                matchedExts ??= new List<(ExtensionSymbol, OperatorCandidateScope)>(4);
+                matchedExts.Add((ext, new OperatorCandidateScope(ext, ext.Scope, ext.BaseTraits, subs)));
             }
+        }
+
+        if (matchedExts is not null)
+        {
+            if (matchedExts.Count > 1)
+                matchedExts.Sort((a, b) => CompareExtensionSpecificity(context, a.Ext, b.Ext));
+            for (int i = 0; i < matchedExts.Count; i++)
+                yield return matchedExts[i].Scope;
         }
     }
 
@@ -1842,6 +2062,18 @@ internal sealed partial class ExpressionResolutionPass
                 if (context.DiscoveredIntrinsics.TryGet(req, out var ptrH))
                     opHandle = context.UnwrapAlias(ptrH);
             }
+            else if (concreteOperand.SpecialType is ManagedReferenceSemanticType mrefSem)
+            {
+                string req = mrefSem.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference;
+                if (context.DiscoveredIntrinsics.TryGet(req, out var mrefH))
+                    opHandle = context.UnwrapAlias(mrefH);
+            }
+            else if (concreteOperand.SpecialType is PackIndexSemanticType &&
+                     !DeclarationResolutionPass.IsManagedType(context, concreteOperand) &&
+                     context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var packStructH))
+            {
+                opHandle = context.UnwrapAlias(packStructH);
+            }
             else if (concreteOperand.Kind == TypeRefKind.Optional && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var hOpt))
                 opHandle = context.UnwrapAlias(hOpt);
             else if (concreteOperand.Kind == TypeRefKind.Array && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Array, out var hArr))
@@ -1877,6 +2109,8 @@ internal sealed partial class ExpressionResolutionPass
                     specialTypeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = refSem2.ElementType };
                 else if (concreteOperand.SpecialType is PointerSemanticType ptrSem2)
                     specialTypeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = ptrSem2.ElementType };
+                else if (concreteOperand.SpecialType is ManagedReferenceSemanticType mrefSem2)
+                    specialTypeArgs = new Dictionary<SymbolHandle, TypeRef> { [ts.GenericParameters[0]] = mrefSem2.ElementType };
             }
             else if (concreteOperand.SpecialType is FunctionSemanticType fnSem && ts.GenericParameters.Count >= 1)
             {

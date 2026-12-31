@@ -12,7 +12,7 @@ public sealed class WorkspaceBuildTests
         string wsDsl = """
             Name : "TestWorkspace";
             Members : [
-                "src/Core/Core.mhpr",
+                "src/Core/Core.mrpr",
                 "src/Cli",
                 "samples/*"
             ];
@@ -32,7 +32,7 @@ public sealed class WorkspaceBuildTests
 
         Assert.Equal("TestWorkspace", config.Name);
         Assert.Equal(3, config.Members.Length);
-        Assert.Equal("src/Core/Core.mhpr", config.Members[0]);
+        Assert.Equal("src/Core/Core.mrpr", config.Members[0]);
         Assert.Equal("src/Cli", config.Members[1]);
         Assert.Equal("samples/*", config.Members[2]);
         Assert.Single(config.Default);
@@ -86,12 +86,12 @@ public sealed class WorkspaceBuildTests
         {
             string proj1Dir = Path.Combine(tempDir, "src", "Core");
             Directory.CreateDirectory(proj1Dir);
-            File.WriteAllText(Path.Combine(proj1Dir, "Core.mhpr"), "EntryFile : \"Core.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(proj1Dir, "Core.mrpr"), "EntryFile : \"Core.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(proj1Dir, "Core.mh"), "public struct CoreService;");
 
             string proj2Dir = Path.Combine(tempDir, "src", "App");
             Directory.CreateDirectory(proj2Dir);
-            File.WriteAllText(Path.Combine(proj2Dir, "App.mhpr"), "EntryFile : \"Main.mh\";\nProjectsReferenced : [ \"../Core/Core.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(proj2Dir, "App.mrpr"), "EntryFile : \"Main.mh\";\nProjectsReferenced : [ \"../Core/Core.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(proj2Dir, "Main.mh"), "public struct AppWidget;");
 
             string wsFile = Path.Combine(tempDir, "Maho.mrws");
@@ -99,7 +99,7 @@ public sealed class WorkspaceBuildTests
                 Name : "MySuite";
                 Members : [
                     "src/Core",
-                    "src/App/App.mhpr"
+                    "src/App/App.mrpr"
                 ];
                 Default : [ "App" ];
                 """);
@@ -130,7 +130,7 @@ public sealed class WorkspaceBuildTests
             string subDir = Path.Combine(tempDir, "sub");
             string subProjDir = Path.Combine(subDir, "SubLib");
             Directory.CreateDirectory(subProjDir);
-            File.WriteAllText(Path.Combine(subProjDir, "SubLib.mhpr"), "EntryFile : \"Lib.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(subProjDir, "SubLib.mrpr"), "EntryFile : \"Lib.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(subProjDir, "Lib.mh"), "public struct SubLibItem;");
 
             string subWsFile = Path.Combine(subDir, "Sub.mrws");
@@ -142,7 +142,7 @@ public sealed class WorkspaceBuildTests
             // Root project in root/
             string rootProjDir = Path.Combine(tempDir, "RootApp");
             Directory.CreateDirectory(rootProjDir);
-            File.WriteAllText(Path.Combine(rootProjDir, "RootApp.mhpr"), "EntryFile : \"Root.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(rootProjDir, "RootApp.mrpr"), "EntryFile : \"Root.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(rootProjDir, "Root.mh"), "public struct RootAppItem;");
 
             // Root workspace referencing sub/Sub.mrws
@@ -215,13 +215,13 @@ public sealed class WorkspaceBuildTests
             Directory.CreateDirectory(dirB);
             Directory.CreateDirectory(dirC);
 
-            File.WriteAllText(Path.Combine(dirA, "A.mhpr"), "EntryFile : \"A.mh\";\n");
+            File.WriteAllText(Path.Combine(dirA, "A.mrpr"), "EntryFile : \"A.mh\";\n");
             File.WriteAllText(Path.Combine(dirA, "A.mh"), "public struct A;");
 
-            File.WriteAllText(Path.Combine(dirB, "B.mhpr"), "EntryFile : \"B.mh\";\nProjectsReferenced : [ \"../A/A.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(dirB, "B.mrpr"), "EntryFile : \"B.mh\";\nProjectsReferenced : [ \"../A/A.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(dirB, "B.mh"), "public struct B;");
 
-            File.WriteAllText(Path.Combine(dirC, "C.mhpr"), "EntryFile : \"C.mh\";\nProjectsReferenced : [ \"../B/B.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(dirC, "C.mrpr"), "EntryFile : \"C.mh\";\nProjectsReferenced : [ \"../B/B.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(dirC, "C.mh"), "public struct C;");
 
             string wsFile = Path.Combine(tempDir, "Workspace.mrws");
@@ -263,10 +263,10 @@ public sealed class WorkspaceBuildTests
             Directory.CreateDirectory(dirP1);
             Directory.CreateDirectory(dirP2);
 
-            File.WriteAllText(Path.Combine(dirP1, "P1.mhpr"), "EntryFile : \"P1.mh\";\nProjectsReferenced : [ \"../P2/P2.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(dirP1, "P1.mrpr"), "EntryFile : \"P1.mh\";\nProjectsReferenced : [ \"../P2/P2.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(dirP1, "P1.mh"), "public struct P1;");
 
-            File.WriteAllText(Path.Combine(dirP2, "P2.mhpr"), "EntryFile : \"P2.mh\";\nProjectsReferenced : [ \"../P1/P1.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(dirP2, "P2.mrpr"), "EntryFile : \"P2.mh\";\nProjectsReferenced : [ \"../P1/P1.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(dirP2, "P2.mh"), "public struct P2;");
 
             string wsFile = Path.Combine(tempDir, "Workspace.mrws");
@@ -298,19 +298,19 @@ public sealed class WorkspaceBuildTests
             // Project Lib
             string libDir = Path.Combine(tempDir, "Lib");
             Directory.CreateDirectory(libDir);
-            File.WriteAllText(Path.Combine(libDir, "Lib.mhpr"), "EntryFile : \"Lib.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(libDir, "Lib.mrpr"), "EntryFile : \"Lib.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(libDir, "Lib.mh"), "public struct CoreLib;");
 
             // Project App referencing Lib
             string appDir = Path.Combine(tempDir, "App");
             Directory.CreateDirectory(appDir);
-            File.WriteAllText(Path.Combine(appDir, "App.mhpr"), "EntryFile : \"App.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../Lib/Lib.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(appDir, "App.mrpr"), "EntryFile : \"App.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../Lib/Lib.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(appDir, "App.mh"), "public struct AppMain;");
 
             // Project Extra (independent)
             string extraDir = Path.Combine(tempDir, "Extra");
             Directory.CreateDirectory(extraDir);
-            File.WriteAllText(Path.Combine(extraDir, "Extra.mhpr"), "EntryFile : \"Extra.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(extraDir, "Extra.mrpr"), "EntryFile : \"Extra.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(extraDir, "Extra.mh"), "public struct ExtraMain;");
 
             string wsFile = Path.Combine(tempDir, "MahoSuite.mrws");
@@ -372,12 +372,12 @@ public sealed class WorkspaceBuildTests
 
             string p1Dir = Path.Combine(tempDir, "P1");
             Directory.CreateDirectory(p1Dir);
-            File.WriteAllText(Path.Combine(p1Dir, "P1.mhpr"), "EntryFile : \"P1.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(p1Dir, "P1.mrpr"), "EntryFile : \"P1.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(p1Dir, "P1.mh"), "public struct P1;");
 
             string p2Dir = Path.Combine(tempDir, "P2");
             Directory.CreateDirectory(p2Dir);
-            File.WriteAllText(Path.Combine(p2Dir, "P2.mhpr"), "EntryFile : \"P2.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(p2Dir, "P2.mrpr"), "EntryFile : \"P2.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(p2Dir, "P2.mh"), "public struct P2;");
 
             string wsFile = Path.Combine(tempDir, "Suite.mrws");
@@ -422,7 +422,7 @@ public sealed class WorkspaceBuildTests
         {
             string projDir = Path.Combine(tempDir, "ProjA");
             Directory.CreateDirectory(projDir);
-            File.WriteAllText(Path.Combine(projDir, "ProjA.mhpr"), "EntryFile : \"A.mh\";\n");
+            File.WriteAllText(Path.Combine(projDir, "ProjA.mrpr"), "EntryFile : \"A.mh\";\n");
             File.WriteAllText(Path.Combine(projDir, "A.mh"), "public struct A;");
 
             // Create fake build directories
@@ -466,13 +466,13 @@ public sealed class WorkspaceBuildTests
             // BadLib has syntax/type error
             string badDir = Path.Combine(tempDir, "BadLib");
             Directory.CreateDirectory(badDir);
-            File.WriteAllText(Path.Combine(badDir, "BadLib.mhpr"), "EntryFile : \"Bad.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(badDir, "BadLib.mrpr"), "EntryFile : \"Bad.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(badDir, "Bad.mh"), "public struct Bad { invalid syntax ??? }");
 
             // GoodApp depends on BadLib
             string goodDir = Path.Combine(tempDir, "GoodApp");
             Directory.CreateDirectory(goodDir);
-            File.WriteAllText(Path.Combine(goodDir, "GoodApp.mhpr"), "EntryFile : \"Good.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../BadLib/BadLib.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(goodDir, "GoodApp.mrpr"), "EntryFile : \"Good.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../BadLib/BadLib.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(goodDir, "Good.mh"), "public struct GoodWidget;");
 
             string wsFile = Path.Combine(tempDir, "Maho.mrws");
@@ -511,7 +511,7 @@ public sealed class WorkspaceBuildTests
 
             // Verify diagnostics block displayed at the end with project path
             Assert.Contains("compiler errors in '", errOutput);
-            Assert.Contains("BadLib.mhpr", errOutput);
+            Assert.Contains("BadLib.mrpr", errOutput);
         }
         finally
         {
@@ -533,17 +533,17 @@ public sealed class WorkspaceBuildTests
 
             string aDir = Path.Combine(tempDir, "A");
             Directory.CreateDirectory(aDir);
-            File.WriteAllText(Path.Combine(aDir, "A.mhpr"), "EntryFile : \"A.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(aDir, "A.mrpr"), "EntryFile : \"A.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(aDir, "A.mh"), "public struct A;");
 
             string bDir = Path.Combine(tempDir, "B");
             Directory.CreateDirectory(bDir);
-            File.WriteAllText(Path.Combine(bDir, "B.mhpr"), "EntryFile : \"B.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../A/A.mhpr\" ];\n");
+            File.WriteAllText(Path.Combine(bDir, "B.mrpr"), "EntryFile : \"B.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../A/A.mrpr\" ];\n");
             File.WriteAllText(Path.Combine(bDir, "B.mh"), "public struct B;");
 
             string cDir = Path.Combine(tempDir, "C");
             Directory.CreateDirectory(cDir);
-            File.WriteAllText(Path.Combine(cDir, "C.mhpr"), "EntryFile : \"C.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(cDir, "C.mrpr"), "EntryFile : \"C.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(cDir, "C.mh"), "public struct C;");
 
             string wsFile = Path.Combine(tempDir, "Workspace.mrws");
@@ -592,12 +592,12 @@ public sealed class WorkspaceBuildTests
 
             string p1Dir = Path.Combine(tempDir, "P1");
             Directory.CreateDirectory(p1Dir);
-            File.WriteAllText(Path.Combine(p1Dir, "P1.mhpr"), "EntryFile : \"P1.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(p1Dir, "P1.mrpr"), "EntryFile : \"P1.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(p1Dir, "P1.mh"), "public struct P1;");
 
             string p2Dir = Path.Combine(tempDir, "P2");
             Directory.CreateDirectory(p2Dir);
-            File.WriteAllText(Path.Combine(p2Dir, "P2.mhpr"), "EntryFile : \"P2.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(p2Dir, "P2.mrpr"), "EntryFile : \"P2.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(p2Dir, "P2.mh"), "public struct P2;");
 
             string wsFile = Path.Combine(tempDir, "Workspace.mrws");
@@ -641,12 +641,12 @@ public sealed class WorkspaceBuildTests
         {
             string p1Dir = Path.Combine(tempDir, "P1");
             Directory.CreateDirectory(p1Dir);
-            File.WriteAllText(Path.Combine(p1Dir, "P1.mhpr"), "EntryFile : \"P1.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(p1Dir, "P1.mrpr"), "EntryFile : \"P1.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(p1Dir, "P1.mh"), "public struct P1;");
 
             string p2Dir = Path.Combine(tempDir, "P2");
             Directory.CreateDirectory(p2Dir);
-            File.WriteAllText(Path.Combine(p2Dir, "P2.mhpr"), "EntryFile : \"P2.mh\";\nImplicitTopLevel : true;\n");
+            File.WriteAllText(Path.Combine(p2Dir, "P2.mrpr"), "EntryFile : \"P2.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(p2Dir, "P2.mh"), "public struct P2;");
 
             string wsFile = Path.Combine(tempDir, "Workspace.mrws");
@@ -679,7 +679,6 @@ public sealed class WorkspaceBuildTests
             Version: "1.2.0"
             ToolchainVersion: "0.2"
             OutputType: bin
-            ModuleName: "CliApp"
             ArtifactName: "cli-app"
             EntryFile: "src/Main.mh"
             ImplicitTopLevel: true
@@ -688,8 +687,8 @@ public sealed class WorkspaceBuildTests
             Optimization: "O2"
             BinDirectory: "../../bin"
             References: [
-                "../Log/Log.mhpr",
-                { Path: "../Core/Core.mhpr", Alias: "Core", Export: true }
+                "../Log/Log.mrpr",
+                { Path: "../Core/Core.mrpr", Alias: "Core", Export: true }
             ]
             GlobalAliases: {
                 Int: "Std.Int32"
@@ -713,12 +712,12 @@ public sealed class WorkspaceBuildTests
         Assert.Equal("O2", cfg.Optimization);
         Assert.Equal("../../bin", cfg.BinDirectory);
         Assert.Equal(2, cfg.References.Length);
-        Assert.Equal("../Log/Log.mhpr", cfg.References[0].Path);
+        Assert.Equal("../Log/Log.mrpr", cfg.References[0].Path);
         Assert.Null(cfg.References[0].Alias);
-        Assert.Equal("../Core/Core.mhpr", cfg.References[1].Path);
+        Assert.Equal("../Core/Core.mrpr", cfg.References[1].Path);
         Assert.Equal("Core", cfg.References[1].Alias);
         Assert.True(cfg.References[1].Export);
-        Assert.Equal(["../Log/Log.mhpr", "Core=../Core/Core.mhpr"], cfg.ProjectsReferenced);
+        Assert.Equal(["../Log/Log.mrpr", "Core=../Core/Core.mrpr"], cfg.ProjectsReferenced);
         Assert.Equal(["CLI", "RELEASE"], cfg.Defines);
         Assert.Equal(["--diagnostic-paths=project"], cfg.CompilerArgs);
         Assert.NotNull(cfg.Sources);
@@ -739,7 +738,7 @@ public sealed class WorkspaceBuildTests
             Directory.CreateDirectory(subProjDir);
 
             // Inner project explicitly sets GlobalUnsafeEnabled: false overriding outer Shared: true, and inherits Version/ToolchainVersion/BinDirectory
-            File.WriteAllText(Path.Combine(subProjDir, "SubLib.mhpr"), """
+            File.WriteAllText(Path.Combine(subProjDir, "SubLib.mrpr"), """
                 OutputType: lib
                 GlobalUnsafeEnabled: false
                 EntryFile: "Lib.mh"
@@ -817,7 +816,7 @@ public sealed class WorkspaceBuildTests
             string subDir = Path.Combine(tempDir, "sub");
             string subLibDir = Path.Combine(subDir, "SubLib");
             Directory.CreateDirectory(subLibDir);
-            File.WriteAllText(Path.Combine(subLibDir, "SubLib.mhpr"), "OutputType: lib\nEntryFile: \"Lib.mh\"\nImplicitTopLevel: true\n");
+            File.WriteAllText(Path.Combine(subLibDir, "SubLib.mrpr"), "OutputType: lib\nEntryFile: \"Lib.mh\"\nImplicitTopLevel: true\n");
             File.WriteAllText(Path.Combine(subLibDir, "Lib.mh"), "public struct SubWidget;");
             File.WriteAllText(Path.Combine(subDir, "Sub.mrws"), """
                 Name: "SubTools"
@@ -827,12 +826,12 @@ public sealed class WorkspaceBuildTests
 
             string appDir = Path.Combine(tempDir, "App");
             Directory.CreateDirectory(appDir);
-            File.WriteAllText(Path.Combine(appDir, "App.mhpr"), """
+            File.WriteAllText(Path.Combine(appDir, "App.mrpr"), """
                 OutputType: bin
                 EntryFile: "App.mh"
                 ImplicitTopLevel: true
                 References: [
-                    { Path: "../sub/SubLib/SubLib.mhpr", Alias: "SubLib" }
+                    { Path: "../sub/SubLib/SubLib.mrpr", Alias: "SubLib" }
                 ]
                 """);
             File.WriteAllText(Path.Combine(appDir, "App.mh"), "public struct AppMain;");

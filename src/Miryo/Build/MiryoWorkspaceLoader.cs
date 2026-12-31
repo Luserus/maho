@@ -129,7 +129,7 @@ public static class MiryoWorkspaceLoader
                     }
                     else
                     {
-                        throw new FileNotFoundException($"No '.mrws', '.mrpr', or legacy '.mhpr' file found in workspace member directory: {path}", path);
+                        throw new FileNotFoundException($"No '.mrws' or '.mrpr' file found in workspace member directory: {path}", path);
                     }
                 }
             }
@@ -191,7 +191,7 @@ public static class MiryoWorkspaceLoader
         string? effectiveObjDir = project.ObjDirectory ?? context.ObjDirectory;
 
         var mergedReferences = MergeProjectReferences(context.References, project.References, project.ProjectDirectory);
-        string[] mergedRefSpecs = mergedReferences.Select(r => r.ToSpecString()).ToArray();
+        string[] mergedRefSpecs = mergedReferences.Select(static r => r.ToSpecString()).ToArray();
 
         // Precedence: built-in defaults -> workspace Shared -> project .mrpr -> active Profile
         var mergedEmit = MiryoEmitConfiguration.Merge(
@@ -209,7 +209,6 @@ public static class MiryoWorkspaceLoader
             effectiveUnsafe,
             mergedRefSpecs,
             mergedAliases,
-            moduleName: cfg.ModuleName,
             artifactName: cfg.ArtifactName,
             version: effectiveVersion,
             toolchainVersion: effectiveToolchain,
@@ -435,10 +434,10 @@ public static class MiryoWorkspaceLoader
                 results.Remove(rem);
         }
 
-        return results.OrderBy(p => p, StringComparer.Ordinal).ToList();
+        return [.. results.OrderBy(static p => p, StringComparer.Ordinal)];
     }
 
-    /// <summary> Expands a single member glob pattern into matching directories and <c>.mhpr</c>/<c>.mrws</c> files. </summary>
+    /// <summary> Expands a single member glob pattern into matching directories and <c>.mrpr</c>/<c>.mrws</c> files. </summary>
     private static List<string> ExpandGlob(string baseDir, string pattern)
     {
         string normalized = pattern.Replace('\\', '/');

@@ -20,7 +20,7 @@ public sealed class MiryoWorkspaceConfiguration
     public string? ToolchainVersion { get; init; }
 
     /// <summary>
-    /// Relative paths or glob patterns specifying member projects (<c>.mhpr</c>), project directories, or nested workspaces (<c>.mrws</c>).
+    /// Relative paths or glob patterns specifying member projects (<c>.mrpr</c>), project directories, or nested workspaces (<c>.mrws</c>).
     /// </summary>
     public string[] Members { get; init; } = [];
 

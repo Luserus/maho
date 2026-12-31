@@ -4,7 +4,7 @@ namespace Std.Runtime;
 public unsafeonly func WriteUninit<TVal>(dst: TVal mut*, value: TVal) -> ();
 
 [IntrinsicFunction("Memory.DropInPlace")]
-public unsafeonly func DropInPlace<TVal>(dst: TVal mut*) -> () where TVal : Layout;
+public unsafeonly func DropInPlace<TVal>(dst: TVal mut*) -> () where TVal : ?Sized, ?Managed;
 
 [IntrinsicFunction("Ptr.FromAddress")]
 public unsafeonly func PtrFromAddress<TVal>(address: NUInt) -> TVal*;

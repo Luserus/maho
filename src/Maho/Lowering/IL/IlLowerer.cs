@@ -68,9 +68,9 @@ internal sealed partial class IlLowerer
             if (ctx.Generators.TryGetValue(funcTok, out var genInfo))
             {
                 GeneratorLowerer.EmitFactoryBody(ctx, funcTok, symbol, genInfo, pendingOpenOffsets);
-                GeneratorLowerer.EmitNextMethodBody(ctx, classifier, symbol, syntax.Body, genInfo, callableByName, pendingOpenOffsets);
+                var dropPlan = GeneratorLowerer.EmitNextMethodBody(ctx, classifier, symbol, syntax.Body, genInfo, callableByName, pendingOpenOffsets);
                 if (!genInfo.DropFuncToken.IsNull)
-                    GeneratorLowerer.EmitDropMethodBody(ctx, symbol, genInfo, pendingOpenOffsets);
+                    GeneratorLowerer.EmitDropMethodBody(ctx, classifier, symbol, genInfo, callableByName, pendingOpenOffsets, dropPlan);
                 continue;
             }
 
@@ -167,19 +167,13 @@ internal sealed partial class IlLowerer
         var varSlotsBySyntax = new Dictionary<VariableDeclaration, uint>();
         var tupleVarSlotsBySyntax = new Dictionary<VariableDeclaration, List<uint>>();
         var varTypes = new Dictionary<uint, TypeRef>();
-        var constGenericIndices = new Dictionary<string, (uint Index, MetaToken TypeTok)>(StringComparer.Ordinal);
-
-        for (int i = 0; i < gpHandles.Count; i++)
+        var ownerHandle = symbol switch
         {
-            if (res.GetGenericParameterSymbol(gpHandles[i]) is { } gp &&
-                gp.ParameterKind is GenericParameterKind.Constant or GenericParameterKind.Integer or GenericParameterKind.Float)
-            {
-                var tTok = gp.ConstantType.Handle is { } ch && ctx.SymbolTokens.TryGetValue(ch, out var ct)
-                    ? ct
-                    : ctx.I32TypeToken;
-                constGenericIndices[gp.Name.Text] = ((uint)i, tTok);
-            }
-        }
+            FunctionSymbol fs => fs.Parent,
+            _ => null
+        };
+        var constGenericIndices = new Dictionary<string, (uint Index, MetaToken TypeTok)>(StringComparer.Ordinal);
+        PopulateConstGenericIndices(ctx, ownerHandle, gpHandles, constGenericIndices);
 
         // Parameters occupy $0 .. $ParamCount-1 (already live & initialized on entry to @0).
         for (int i = 0; i < parameters.Count; i++)
@@ -320,8 +314,10 @@ internal sealed partial class IlLowerer
             }
         }
 
+        var constGenericIndices = new Dictionary<string, (uint Index, MetaToken TypeTok)>(StringComparer.Ordinal);
+        PopulateConstGenericIndices(ctx, prop.Parent, prop.GenericParameters, constGenericIndices);
         uint curBb = body.DefineBlock();
-        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric)
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, constGenericIndices, isOpenGeneric)
         {
             LocalDefines = BuildLocalDefines(ctx, accessor.Body)
         };
@@ -500,11 +496,20 @@ internal sealed partial class IlLowerer
         FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric: false, state.PendingClauses, pendingOpenOffsets, modLocalNames);
     }
 
-    private static bool TryUnwrapTraitTarget(ResolutionContext res, TypeRef type, out SymbolHandle traitHandle)
+    internal static bool TryUnwrapTraitTarget(ResolutionContext res, TypeRef type, out SymbolHandle traitHandle)
     {
         traitHandle = default;
         var cur = type;
-        if (cur.SpecialType is ReferenceSemanticType r) cur = r.ElementType;
+        while (cur.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType)
+        {
+            cur = cur.SpecialType switch
+            {
+                AliasSemanticType a => a.TargetType,
+                ReferenceSemanticType r => r.ElementType,
+                DynSemanticType d => d.TargetType,
+                _ => cur
+            };
+        }
         if (cur.Handle is { } h && res.GetTypeSymbol(h) is { TypeKind: TypeKind.Trait })
         {
             traitHandle = h;
@@ -513,7 +518,7 @@ internal sealed partial class IlLowerer
         return false;
     }
 
-    private static bool TryResolveConcreteTypeOfExpr(ResolutionContext res, Expression expr, out SymbolHandle concreteHandle)
+    internal static bool TryResolveConcreteTypeOfExpr(ResolutionContext res, Expression expr, out SymbolHandle concreteHandle)
     {
         concreteHandle = default;
         TypeRef? ty = null;
@@ -521,15 +526,16 @@ internal sealed partial class IlLowerer
             expr = u.Operand;
         if (res.ResolvedTree.TryGetReference(expr, out var rh))
         {
-            if (res.GetFieldSymbol(rh) is { } fs)
-                ty = fs.Type;
-            else if (res.GetGlobalVariableSymbol(rh) is { } gs)
-                ty = gs.Type;
+            ty = res.GetSymbol(rh) switch
+            {
+                FieldSymbol fs => fs.Type,
+                GlobalVariableSymbol gs => gs.Type,
+                LocalVariableSymbol ls => ls.Type,
+                ParameterSymbol ps => ps.Type,
+                _ => null
+            };
         }
-        else
-        {
-            ty = res.GetExpressionType(expr);
-        }
+        ty ??= res.GetExpressionType(expr);
         if (ty is not { IsResolved: true } t)
             return false;
         var cur = t;
@@ -781,10 +787,49 @@ internal sealed partial class IlLowerer
         return tok;
     }
 
+    private static void PopulateConstGenericIndices(
+        LoweringContext ctx,
+        SymbolHandle? ownerHandle,
+        IReadOnlyList<SymbolHandle> ownGps,
+        Dictionary<string, (uint Index, MetaToken TypeTok)> target)
+    {
+        var res = ctx.Resolution;
+
+        void AddGps(IReadOnlyList<SymbolHandle> gps)
+        {
+            for (int i = 0; i < gps.Count; i++)
+            {
+                if (res.GetGenericParameterSymbol(gps[i]) is { } gp &&
+                    gp.ParameterKind is GenericParameterKind.Constant or GenericParameterKind.Integer or GenericParameterKind.Float)
+                {
+                    var tTok = gp.ConstantType.Handle is { } ch
+                        ? MetadataLowerer.GetOrCreateTypeToken(ctx, ch)
+                        : ctx.I32TypeToken;
+                    if (tTok.IsNull)
+                        tTok = ctx.I32TypeToken;
+                    target[gp.Name.Text] = ((uint)i, tTok);
+                }
+            }
+        }
+
+        if (ownerHandle is { } ph)
+        {
+            if (res.GetTypeSymbol(ph) is { GenericParameters.Count: > 0 } ownerType)
+                AddGps(ownerType.GenericParameters);
+            else if (res.GetExtensionSymbol(ph) is { GenericParameters.Count: > 0 } ownerExt)
+                AddGps(ownerExt.GenericParameters);
+        }
+
+        AddGps(ownGps);
+    }
+
     private static bool IsOwnerGeneric(ResolutionContext res, SymbolHandle? owner)
         => owner is { } h && (
             res.GetTypeSymbol(h) is { GenericParameters.Count: > 0 } ||
             res.GetExtensionSymbol(h) is { GenericParameters.Count: > 0 });
+
+    internal static EilOperand LowerBlockExprForGenerator(LowerState s, ref uint bb, BlockExpression block) =>
+        LowerBlockExpr(s, ref bb, block);
 
     internal static void LowerLocalsForGenerator(LowerState s, ref uint bb, IReadOnlyList<Local> locals)
     {

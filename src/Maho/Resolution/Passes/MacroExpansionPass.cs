@@ -38,7 +38,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
 
         foreach (var tree in context.SyntaxTrees)
         {
-            var src = tree.FilePath != "<single-file>"
+            var src = tree.FilePath is not null
                 ? tree.SourceText
                 : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
             scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: false, context.ProjectId, isGlobalVisible: true, projectName: context.ModuleName);
@@ -53,7 +53,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
             globalExternalIds.Add(mod.ProjectId);
             foreach (var tree in mod.SyntaxTrees)
             {
-                var src = tree.FilePath != "<single-file>"
+                var src = tree.FilePath is not null
                     ? tree.SourceText
                     : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
                 scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: true, mod.ProjectId, isGlobalVisible: true, projectName: mod.ModuleName);
@@ -67,7 +67,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
                 continue;
             foreach (var tree in project.SyntaxTrees)
             {
-                var src = tree.FilePath != "<single-file>"
+                var src = tree.FilePath is not null
                     ? tree.SourceText
                     : (tree.Root.GetSource() ?? (tree.Root.Members.Count > 0 ? tree.Root.Members[0].GetSource() : null) ?? tree.SourceText);
                 scopeIndex.AddCompilationUnit(tree.Root, src, isExternalProject: true, project.ProjectId, isGlobalVisible: false, projectName: project.ModuleName);
@@ -107,7 +107,7 @@ internal sealed class MacroExpansionPass : ResolutionPass
             foreach (var tree in context.SyntaxTrees)
             {
                 var root = tree.Root;
-                var sourceText = tree.FilePath != "<single-file>"
+                var sourceText = tree.FilePath is not null
                     ? tree.SourceText
                     : (root.GetSource() ?? (root.Members.Count > 0 ? root.Members[0].GetSource() : null) ?? tree.SourceText);
 

@@ -450,6 +450,9 @@ internal sealed partial class IntrinsicDiscoveryPass
             case OperatorKind.Dereference:
             case OperatorKind.IndirectMemberAccess:
             case OperatorKind.IndirectMemberAccessMut:
+            case OperatorKind.ManagedDereference:
+            case OperatorKind.ManagedIndirectMemberAccess:
+            case OperatorKind.ManagedIndirectMemberAccessMut:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);

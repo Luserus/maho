@@ -21,6 +21,7 @@ internal enum MatchingKeywordKind : byte
     Protected,
     Unsealed,
     Closed,
+    Auto,
     Virtual,
     Extern,
     Namespace,
@@ -89,5 +90,7 @@ internal enum MatchingKeywordKind : byte
     Any,
     Some,
     Field,
-    Value
+    Value,
+    Async,
+    Await
 }

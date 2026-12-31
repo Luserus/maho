@@ -299,6 +299,11 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
 
             if (nodes.Count == 1)
             {
+                if (directive.IsExtensionImport)
+                {
+                    scope.ExtensionImports.Add((nodes[0].Node, directive.TargetType));
+                    return;
+                }
                 bool alreadyImported = IsNamespaceAlreadyInUsingChain(scope, nodes[0].Node);
                 if (!alreadyImported)
                     scope.UsingNamespaces.Add(nodes[0].Node);
@@ -310,6 +315,11 @@ internal sealed partial class SymbolDiscoveryPass : ResolutionPass
         }
 
         var nsNode = GetOrDeclareNamespace(context.GlobalNamespace, directive.Namespace);
+        if (directive.IsExtensionImport)
+        {
+            scope.ExtensionImports.Add((nsNode, directive.TargetType));
+            return;
+        }
         bool isDup = IsNamespaceAlreadyInUsingChain(scope, nsNode);
         if (!isDup)
             scope.UsingNamespaces.Add(nsNode);

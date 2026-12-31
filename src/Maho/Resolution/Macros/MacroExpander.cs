@@ -1179,7 +1179,7 @@ internal sealed class MacroExpander
 
             case "File":
             {
-                string path = invSource.FilePath ?? sourceText.FilePath ?? "<single-file>";
+                string path = invSource.FilePath ?? sourceText.FilePath ?? string.Empty;
                 string quoted = $"\"{EscapeStringLiteral(path)}\"";
                 return TokenStream.Single(new Token(new SourceText(quoted), new TextSpan(0, quoted.Length), TokenKind.String, [], []));
             }

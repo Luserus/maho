@@ -14,7 +14,7 @@ namespace Maho.Server;
 /// <summary>
 /// Generic Language Server Protocol (LSP 3.17) router living inside <c>MahoServer</c>.
 /// Tracks open unsaved editor buffers, queries a caller-supplied project resolver callback
-/// (for <c>.mhpr</c> / version discovery in Miryo), and dispatches incremental analysis and semantic
+/// (for <c>.mrpr</c> / version discovery in Miryo), and dispatches incremental analysis and semantic
 /// queries to the appropriate versioned <c>maho-server</c> daemon via <see cref="CompilerServerClient"/>.
 /// </summary>
 public sealed class LspStdioHost
@@ -154,7 +154,7 @@ public sealed class LspStdioHost
     }
 
     /// <summary>
-    /// Called by the host wrapper (e.g. Miryo's file watcher) when project files (<c>.mhpr</c>, <c>.mh</c>)
+    /// Called by the host wrapper (e.g. Miryo's file watcher) when project files (<c>.mrpr</c>, <c>.mh</c>)
     /// change externally so diagnostics and semantic tokens refresh automatically.
     /// </summary>
     public async Task NotifyProjectChangedAsync(CancellationToken cancellationToken = default)
@@ -623,7 +623,6 @@ public sealed class LspStdioHost
         string fullChanged = Path.GetFullPath(changedPath);
         string ext = Path.GetExtension(fullChanged);
         if (ext.Equals(".mrpr", StringComparison.OrdinalIgnoreCase) ||
-            ext.Equals(".mhpr", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".mrws", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".eim", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".eib", StringComparison.OrdinalIgnoreCase) ||

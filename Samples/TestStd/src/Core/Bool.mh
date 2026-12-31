@@ -15,40 +15,40 @@ public struct Bool : BitwiseAnd<Bool, Bool>,
                    Inequality<Bool, Bool>,
                    Comparable<Bool>
 {
-    [IntrinsicFunction("Bool.And")]
+    [IntrinsicFunction("Bool.BitwiseAnd(Bool)")]
     func BitwiseAnd.BitwiseAnd(this, b: Bool) -> Bool;
 
-    [IntrinsicFunction("Bool.Or")]
+    [IntrinsicFunction("Bool.BitwiseOr(Bool)")]
     func BitwiseOr.BitwiseOr(this, b: Bool) -> Bool;
 
-    [IntrinsicFunction("Bool.Xor")]
+    [IntrinsicFunction("Bool.BitwiseXor(Bool)")]
     func BitwiseXor.BitwiseXor(this, b: Bool) -> Bool;
 
-    [IntrinsicFunction("Bool.BitAndAssign(Bool, Bool)")]
+    [IntrinsicFunction("Bool.BitAndAssign(Bool)")]
     func BitwiseAndAssignment.BitAndAssign(this mut&, rhs: Bool) -> ();
 
-    [IntrinsicFunction("Bool.BitOrAssign(Bool, Bool)")]
+    [IntrinsicFunction("Bool.BitOrAssign(Bool)")]
     func BitwiseOrAssignment.BitOrAssign(this mut&, rhs: Bool) -> ();
 
-    [IntrinsicFunction("Bool.BitXorAssign(Bool, Bool)")]
+    [IntrinsicFunction("Bool.BitXorAssign(Bool)")]
     func BitwiseXorAssignment.BitXorAssign(this mut&, rhs: Bool) -> ();
 
-    [IntrinsicFunction("Bool.Not")]
+    [IntrinsicFunction("Bool.BitwiseNot()")]
     func BitwiseNot.BitwiseNot(this) -> Bool;
 
-    [IntrinsicFunction("Bool.LogicalAnd")]
+    [IntrinsicFunction("Bool.LogicalAnd(Bool)")]
     func LogicalAnd.LogicalAnd(this, b: Bool) -> Bool;
 
-    [IntrinsicFunction("Bool.LogicalOr")]
+    [IntrinsicFunction("Bool.LogicalOr(Bool)")]
     func LogicalOr.LogicalOr(this, b: Bool) -> Bool;
 
-    [IntrinsicFunction("Bool.LogicalNot")]
+    [IntrinsicFunction("Bool.LogicalNot()")]
     func LogicalNot.LogicalNot(this) -> Bool;
 
-    [IntrinsicFunction("Bool.Equality")]
+    [IntrinsicFunction("Bool.Equality(Bool)")]
     func Equality.Equality(this, rhs: Bool) -> Bool;
 
-    [IntrinsicFunction("Bool.Inequality")]
+    [IntrinsicFunction("Bool.Inequality(Bool)")]
     func Inequality.Inequality(this, rhs: Bool) -> Bool;
 
     func Comparable.Compare(this&, other: Bool&) -> Ordering

@@ -179,7 +179,23 @@ internal sealed partial class Parser
                 var dot = Consume();
                 if (CurrentToken.Kind is TokenKind.LessThanSign)
                 {
-                    Consume();
+                    var lt = Consume();
+                    if (CurrentToken.MatchingKind is MatchingKeywordKind.Extension)
+                    {
+                        var extKw = Consume();
+                        var namespaces = new List<NamedSyntax>();
+                        while (CurrentToken.Kind is not TokenKind.GreaterThanSign and not TokenKind.EndToken)
+                        {
+                            namespaces.Add(ParseNamedSyntax(allowQualified: true, allowGenericName: false));
+                            if (CurrentToken.Kind is TokenKind.Comma)
+                                Consume();
+                            else
+                                break;
+                        }
+                        var gt = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '.<extension ...>' qualification");
+                        left = new ExtensionQualifiedExpression(left, dot, lt, extKw, namespaces, gt);
+                        continue;
+                    }
                     var targetType = ParseTypeSyntax();
                     ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close '.<Type>' expression");
                     left = new AsExpression(left, dot, targetType);
@@ -331,6 +347,9 @@ internal sealed partial class Parser
     /// <summary> Checks whether the current token sequence starts a lambda expression (<c>x =&gt; ...</c> or <c>(...) [-&gt; T] =&gt; ...</c>). </summary>
     private bool LooksLikeLambda()
     {
+        if (inMatchGuard)
+            return false;
+
         if (CurrentToken.Kind is TokenKind.Identifier &&
             CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
             Peek().Kind is TokenKind.Equals && Peek(2).Kind is TokenKind.GreaterThanSign)
@@ -461,6 +480,7 @@ internal sealed partial class Parser
                 MatchingKeywordKind.If => ParseIfExpression(),
                 MatchingKeywordKind.While => ParseWhileExpression(),
                 MatchingKeywordKind.For => ParseForExpression(),
+                MatchingKeywordKind.Await => new AwaitExpression(Consume(), ParseExpectedExpression("after 'await'", MissingTokenAnchor.AfterPrevious, minBindingPower: 110)),
                 MatchingKeywordKind.Match => ParseMatchExpression(),
                 MatchingKeywordKind.Try => ParseTryExpression(),
                 MatchingKeywordKind.Const when Peek().Kind is TokenKind.LeftBrace => ParseConstExpression(),
@@ -711,11 +731,14 @@ internal sealed partial class Parser
         return new WhileExpression(whileKeyword, openParen, declaration, semicolon, condition, closeParen, body);
     }
 
-    /// <summary> Parses a <c>for (... in ...)</c> (or <c>const for (... in ...)</c>) loop expression. </summary>
+    /// <summary> Parses a <c>for (... in ...)</c>, <c>for await (... in ...)</c>, or <c>const for (... in ...)</c> loop expression. </summary>
     private ForExpression ParseForExpression(Token? constKeyword = null)
     {
         var forKeyword = Consume();
-        var openParen = ExpectToken(TokenKind.LeftParen, "'('", "after 'for'");
+        Token? awaitKeyword = constKeyword is null && CurrentToken.MatchingKind is MatchingKeywordKind.Await
+            ? Consume()
+            : null;
+        var openParen = ExpectToken(TokenKind.LeftParen, "'('", awaitKeyword is not null ? "after 'for await'" : "after 'for'");
 
         VariableDeclaration? declaration = null;
         Expression? variableExpr = null;
@@ -744,7 +767,7 @@ internal sealed partial class Parser
         var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the 'for' loop header");
         var body = ParseEmbeddedStatementOrExpression("for the 'for' loop body");
 
-        return new ForExpression(forKeyword, openParen, declaration, variableExpr, inKeyword, collection, closeParen, body, constKeyword);
+        return new ForExpression(forKeyword, openParen, declaration, variableExpr, inKeyword, collection, closeParen, body, constKeyword, awaitKeyword);
     }
 
     /// <summary> Parses a control-flow statement (<c>return</c>, <c>throw</c>, <c>yield</c>, <c>goto</c>) wrapped in a synthetic block, or falls back to an expected expression. </summary>
@@ -1110,6 +1133,22 @@ internal sealed partial class Parser
         {
             int armStart = current;
             var pattern = ParsePattern();
+            Token? ifKw = null;
+            Expression? guardExpr = null;
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.If)
+            {
+                ifKw = Consume();
+                bool prevGuard = inMatchGuard;
+                inMatchGuard = true;
+                try
+                {
+                    guardExpr = ParseExpectedExpression("for the match guard condition", MissingTokenAnchor.AfterPrevious);
+                }
+                finally
+                {
+                    inMatchGuard = prevGuard;
+                }
+            }
             var arrowToken = ConsumeArrow();
             var armExpr = ParseEmbeddedStatementOrExpression("for the match arm body", allowOmittedSemicolon: true);
             Token? commaToken = null;
@@ -1123,7 +1162,7 @@ internal sealed partial class Parser
                 commaToken = ExpectToken(TokenKind.Comma, "','", "between match arms", MissingTokenAnchor.AfterPrevious);
             }
 
-            arms.Add(new MatchArm(pattern, arrowToken, armExpr, commaToken));
+            arms.Add(new MatchArm(pattern, arrowToken, armExpr, commaToken, ifKw, guardExpr));
 
             if (current == armStart && CurrentToken.Kind is not TokenKind.EndToken)
                 Consume();
@@ -1223,9 +1262,98 @@ internal sealed partial class Parser
         return new TryExpression(tryKeyword, tryBlock, catchClauses, finallyClause);
     }
 
-    /// <summary> Parses a pattern for a <c>match</c> arm (wildcard, literal, enum variant, type, or parenthesized type pattern). </summary>
-    private PatternSyntax ParsePattern()
+    private bool IsContextualPatternKeyword(string kw) =>
+        CurrentToken.Kind is TokenKind.Identifier &&
+        !CurrentToken.IsEscapedIdentifier &&
+        string.Equals(CurrentToken.Value, kw, System.StringComparison.Ordinal);
+
+    /// <summary> Parses a pattern with combinator precedence: <c>not</c> &gt; <c>and</c> &gt; <c>or</c>. </summary>
+    private PatternSyntax ParsePattern() => ParseOrPattern();
+
+    private PatternSyntax ParseOrPattern()
     {
+        var left = ParseAndPattern();
+        while (IsContextualPatternKeyword("or"))
+        {
+            var orKw = Consume();
+            var right = ParseAndPattern();
+            left = new OrPattern(left, orKw, right);
+        }
+        return left;
+    }
+
+    private PatternSyntax ParseAndPattern()
+    {
+        var left = ParseNotPattern();
+        while (IsContextualPatternKeyword("and"))
+        {
+            var andKw = Consume();
+            var right = ParseNotPattern();
+            left = new AndPattern(left, andKw, right);
+        }
+        return left;
+    }
+
+    private PatternSyntax ParseNotPattern()
+    {
+        if (IsContextualPatternKeyword("not"))
+        {
+            var notKw = Consume();
+            return new NotPattern(notKw, ParseNotPattern());
+        }
+        return ParsePrimaryPattern();
+    }
+
+    private bool IsDotDotDotAtCurrent() =>
+        CurrentToken.Kind is TokenKind.DotDotDot ||
+        (CurrentToken.Kind is TokenKind.Dot && Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot);
+
+    private Token ConsumeEllipsis()
+    {
+        if (CurrentToken.Kind is TokenKind.DotDotDot)
+            return Consume();
+        var d1 = Consume();
+        Consume();
+        var d3 = Consume();
+        var span = new TextSpan(d1.Span.Start, d3.Span.End - d1.Span.Start);
+        return Token.Create(d1.Source, span, TokenKind.DotDotDot, d1.LeadingTrivia, d3.TrailingTrivia, MatchingKeywordKind.None, "...");
+    }
+
+    private bool inMatchGuard;
+
+    private bool IsDotDotAtCurrent()
+    {
+        if (CurrentToken.Kind is TokenKind.DotDotEquals or TokenKind.DotDot)
+            return true;
+        var (opKind, _) = GetCombinedOperatorData();
+        return opKind is TokenKind.DotDotEquals or TokenKind.DotDot ||
+               (CurrentToken.Kind is TokenKind.Dot && Peek(1).Kind is TokenKind.Dot);
+    }
+
+    /// <summary> Parses a primary pattern (wildcard, rest, slice, tuple, range, literal, enum variant, variable, or type pattern). </summary>
+    private PatternSyntax ParsePrimaryPattern()
+    {
+        // 0. Standalone rest pattern '...'
+        if (IsDotDotDotAtCurrent())
+            return new RestPattern(null, ConsumeEllipsis());
+
+        // 0.5. Slice/array pattern '[a, head, tail...]' / '[first, ..., last]'
+        if (CurrentToken.Kind is TokenKind.LeftBracket)
+        {
+            var openBracket = Consume();
+            var elements = new List<SyntaxNode>();
+            while (CurrentToken.Kind is not TokenKind.RightBracket and not TokenKind.EndToken)
+            {
+                elements.Add(ParsePattern());
+                if (CurrentToken.Kind is TokenKind.Comma)
+                    elements.Add(Consume());
+                else
+                    break;
+            }
+            var closeBracket = ExpectToken(TokenKind.RightBracket, "']'", "to close slice pattern");
+            return new SlicePattern(openBracket, new SeparatedSyntaxList<PatternSyntax>(elements), closeBracket);
+        }
+
         bool isDiscardStart = CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Span.Length == 1 &&
             (CurrentToken.Source ?? text) is { } discardSrc2 &&
             (uint)CurrentToken.Span.Start < (uint)discardSrc2.Length &&
@@ -1244,11 +1372,50 @@ internal sealed partial class Parser
             return new WildcardPattern(underscore);
         }
 
-        // 2. Literal pattern
+        // 2. Literal or range pattern (lo..=hi / lo..hi)
         if (IsLiteralTokenKind(CurrentToken.Kind))
-            return new LiteralPattern(ParseLiteralExpression());
+        {
+            var startLit = ParseLiteralExpression();
+            if (IsDotDotAtCurrent())
+            {
+                bool inclusive;
+                Token rangeTok;
+                var (opKind, _) = GetCombinedOperatorData();
+                if (opKind is TokenKind.DotDotEquals)
+                {
+                    inclusive = true;
+                    rangeTok = ConsumeOperator();
+                }
+                else if (opKind is TokenKind.DotDot)
+                {
+                    inclusive = false;
+                    rangeTok = ConsumeOperator();
+                }
+                else if (CurrentToken.Kind is TokenKind.DotDotEquals)
+                {
+                    inclusive = true;
+                    rangeTok = Consume();
+                }
+                else if (CurrentToken.Kind is TokenKind.DotDot)
+                {
+                    inclusive = false;
+                    rangeTok = Consume();
+                }
+                else
+                {
+                    var d1 = Consume();
+                    var d2 = Consume();
+                    inclusive = false;
+                    var span = new TextSpan(d1.Span.Start, d2.Span.End - d1.Span.Start);
+                    rangeTok = Token.Create(d1.Source, span, TokenKind.DotDot, d1.LeadingTrivia, d2.TrailingTrivia, MatchingKeywordKind.None, "..");
+                }
+                var endLit = ParseLiteralExpression();
+                return new RangePattern(startLit, rangeTok, endLit, inclusive);
+            }
+            return new LiteralPattern(startLit);
+        }
 
-        // 3. Identifier-based pattern (including optional leading `mut` binding modifier)
+        // 3. Identifier-based pattern (including optional leading `mut` binding modifier and postfix `tail...`)
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut)
         {
             var mutKeyword = Consume();
@@ -1264,6 +1431,15 @@ internal sealed partial class Parser
 
         if (CurrentToken.Kind is TokenKind.Identifier)
         {
+            // Postfix rest pattern 'tail...'
+            if (Peek().Kind is TokenKind.DotDotDot ||
+                (Peek().Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot && Peek(3).Kind is TokenKind.Dot))
+            {
+                var tailName = new SimpleName(Consume());
+                var ellipsis = ConsumeEllipsis();
+                return new RestPattern(tailName, ellipsis);
+            }
+
             // Typed pattern with binding: x: Type (e.g. a: Int32, a: (Int32 | Str), x: U.a)
             if (Peek().Kind is TokenKind.Colon && !LooksLikeColonColonAt(1))
             {
@@ -1342,9 +1518,24 @@ internal sealed partial class Parser
             return EnumVariantPattern.Unit(typeQualifier, name);
         }
 
-        // 4. Parenthesized / complex type pattern without binding: e.g. (Int32 | Str)
+        // 4. Tuple pattern '(a, b, ...)' OR parenthesized/complex type pattern '(Int32 | Str)'
         if (CurrentToken.Kind is TokenKind.LeftParen)
         {
+            if (LooksLikeTuplePattern())
+            {
+                var openParen = Consume();
+                var elems = new List<SyntaxNode>();
+                while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
+                {
+                    elems.Add(ParsePattern());
+                    if (CurrentToken.Kind is TokenKind.Comma)
+                        elems.Add(Consume());
+                    else
+                        break;
+                }
+                var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close tuple pattern");
+                return new TuplePattern(openParen, new SeparatedSyntaxList<PatternSyntax>(elems), closeParen);
+            }
             var type = ParseTypeSyntax();
             return new TypePattern(type);
         }
@@ -1352,5 +1543,32 @@ internal sealed partial class Parser
         // Fallback: missing pattern
         diagnostics.ReportExpectedPattern(CurrentToken.Span, GetTokenDisplay(CurrentToken), "in match arm");
         return new WildcardPattern(new Token(text, new TextSpan(CurrentToken.Span.Start, 0), TokenKind.MissingToken, [], []));
+    }
+
+    /// <summary>Returns true if a <c>(</c> in pattern position starts a tuple destructuring pattern rather than a union/grouped type pattern.</summary>
+    private bool LooksLikeTuplePattern()
+    {
+        int i = current + 1;
+        int depth = 1;
+        bool hasComma = false;
+        while (depth > 0)
+        {
+            var tok = TokenAt(i);
+            if (tok.Kind is TokenKind.EndToken)
+                return false;
+            if (tok.Kind is TokenKind.LeftParen) { depth++; i++; continue; }
+            if (tok.Kind is TokenKind.RightParen) { depth--; i++; continue; }
+            if (depth == 1)
+            {
+                if (tok.Kind is TokenKind.VerticalBar)
+                    return false;
+                if (tok.Kind is TokenKind.Colon && TokenAt(i + 1).Kind is not TokenKind.Colon)
+                    return false;
+                if (tok.Kind is TokenKind.Comma)
+                    hasComma = true;
+            }
+            i++;
+        }
+        return hasComma;
     }
 }

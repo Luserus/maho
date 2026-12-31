@@ -198,7 +198,8 @@ public enum TraitKindFlags : byte
     None = 0,
     IsObjectSafe = 1 << 0,
     IsMarker = 1 << 1,
-    IsUnsealed = 1 << 2
+    IsUnsealed = 1 << 2,
+    IsAuto = 1 << 3
 }
 
 [Flags]
@@ -364,25 +365,25 @@ public enum GenericParameterKind : byte
 public enum GenericParamConstraintFlags : byte
 {
     None = 0,
-    IsVariadic = 1 << 0,
-    HasExplicitLayout = 1 << 1,
-    HasExplicitSized = 1 << 2,
-    HasExplicitUnsized = 1 << 3,
-    HasExplicitObject = 1 << 4,
-    HasExplicitClass = 1 << 5,
-    HasExplicitManaged = 1 << 6,
-    HasExplicitUnmanaged = 1 << 7
+    IsVariadic = 1 << 0
 }
 
 [Flags]
 public enum GenericParamExtraFlags : ushort
 {
     None = 0,
-    HasExplicitStruct = 1 << 0,
     HasDefault = 1 << 1,
     HasConstantType = 1 << 2,
     Covariant = 1 << 3,
     Contravariant = 1 << 4
+}
+
+/// <summary>Polarity of a trait bound in a generic <c>where</c> clause or type/extension base clause.</summary>
+public enum TraitBoundPolarity : byte
+{
+    Positive = 0,
+    Relaxed = 1,
+    Negative = 2
 }
 
 public enum VariantKind : byte
@@ -449,7 +450,9 @@ public enum LifetimeKind : byte
     Static = 1,
     Param = 2,
     Elided = 3,
-    Inferred = 4
+    Inferred = 4,
+    Bound = 5,
+    Placeholder = 6
 }
 
 public enum ConstantValueKind : byte

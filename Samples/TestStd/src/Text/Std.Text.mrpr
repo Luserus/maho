@@ -1,10 +1,9 @@
-Name: "Std.Diagnostics"
+Name: "StdText"
 OutputType: lib
 ImplicitTopLevel: false
 References: [
     "../Core",
     "../Runtime",
-    "../Text",
-    "../IO"
+    "../Memory",
+    "../Collections"
 ]
-

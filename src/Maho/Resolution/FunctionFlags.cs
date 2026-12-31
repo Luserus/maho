@@ -28,4 +28,5 @@ internal enum FunctionFlags : ulong
     Exported    = 1UL << 19,
     ReflectsReadOnly = 1UL << 20,
     ReflectsEmit     = 1UL << 21,
+    Async            = 1UL << 22,
 }

@@ -385,10 +385,34 @@ internal sealed partial class SafetyAnalysisPass
                 CollectUsageFromExpr(forExpr.Collection, readLocals, readParams, firstEventByLocal, false);
                 CollectUsageFromExpr(forExpr.Body, readLocals, readParams, firstEventByLocal, false);
                 break;
+            case AwaitExpression awaitExpr:
+                CollectUsageFromExpr(awaitExpr.Operand, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case ExtensionQualifiedExpression extQual:
+                CollectUsageFromExpr(extQual.Target, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case GenericIndexExpression genIndex:
+                CollectUsageFromExpr(genIndex.Expression, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case PackIndexExpression packIndex:
+                CollectUsageFromExpr(packIndex.Expression, readLocals, readParams, firstEventByLocal, false);
+                CollectUsageFromExpr(packIndex.IndexExpression, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case NamedArgumentExpression namedArg:
+                CollectUsageFromExpr(namedArg.Value, readLocals, readParams, firstEventByLocal, false);
+                break;
+            case MultiTermExpression multiTerm:
+                foreach (var term in multiTerm.Terms)
+                    CollectUsageFromExpr(term, readLocals, readParams, firstEventByLocal, false);
+                break;
             case MatchExpression matchExpr:
                 CollectUsageFromExpr(matchExpr.Expression, readLocals, readParams, firstEventByLocal, false);
                 foreach (var arm in matchExpr.Arms)
+                {
+                    if (arm.GuardExpression is not null)
+                        CollectUsageFromExpr(arm.GuardExpression, readLocals, readParams, firstEventByLocal, false);
                     CollectUsageFromExpr(arm.Expression, readLocals, readParams, firstEventByLocal, false);
+                }
                 break;
             case TryExpression tryExpr:
                 CollectUsageFromExpr(tryExpr.TryBlock, readLocals, readParams, firstEventByLocal, false);
@@ -415,13 +439,22 @@ internal sealed partial class SafetyAnalysisPass
                     CollectUsageFromExpr(el, readLocals, readParams, firstEventByLocal, false);
                 break;
             case ArrayCreationExpression arr:
+                if (arr.AllocationArguments is { } arrAllocArgs)
+                    foreach (var a in arrAllocArgs)
+                        CollectUsageFromExpr(a, readLocals, readParams, firstEventByLocal, false);
                 foreach (var dim in arr.Sizes)
                     CollectUsageFromExpr(dim, readLocals, readParams, firstEventByLocal, false);
                 if (arr.Initializer is { } arrInit)
                     foreach (var el in arrInit.Expressions)
                         CollectUsageFromExpr(el, readLocals, readParams, firstEventByLocal, false);
+                if (arr.WithClause is { } arrWithClause)
+                    foreach (var entry in arrWithClause.Initializer.Expressions)
+                        CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
                 break;
             case ObjectInitializerExpression objInit:
+                if (objInit.AllocationArguments is { } initAllocArgs)
+                    foreach (var a in initAllocArgs)
+                        CollectUsageFromExpr(a, readLocals, readParams, firstEventByLocal, false);
                 foreach (var entry in objInit.Initializer.Expressions)
                     CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
                 break;
@@ -431,8 +464,14 @@ internal sealed partial class SafetyAnalysisPass
                     CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
                 break;
             case ConstructorCallExpression ctor:
+                if (ctor.AllocationArguments is { } ctorAllocArgs)
+                    foreach (var a in ctorAllocArgs)
+                        CollectUsageFromExpr(a, readLocals, readParams, firstEventByLocal, false);
                 foreach (var arg in ctor.Arguments)
                     CollectUsageFromExpr(arg, readLocals, readParams, firstEventByLocal, false);
+                if (ctor.WithClause is { } ctorWithClause)
+                    foreach (var entry in ctorWithClause.Initializer.Expressions)
+                        CollectUsageFromExpr(entry is AssignmentExpression a ? a.RhsExpression : entry, readLocals, readParams, firstEventByLocal, false);
                 break;
         }
     }

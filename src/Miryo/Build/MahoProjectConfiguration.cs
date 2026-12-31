@@ -18,13 +18,13 @@ public sealed record ProjectReferenceEntry(string Path, string? Alias = null, bo
         string.IsNullOrWhiteSpace(Alias) ? Path : $"{Alias}={Path}";
 }
 
-/// <summary> Configuration read from one domain-specific <c>.mhpr</c> project file. </summary>
+/// <summary> Configuration read from one domain-specific <c>.mrpr</c> project file. </summary>
 public sealed class MahoProjectConfiguration
 {
     private readonly string[] projectsReferenced = [];
     private readonly ProjectReferenceEntry[] references = [];
 
-    /// <summary> Optional display/logical name of the project. </summary>
+    /// <summary> Optional canonical module name of the project. </summary>
     public string? Name { get; init; }
 
     /// <summary> Optional semantic version of the project. </summary>
@@ -36,10 +36,7 @@ public sealed class MahoProjectConfiguration
     /// <summary> Optional output artifact type (<c>bin</c> or <c>lib</c>). </summary>
     public MahoOutputType? OutputType { get; init; }
 
-    /// <summary> Optional canonical PascalCase module symbol name (defaults to ProjectName). </summary>
-    public string? ModuleName { get; init; }
-
-    /// <summary> Optional binary output artifact filename on disk (defaults to kebab-case of ProjectName). </summary>
+    /// <summary> Optional binary output artifact filename on disk (defaults to kebab-case of Name). </summary>
     public string? ArtifactName { get; init; }
 
     /// <summary> Optional source file selected as the project's explicit entry point. </summary>

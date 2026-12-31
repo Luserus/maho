@@ -21,8 +21,8 @@ public sealed class Compilation
     /// <summary> Gets the project name or assembly identity for this compilation. </summary>
     public string ProjectName { get; }
 
-    /// <summary> Gets the canonical PascalCase symbolic module name for this compilation. </summary>
-    public string ModuleName => Context.ModuleName;
+    /// <summary> Gets the canonical PascalCase symbolic module name for this compilation, or <see langword="null"/> for an unnamed module. </summary>
+    public string? ModuleName => Context.ModuleName;
 
     /// <summary> Gets the ordered parsed syntax trees for all source files in this compilation. </summary>
     public IReadOnlyList<SyntaxTree> SyntaxTrees { get; }
@@ -102,10 +102,16 @@ public sealed class Compilation
     /// <summary>
     /// Gets the semantic model for a source file path in this compilation.
     /// </summary>
-    /// <param name="filePath">The source file path whose semantic model to retrieve.</param>
+    /// <param name="filePath">The source file path whose semantic model to retrieve, or <see langword="null"/> for a single unnamed tree.</param>
     /// <returns>The <see cref="SemanticModel"/>, or <see langword="null"/> if not present.</returns>
-    public SemanticModel? GetSemanticModel(string filePath) =>
-        semanticModelsByPath.TryGetValue(filePath, out var model) ? model : null;
+    public SemanticModel? GetSemanticModel(string? filePath)
+    {
+        if (filePath is null)
+            return SyntaxTrees.Count == 1 && SyntaxTrees[0].FilePath is null && semanticModels.TryGetValue(SyntaxTrees[0], out var singleModel)
+                ? singleModel
+                : null;
+        return semanticModelsByPath.TryGetValue(filePath, out var model) ? model : null;
+    }
 
     /// <summary>
     /// LSP Go-to-Definition: resolves definition location for a symbol at the given file and position.
@@ -114,7 +120,7 @@ public sealed class Compilation
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
     /// <returns>A <see cref="DefinitionLocation"/> if resolved; otherwise <see langword="null"/>.</returns>
-    public DefinitionLocation? FindDefinition(string filePath, int line, int column) =>
+    public DefinitionLocation? FindDefinition(string? filePath, int line, int column) =>
         GetSemanticModel(filePath)?.FindDefinition(line, column);
 
     /// <summary>
@@ -125,7 +131,7 @@ public sealed class Compilation
     /// <param name="column">The 1-based column number.</param>
     /// <param name="includeDeclaration">Whether to include the symbol's declaration in the results.</param>
     /// <returns>A list of reference locations matching the target symbol.</returns>
-    public IReadOnlyList<ReferenceLocation> FindReferences(string filePath, int line, int column, bool includeDeclaration = true) =>
+    public IReadOnlyList<ReferenceLocation> FindReferences(string? filePath, int line, int column, bool includeDeclaration = true) =>
         GetSemanticModel(filePath)?.FindReferences(line, column, includeDeclaration) ?? [];
 
     /// <summary>
@@ -135,7 +141,7 @@ public sealed class Compilation
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
     /// <returns>Hover tooltip details, or <see langword="null"/> if no symbol or expression is at the position.</returns>
-    public HoverInfo? GetHover(string filePath, int line, int column) =>
+    public HoverInfo? GetHover(string? filePath, int line, int column) =>
         GetSemanticModel(filePath)?.GetHover(line, column);
 
     /// <summary>
@@ -143,7 +149,7 @@ public sealed class Compilation
     /// </summary>
     /// <param name="filePath">The source file path.</param>
     /// <returns>A list of document outline symbols.</returns>
-    public IReadOnlyList<DocumentSymbolInfo> GetDocumentSymbols(string filePath) =>
+    public IReadOnlyList<DocumentSymbolInfo> GetDocumentSymbols(string? filePath) =>
         GetSemanticModel(filePath)?.GetDocumentSymbols() ?? [];
 
     /// <summary>
@@ -151,7 +157,7 @@ public sealed class Compilation
     /// </summary>
     /// <param name="filePath">The source file path.</param>
     /// <returns>A list of CodeLens entries ordered by declaration position.</returns>
-    public IReadOnlyList<CodeLensInfo> GetCodeLenses(string filePath) =>
+    public IReadOnlyList<CodeLensInfo> GetCodeLenses(string? filePath) =>
         GetSemanticModel(filePath)?.GetCodeLenses() ?? [];
 
     /// <summary>
@@ -161,7 +167,7 @@ public sealed class Compilation
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
     /// <returns>A list of completion suggestions.</returns>
-    public IReadOnlyList<CompletionItemInfo> GetCompletions(string filePath, int line, int column) =>
+    public IReadOnlyList<CompletionItemInfo> GetCompletions(string? filePath, int line, int column) =>
         GetSemanticModel(filePath)?.GetCompletions(line, column) ?? [];
 
     /// <summary>
@@ -171,7 +177,7 @@ public sealed class Compilation
     /// <param name="line">The 1-based line number.</param>
     /// <param name="column">The 1-based column number.</param>
     /// <returns>Signature help information for the invocation, or <see langword="null"/> if not within a call.</returns>
-    public SignatureHelpInfo? GetSignatureHelp(string filePath, int line, int column) =>
+    public SignatureHelpInfo? GetSignatureHelp(string? filePath, int line, int column) =>
         GetSemanticModel(filePath)?.GetSignatureHelp(line, column);
 
     /// <summary>
@@ -179,14 +185,14 @@ public sealed class Compilation
     /// </summary>
     /// <param name="filePath">The source file path.</param>
     /// <returns>A list of classified semantic tokens for editor syntax highlighting.</returns>
-    public IReadOnlyList<SemanticTokenInfo> GetSemanticTokens(string filePath) =>
+    public IReadOnlyList<SemanticTokenInfo> GetSemanticTokens(string? filePath) =>
         GetSemanticModel(filePath)?.GetSemanticTokens() ?? [];
 
     /// <summary>
     /// LSP Hover with configurable parameter and return type qualification verbosity.
     /// </summary>
     public HoverInfo? GetHover(
-        string filePath,
+        string? filePath,
         int line,
         int column,
         HoverTypeVerbosity parameterTypeVerbosity,
@@ -277,7 +283,8 @@ public sealed class Compilation
             }
 
             semanticModels[tree] = model;
-            semanticModelsByPath[tree.FilePath] = model;
+            if (tree.FilePath is { } path)
+                semanticModelsByPath[path] = model;
         }
     }
 
@@ -345,17 +352,17 @@ public sealed class Compilation
     /// <returns>A fully resolved <see cref="Compilation"/> instance.</returns>
     public static Compilation FromSource(
         string source,
-        string filePath = "source.mh",
+        string? filePath = null,
         CompilationOptions? options = null,
         IReadOnlyList<Compilation>? referencedCompilations = null,
         Compilation? cachedCompilation = null)
     {
         options ??= CompilationOptions.Default;
 
-        string rawModuleBase = Path.GetFileNameWithoutExtension(filePath);
-        string resolvedModuleName = !string.IsNullOrWhiteSpace(options.ModuleName)
+        string rawModuleBase = filePath is not null ? Path.GetFileNameWithoutExtension(filePath) : string.Empty;
+        string? resolvedModuleName = !string.IsNullOrWhiteSpace(options.ModuleName)
             ? CompilationOptions.NormalizeModuleIdentifier(options.ModuleName)
-            : CompilationOptions.NormalizeModuleIdentifier(rawModuleBase);
+            : null;
         options = string.Equals(options.ModuleName, resolvedModuleName, StringComparison.Ordinal)
             ? options
             : options with { ModuleName = resolvedModuleName };
@@ -451,14 +458,11 @@ public sealed class Compilation
         string resolvedProjectName = projectName
             ?? (!string.IsNullOrWhiteSpace(options.RootDirectory) ? Path.GetFileName(options.RootDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) : null)
             ?? (pathsList.Count > 0 ? Path.GetFileNameWithoutExtension(pathsList[0]) : null)
-            ?? "Project";
+            ?? string.Empty;
 
-        if (string.IsNullOrEmpty(resolvedProjectName))
-            resolvedProjectName = "Project";
-
-        string resolvedFileModuleName = !string.IsNullOrWhiteSpace(options.ModuleName)
+        string? resolvedFileModuleName = !string.IsNullOrWhiteSpace(options.ModuleName)
             ? CompilationOptions.NormalizeModuleIdentifier(options.ModuleName)
-            : CompilationOptions.NormalizeModuleIdentifier(resolvedProjectName);
+            : null;
         options = string.Equals(options.ModuleName, resolvedFileModuleName, StringComparison.Ordinal)
             ? options
             : options with { ModuleName = resolvedFileModuleName };
@@ -515,7 +519,10 @@ public sealed class Compilation
         if (cachedCompilation != null && !cachedCompilation.Options.RequiresReanalysis(options))
         {
             foreach (var t in cachedCompilation.SyntaxTrees)
-                cachedTreeMap[t.FilePath] = t;
+            {
+                if (t.FilePath is { } tp)
+                    cachedTreeMap[tp] = t;
+            }
         }
 
         CompilationProfiler? profiler = options.Profile ? new CompilationProfiler() : null;
@@ -813,9 +820,10 @@ public sealed class Compilation
         {
             foreach (var tree in syntaxTrees)
             {
-                if (!changedPaths.Contains(tree.FilePath) &&
+                if (tree.FilePath is { } tp &&
+                    !changedPaths.Contains(tp) &&
                     !tree.WasMacroExpanded &&
-                    cachedCompilation.GetSemanticModel(tree.FilePath) is { } cachedModel &&
+                    cachedCompilation.GetSemanticModel(tp) is { } cachedModel &&
                     ReferenceEquals(tree, cachedModel.SyntaxTree))
                 {
                     reusableModels[tree] = cachedModel;
@@ -1034,7 +1042,7 @@ public sealed class Compilation
     private static List<DiagnosticInfo> ProjectDiagnostics(
         IReadOnlyList<Diagnostic> diagnostics,
         SourceText sourceText,
-        string filePath)
+        string? filePath)
     {
         var result = new List<DiagnosticInfo>(diagnostics.Count);
 

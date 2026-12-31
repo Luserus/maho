@@ -294,7 +294,9 @@ internal static class LosslessAttributeExtractor
         var shrunkList = new AttributeListSyntax(
             sourceList.OpenBracket,
             new SeparatedSyntaxList<AttributeApplication>(remainingApps),
-            sourceList.CloseBracket);
+            sourceList.CloseBracket,
+            sourceList.TargetToken,
+            sourceList.ColonToken);
 
         return ReplaceListInLists(lists, targetListIdx, shrunkList);
     }
@@ -309,7 +311,7 @@ internal static class LosslessAttributeExtractor
             if (list.Attributes.GetSeparator(i) is { } sep)
                 nodes.Add(sep);
         }
-        return new AttributeListSyntax(list.OpenBracket, new SeparatedSyntaxList<AttributeApplication>(nodes), list.CloseBracket);
+        return new AttributeListSyntax(list.OpenBracket, new SeparatedSyntaxList<AttributeApplication>(nodes), list.CloseBracket, list.TargetToken, list.ColonToken);
     }
 
     /// <summary>Returns a copy of <paramref name="lists"/> with the attribute list at <paramref name="idx"/> replaced.</summary>

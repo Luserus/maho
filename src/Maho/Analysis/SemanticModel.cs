@@ -235,7 +235,7 @@ public sealed partial class SemanticModel
         if (defSyntax is null && !Compilation.Context.IsDeclaredInCurrentProject(FindSymbolHandle(symbol)))
             return null;
 
-        string defPath = defSource?.FilePath ?? SyntaxTree.FilePath;
+        string? defPath = defSource?.FilePath ?? SyntaxTree.FilePath;
         var defSpan = defSyntax?.GetSpan() ?? default;
         var nameSpan = GetSymbolNameSpan(symbol) ?? defSpan;
 
@@ -290,7 +290,7 @@ public sealed partial class SemanticModel
         var targetHandle = FindSymbolHandle(symbol);
         var results = new List<ReferenceLocation>();
 
-        var seenRefs = new HashSet<(string FilePath, int Start, int Length)>();
+        var seenRefs = new HashSet<(string? FilePath, int Start, int Length)>();
 
         if (includeDeclaration)
         {
@@ -298,7 +298,7 @@ public sealed partial class SemanticModel
             if (defSyntax != null)
             {
                 var defSource = defSyntax.GetSource();
-                string defPath = defSource?.FilePath ?? SyntaxTree.FilePath;
+                string? defPath = defSource?.FilePath ?? SyntaxTree.FilePath;
                 var defSpan = GetSymbolNameSpan(symbol) ?? defSyntax.GetSpan() ?? default;
                 var spanInfo = TextSpanInfo.FromSpan(defSpan, defSource ?? SyntaxTree.SourceText);
                 string? contextLine = GetContextLine(defSource ?? SyntaxTree.SourceText, defSpan);
@@ -379,12 +379,12 @@ public sealed partial class SemanticModel
         SyntaxTree tree,
         TextSpan span,
         List<ReferenceLocation> results,
-        HashSet<(string FilePath, int Start, int Length)> seenRefs)
+        HashSet<(string? FilePath, int Start, int Length)> seenRefs)
     {
         if (span.Length <= 0)
             return;
 
-        string filePath = tree.FilePath;
+        string? filePath = tree.FilePath;
         if (!seenRefs.Add((filePath, span.Start, span.Length)))
             return;
 
@@ -400,7 +400,7 @@ public sealed partial class SemanticModel
     public IReadOnlyList<CodeLensInfo> GetCodeLenses()
     {
         var context = Compilation.Context;
-        var entries = new List<(Symbol Symbol, SymbolHandle Handle, TextSpanInfo NameSpanInfo, List<ReferenceLocation> Locations, HashSet<(string FilePath, int Start, int Length)> SeenRefs)>();
+        var entries = new List<(Symbol Symbol, SymbolHandle Handle, TextSpanInfo NameSpanInfo, List<ReferenceLocation> Locations, HashSet<(string? FilePath, int Start, int Length)> SeenRefs)>();
         var indexByHandle = new Dictionary<SymbolHandle, int>();
 
         void AddCandidate(SymbolHandle handle, Symbol symbol)
@@ -419,7 +419,7 @@ public sealed partial class SemanticModel
                 return;
 
             var nameSpanInfo = TextSpanInfo.FromSpan(nameSpan, SyntaxTree.SourceText);
-            var seen = new HashSet<(string FilePath, int Start, int Length)>
+            var seen = new HashSet<(string? FilePath, int Start, int Length)>
             {
                 (SyntaxTree.FilePath, nameSpanInfo.Start, nameSpanInfo.Length)
             };
@@ -517,7 +517,7 @@ public sealed partial class SemanticModel
         SyntaxTree tree,
         SyntaxNode refNode,
         List<ReferenceLocation> results,
-        HashSet<(string FilePath, int Start, int Length)> seenRefs)
+        HashSet<(string? FilePath, int Start, int Length)> seenRefs)
     {
         var refSource = refNode.GetSource();
         if (refSource is not null && !ReferenceEquals(refSource, tree.SourceText))
@@ -535,7 +535,7 @@ public sealed partial class SemanticModel
         SyntaxTree tree,
         MemberAccessExpression arrowAccess,
         List<ReferenceLocation> results,
-        HashSet<(string FilePath, int Start, int Length)> seenRefs)
+        HashSet<(string? FilePath, int Start, int Length)> seenRefs)
     {
         var refSource = arrowAccess.GetSource();
         if (refSource is not null && !ReferenceEquals(refSource, tree.SourceText))

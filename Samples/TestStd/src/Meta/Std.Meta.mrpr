@@ -1,7 +1,7 @@
-Name: "Std.Memory"
+Name: "StdMeta"
 OutputType: lib
 ImplicitTopLevel: false
 References: [
-    "../Core",
-    "../Runtime"
+    "../Core"
 ]
+

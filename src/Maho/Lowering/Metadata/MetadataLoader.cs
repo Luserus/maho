@@ -24,12 +24,12 @@ internal static class MetadataLoader
     {
         ArgumentNullException.ThrowIfNull(reader);
         var mod = reader.ModuleDefs.Length > 0 ? reader.ModuleDefs[0] : default;
-        string moduleName = mod.NameStr != 0 ? reader.Strings.GetString(mod.NameStr) : "Unknown";
+        string? moduleName = mod.NameStr != 0 ? reader.Strings.GetString(mod.NameStr) : null;
         string? moduleVersion = mod.ModuleVersionStr != 0 ? reader.Strings.GetString(mod.ModuleVersionStr) : null;
 
         var options = (baseOptions ?? CompilationOptions.Default) with
         {
-            ModuleName = CompilationOptions.NormalizeModuleIdentifier(moduleName),
+            ModuleName = !string.IsNullOrWhiteSpace(moduleName) ? CompilationOptions.NormalizeModuleIdentifier(moduleName) : null,
             ModuleVersion = moduleVersion,
             AllowManaged = mod.Flags.HasFlag(ModuleDefFlags.AllowManaged)
         };
@@ -46,7 +46,7 @@ internal static class MetadataLoader
 
         var context = BuildContext(reader, options, refContexts);
         return new Compilation(
-            moduleName,
+            moduleName ?? string.Empty,
             [],
             options,
             referencedCompilations ?? [],
@@ -144,14 +144,6 @@ internal static class MetadataLoader
                         gpRow.ParamKind,
                         gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.IsVariadic),
                         out var gpHandle);
-                    gpSym.HasExplicitLayout = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitLayout);
-                    gpSym.HasExplicitSized = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitSized);
-                    gpSym.HasExplicitUnsized = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitUnsized);
-                    gpSym.HasExplicitObject = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitObject);
-                    gpSym.HasExplicitClass = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitClass);
-                    gpSym.HasExplicitManaged = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitManaged);
-                    gpSym.HasExplicitUnmanaged = gpRow.ConstraintFlags.HasFlag(GenericParamConstraintFlags.HasExplicitUnmanaged);
-                    gpSym.HasExplicitStruct = gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.HasExplicitStruct);
                     gpSym.Variance = gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.Covariant)
                         ? Maho.Syntax.GenericParameterVariance.Covariant
                         : gpRow.ExtraFlags.HasFlag(GenericParamExtraFlags.Contravariant)

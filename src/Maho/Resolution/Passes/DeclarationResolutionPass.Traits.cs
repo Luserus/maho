@@ -72,6 +72,22 @@ internal sealed partial class DeclarationResolutionPass
         for (int ei = 0; ei < context.ExtensionSymbols.Count; ei++)
         {
             var ext = context.ExtensionSymbols[ei];
+            foreach (var bt in ext.BaseTraits)
+            {
+                if (bt.Handle is { } btH &&
+                    (HasOperatorOnTrait(btH, OperatorKind.Constructor) || HasOperatorOnTrait(btH, OperatorKind.ManagedConstructor)))
+                {
+                    foreach (var (mH, mSym) in ext.Scope.Symbols)
+                    {
+                        if (mSym is FunctionSymbol fm &&
+                            (fm.ExplicitTraitName is { } ein && (ein.Last.Text is "Constructor" or "ManagedConstructor") ||
+                             fm.Name.Text is "Init"))
+                        {
+                            context.RegisterConstructorMethod(mH);
+                        }
+                    }
+                }
+            }
             if (ext.TargetTypeHandle is not { } targetH)
                 continue;
             if (!extByTarget.TryGetValue(targetH, out var extList))
@@ -1730,22 +1746,6 @@ internal sealed partial class DeclarationResolutionPass
                     if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Sized, out var sizedH) && ub == sizedH)
                     {
                         if (!targetType.IsSized(context))
-                        {
-                            context.Diagnostics.ReportAssociatedTypeBoundViolation(
-                                implSpan,
-                                ownerName,
-                                ifaceAlias.Name.Text,
-                                targetType.ToDisplayString(context),
-                                effBound.ToDisplayString(context),
-                                implSource,
-                                ifaceSpan,
-                                ifaceSource);
-                        }
-                        continue;
-                    }
-                    if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && ub == unsizedH)
-                    {
-                        if (!targetType.IsKnownUnsized(context))
                         {
                             context.Diagnostics.ReportAssociatedTypeBoundViolation(
                                 implSpan,

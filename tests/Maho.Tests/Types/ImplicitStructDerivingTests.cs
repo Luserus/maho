@@ -25,7 +25,7 @@ public sealed class ImplicitStructDerivingTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -34,8 +34,8 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
             [IntrinsicType("Struct")]
@@ -63,7 +63,7 @@ public sealed class ImplicitStructDerivingTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -72,8 +72,8 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
             [IntrinsicType("Object")]
@@ -97,7 +97,7 @@ public sealed class ImplicitStructDerivingTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -106,8 +106,8 @@ public sealed class ImplicitStructDerivingTests
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
 
             [IntrinsicType("Struct")]

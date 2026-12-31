@@ -559,17 +559,19 @@ public sealed class ScopedConformanceAndModuleResolutionTests
     }
 
     [Fact]
-    public void MiryoProjectParser_SeparatesModuleNameAndArtifactName()
+    public void MiryoProjectParser_SeparatesNameAndArtifactName()
     {
-        string mhpr = """
-            ModuleName : "MySymbolicModule";
+        string mrpr = """
+            Name : "MySymbolicModule";
             ArtifactName : "my-custom-binary";
             """;
 
-        MahoProjectConfiguration config = MahoProjectFileParser.Parse(mhpr);
+        MahoProjectConfiguration config = MahoProjectFileParser.Parse(mrpr);
 
-        Assert.Equal("MySymbolicModule", config.ModuleName);
+        Assert.Equal("MySymbolicModule", config.Name);
         Assert.Equal("my-custom-binary", config.ArtifactName);
+
+        Assert.Throws<MahoProjectParseException>(() => MahoProjectFileParser.Parse("ModuleName : \"Legacy\";"));
     }
 
     [Fact]

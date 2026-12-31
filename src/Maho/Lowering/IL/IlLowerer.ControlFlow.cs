@@ -42,10 +42,20 @@ internal sealed partial class IlLowerer
                 {
                     var decl = vd.Declaration.Declarator;
                     string name = decl.Identifier is SimpleName sn ? sn.Name.Value : decl.Identifier.ToString() ?? string.Empty;
-                    uint slot = s.EnsureVar(bb, name);
+                    uint slot = s.LocalVarSlotsBySyntax is not null && s.LocalVarSlotsBySyntax.TryGetValue(vd.Declaration, out uint bySyn)
+                        ? bySyn
+                        : s.EnsureVar(bb, name);
                     var rhs = LowerExpr(s, ref bb, init.Initializer);
                     if (!s.Body.IsBlockTerminated(bb))
+                    {
+                        var rhsType = s.Ctx.Resolution.GetExpressionType(init.Initializer) ?? TypeRef.Unresolved;
+                        if (s.VarTypes.TryGetValue(slot, out var dstVarType) && dstVarType.IsResolved && rhsType.IsResolved)
+                        {
+                            rhs = TryCoerceBoxUnsized(s, bb, rhs, rhsType, dstVarType);
+                            rhs = TryCoerceTraitFatPtr(s, bb, init.Initializer, rhs, rhsType, dstVarType);
+                        }
                         s.Body.EmitAssignInit(bb, EilPlace.Var(slot), rhs);
+                    }
                 }
                 break;
 
@@ -191,6 +201,24 @@ internal sealed partial class IlLowerer
         return EilOperand.MoveVar(coercedBox);
     }
 
+    private static EilOperand TryCoerceTraitFatPtr(LowerState s, uint bb, Expression srcExpr, EilOperand val, TypeRef srcType, TypeRef dstType)
+    {
+        if (TryUnwrapTraitTarget(s.Ctx.Resolution, dstType, out var traitH) &&
+            !TryUnwrapTraitTarget(s.Ctx.Resolution, srcType, out _) &&
+            TryResolveConcreteTypeOfExpr(s.Ctx.Resolution, srcExpr, out var concreteH))
+        {
+            var traitTok = Metadata.MetadataLowerer.GetOrCreateTypeToken(s.Ctx, traitH);
+            var concreteTok = Metadata.MetadataLowerer.GetOrCreateTypeToken(s.Ctx, concreteH);
+            if (!traitTok.IsNull && !concreteTok.IsNull)
+            {
+                uint dynTmp = s.AllocTemp(bb, dstType);
+                s.Body.EmitDynMake(bb, EilPlace.Var(dynTmp), val, concreteTok, traitTok);
+                return EilOperand.MoveVar(dynTmp);
+            }
+        }
+        return val;
+    }
+
     private static bool LowerStatement(LowerState s, ref uint bb, LocalStatement stmt)
     {
         switch (stmt)
@@ -205,7 +233,10 @@ internal sealed partial class IlLowerer
                         uint? origMoved = GetMovedVar(val);
                         var retExprType = s.Ctx.Resolution.GetExpressionType(retExpr) ?? TypeRef.Unresolved;
                         if (s.CurrentReturnType.IsResolved && retExprType.IsResolved)
+                        {
                             val = TryCoerceBoxUnsized(s, bb, val, retExprType, s.CurrentReturnType);
+                            val = TryCoerceTraitFatPtr(s, bb, retExpr, val, retExprType, s.CurrentReturnType);
+                        }
                         s.EmitScopeExitNoPop(bb, s.Scopes.Count, excludeVar: origMoved);
                         s.Body.EmitRet(bb, val);
                     }
@@ -259,7 +290,10 @@ internal sealed partial class IlLowerer
                         {
                             var rhsType = s.Ctx.Resolution.GetExpressionType(init.Initializer) ?? TypeRef.Unresolved;
                             if (s.VarTypes.TryGetValue(slot, out var dstVarType) && dstVarType.IsResolved && rhsType.IsResolved)
+                            {
                                 singleRhs = TryCoerceBoxUnsized(s, bb, singleRhs, rhsType, dstVarType);
+                                singleRhs = TryCoerceTraitFatPtr(s, bb, init.Initializer, singleRhs, rhsType, dstVarType);
+                            }
                             s.Body.EmitAssignInit(bb, EilPlace.Var(slot), singleRhs);
                             if (s.Generator is { } genInit && genInit.OwningInitFlags.TryGetValue(slot, out var initFlagTok))
                             {
@@ -316,17 +350,21 @@ internal sealed partial class IlLowerer
             case LocalYieldStatement yld:
                 if (s.Generator is { } gen)
                 {
-                    if (s.TryDepth > 0)
-                    {
-                        s.Ctx.Diagnostics.ReportError(
-                            "EI0005",
-                            "'yield' inside 'try'/'catch'/'finally' blocks is not yet supported",
-                            yld.GetSpan() ?? default,
-                            yld.GetSource());
-                        return false;
-                    }
                     if (yld.IsBreak)
                     {
+                        // Run enclosing finally blocks innermost-to-outermost (skipping any finally we are already inside).
+                        if (gen.ActiveEhRegions.Count > 0)
+                        {
+                            foreach (var region in gen.ActiveEhRegions)
+                            {
+                                if (region.FinallyBlock is not null && !region.InFinally)
+                                {
+                                    s.TryDepth++;
+                                    _ = LowerBlockExpr(s, ref bb, region.FinallyBlock);
+                                    s.TryDepth--;
+                                }
+                            }
+                        }
                         if (!s.Body.IsBlockTerminated(bb))
                             s.Body.EmitBr(bb, gen.DoneBb);
                         return true;
@@ -348,6 +386,18 @@ internal sealed partial class IlLowerer
                     int stateId = gen.NextStateId++;
                     uint resumeBb = s.Body.DefineBlock();
                     gen.ResumeCases.Add((stateId, resumeBb));
+
+                    if (gen.ActiveEhRegions.Count > 0)
+                    {
+                        var finList = new List<BlockExpression>();
+                        foreach (var region in gen.ActiveEhRegions)
+                        {
+                            if (region.FinallyBlock is not null && !region.InFinally)
+                                finList.Add(region.FinallyBlock);
+                        }
+                        if (finList.Count > 0)
+                            gen.YieldFinallyChains[stateId] = [.. finList];
+                    }
 
                     GeneratorLowerer.SaveHoistedSlots(s, bb);
                     var statePlace = EilPlace.Var(0, EilPlaceProj.DerefRef(), new EilPlaceProj { Kind = EilPlaceProjKind.Field, Token = gen.Info.StateFieldToken });
@@ -809,10 +859,239 @@ internal sealed partial class IlLowerer
         return false;
     }
 
+    private static SymbolHandle FindAsyncTraitMethod(ResolutionContext res, TypeRef targetType, string shortName, string qualifiedName)
+    {
+        var unwrapped = TypeRef.UnwrapDyn(targetType);
+        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType)
+            unwrapped = unwrapped.SpecialType is AliasSemanticType al ? al.TargetType : ((ReferenceSemanticType)unwrapped.SpecialType!).ElementType;
+
+        if (unwrapped.Handle is not { } rawH)
+            return default;
+        var uH = res.UnwrapAlias(rawH);
+        var sym = res.GetTypeSymbol(uH);
+        if (sym is null)
+            return default;
+
+        static SymbolHandle SearchScope(Scope? sc, string sName, string qName)
+        {
+            if (sc is null) return default;
+            foreach (var (mh, ms) in sc.Symbols)
+            {
+                if (ms is FunctionSymbol m && (m.Name.Text == sName || m.Name.Text == qName))
+                    return mh;
+            }
+            return default;
+        }
+
+        var direct = SearchScope(sym.EnclosingScope.GetChildScope(uH), shortName, qualifiedName);
+        if (direct != default)
+            return direct;
+
+        foreach (var ext in res.ExtensionSymbols)
+        {
+            if (ext.TargetTypeHandle is not { } eth || res.UnwrapAlias(eth) != uH)
+                continue;
+            foreach (var (mh, ms) in ext.Scope.Symbols)
+            {
+                if (ms is FunctionSymbol m && (m.Name.Text == shortName || m.Name.Text == qualifiedName))
+                    return mh;
+            }
+        }
+        return default;
+    }
+
+    private static EilOperand LowerAwaitExpr(LowerState s, ref uint bb, AwaitExpression awaitExpr)
+    {
+        var res = s.Ctx.Resolution;
+        var futOp = LowerExpr(s, ref bb, awaitExpr.Operand);
+        if (s.Body.IsBlockTerminated(bb))
+            return futOp;
+
+        var futType = res.GetExpressionType(awaitExpr.Operand) ?? TypeRef.Unresolved;
+        var unwrapped = TypeRef.UnwrapDyn(futType);
+        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType)
+            unwrapped = unwrapped.SpecialType is AliasSemanticType al ? al.TargetType : ((ReferenceSemanticType)unwrapped.SpecialType!).ElementType;
+
+        SymbolHandle pollMethodH = FindAsyncTraitMethod(res, unwrapped, "Poll", "Future.Poll");
+        if (pollMethodH == default)
+        {
+            s.Ctx.Diagnostics.ReportMissingLoweringTarget("Future.Poll for await expression", awaitExpr.GetSpan() ?? default, awaitExpr.GetSource());
+            return futOp;
+        }
+
+        var futSlot = s.AllocTemp(bb, unwrapped);
+        s.Body.EmitAssignInit(bb, EilPlace.Var(futSlot), futOp);
+
+        // Locate Context parameter type for Poll(this mut&, cx: Context mut&) -> Poll<TOutput>.
+        var pollFnSym = res.GetFunctionSymbol(pollMethodH)!;
+        TypeRef cxType = pollFnSym.Parameters.Count >= 2
+            ? TypeRef.UnwrapDyn(res.GetParameterSymbol(pollFnSym.Parameters[1])?.Type ?? TypeRef.Unresolved)
+            : TypeRef.Unresolved;
+        if (cxType.SpecialType is ReferenceSemanticType cxRef)
+            cxType = cxRef.ElementType;
+        var cxTok = cxType.IsResolved ? ResolveTypeRefToken(s.Ctx, cxType, s.IsOpenGeneric) : s.Ctx.I32TypeToken;
+        uint cxSlot = s.AllocTemp(bb, cxType);
+        s.Body.EmitAssign(bb, EilPlace.Var(cxSlot), EilOperand.Constant(EilConst.Init(EilConstInitKind.ZeroInit, cxTok)));
+
+        uint pollLoopBb = s.Body.DefineBlock();
+        uint readyBb = s.Body.DefineBlock();
+        s.Body.EmitBr(bb, pollLoopBb);
+
+        uint futPtr = s.AllocTemp(pollLoopBb);
+        uint cxPtr = s.AllocTemp(pollLoopBb);
+        s.Body.EmitBorrow(pollLoopBb, isMut: true, EilPlace.Var(futPtr), EilPlace.Var(futSlot), EilBorrowKind.AliasOrRef);
+        s.Body.EmitBorrow(pollLoopBb, isMut: true, EilPlace.Var(cxPtr), EilPlace.Var(cxSlot), EilBorrowKind.AliasOrRef);
+        uint pollResVar = s.AllocTemp(pollLoopBb, pollFnSym.ReturnType);
+        EmitResolvedCall(s, pollLoopBb, EilPlace.Var(pollResVar), pollMethodH, [EilOperand.MoveVar(futPtr), EilOperand.MoveVar(cxPtr)]);
+        s.Body.EmitBorrowEnd(pollLoopBb, cxPtr);
+        s.Body.EmitBorrowEnd(pollLoopBb, futPtr);
+
+        MetaToken readyVarTok = MetaToken.Null;
+        long readyDisc = 0;
+        var retUnwrapped = TypeRef.UnwrapDyn(pollFnSym.ReturnType);
+        if (retUnwrapped.Handle is { } prH && res.GetTypeSymbol(res.UnwrapAlias(prH)) is ISumTypeSymbol pollEnum)
+        {
+            foreach (var vh in pollEnum.EnumVariants)
+            {
+                if (res.GetEnumVariantSymbol(vh) is { } ev && string.Equals(ev.Name.Text, "Ready", System.StringComparison.Ordinal))
+                {
+                    readyVarTok = ResolveVariantToken(s.Ctx, vh);
+                    readyDisc = ev.DiscriminantValue;
+                    break;
+                }
+            }
+        }
+
+        uint discVar = s.AllocTemp(pollLoopBb);
+        s.Body.EmitAggDiscriminant(pollLoopBb, EilPlace.Var(discVar), EilPlace.Var(pollResVar));
+        s.Body.EmitSwitch(pollLoopBb, EilOperand.MoveVar(discVar), pollLoopBb, [(readyDisc, readyBb)]);
+
+        bb = readyBb;
+        var readyPayload = EilPlace.Var(pollResVar, new EilPlaceProj { Kind = EilPlaceProjKind.Variant, Token = readyVarTok, Flags = 0 });
+        return s.ReadPlace(readyPayload);
+    }
+
     private static EilOperand LowerForExpr(LowerState s, ref uint bb, ForExpression forExpr)
     {
         var res = s.Ctx.Resolution;
         var unitTok = GetUnitTypeToken(s.Ctx);
+
+        if (forExpr.IsAwait)
+        {
+            var streamOp = LowerExpr(s, ref bb, forExpr.Collection);
+            if (s.Body.IsBlockTerminated(bb))
+                return streamOp;
+
+            var streamType = TypeRef.UnwrapDyn(res.GetExpressionType(forExpr.Collection) ?? TypeRef.Unresolved);
+            while (streamType.SpecialType is AliasSemanticType or ReferenceSemanticType)
+                streamType = streamType.SpecialType is AliasSemanticType al ? al.TargetType : ((ReferenceSemanticType)streamType.SpecialType!).ElementType;
+
+            SymbolHandle pollNextH = FindAsyncTraitMethod(res, streamType, "PollNext", "AsyncIterator.PollNext");
+            if (pollNextH == default)
+            {
+                s.Ctx.Diagnostics.ReportMissingLoweringTarget("AsyncIterator.PollNext for 'for await' loop", forExpr.GetSpan() ?? default, forExpr.GetSource());
+                uint emptyU = s.AllocTemp(bb);
+                s.Body.EmitAggStruct(bb, EilPlace.Var(emptyU), unitTok, []);
+                return EilOperand.MoveVar(emptyU);
+            }
+
+            var pollFnSym = res.GetFunctionSymbol(pollNextH)!;
+            uint streamSlot = s.AllocTemp(bb, streamType);
+            s.Body.EmitAssignInit(bb, EilPlace.Var(streamSlot), streamOp);
+
+            TypeRef cxType = pollFnSym.Parameters.Count >= 2
+                ? TypeRef.UnwrapDyn(res.GetParameterSymbol(pollFnSym.Parameters[1])?.Type ?? TypeRef.Unresolved)
+                : TypeRef.Unresolved;
+            if (cxType.SpecialType is ReferenceSemanticType cxRef)
+                cxType = cxRef.ElementType;
+            var cxTok = cxType.IsResolved ? ResolveTypeRefToken(s.Ctx, cxType, s.IsOpenGeneric) : s.Ctx.I32TypeToken;
+            uint cxSlot = s.AllocTemp(bb, cxType);
+            s.Body.EmitAssign(bb, EilPlace.Var(cxSlot), EilOperand.Constant(EilConst.Init(EilConstInitKind.ZeroInit, cxTok)));
+
+            MetaToken readyTok = MetaToken.Null;
+            long readyDisc = 0;
+            MetaToken someTok = MetaToken.Null;
+            long someDisc = 0;
+            if (TypeRef.UnwrapDyn(pollFnSym.ReturnType).Handle is { } prH && res.GetTypeSymbol(res.UnwrapAlias(prH)) is ISumTypeSymbol pollEnum)
+            {
+                foreach (var vh in pollEnum.EnumVariants)
+                {
+                    if (res.GetEnumVariantSymbol(vh) is { } ev && string.Equals(ev.Name.Text, "Ready", System.StringComparison.Ordinal))
+                    {
+                        readyTok = ResolveVariantToken(s.Ctx, vh);
+                        readyDisc = ev.DiscriminantValue;
+                        break;
+                    }
+                }
+            }
+            if (res.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH) && res.GetTypeSymbol(optH) is ISumTypeSymbol optEnum)
+            {
+                foreach (var vh in optEnum.EnumVariants)
+                {
+                    if (res.GetEnumVariantSymbol(vh) is { } ev && string.Equals(ev.Name.Text, "Some", System.StringComparison.Ordinal))
+                    {
+                        someTok = ResolveVariantToken(s.Ctx, vh);
+                        someDisc = ev.DiscriminantValue;
+                        break;
+                    }
+                }
+            }
+
+            uint headBb = s.Body.DefineBlock();
+            uint readyBb = s.Body.DefineBlock();
+            uint bodyBb = s.Body.DefineBlock();
+            uint exitBb = s.Body.DefineBlock();
+            s.Body.EmitBr(bb, headBb);
+
+            uint sPtr = s.AllocTemp(headBb);
+            uint cPtr = s.AllocTemp(headBb);
+            s.Body.EmitBorrow(headBb, isMut: true, EilPlace.Var(sPtr), EilPlace.Var(streamSlot), EilBorrowKind.AliasOrRef);
+            s.Body.EmitBorrow(headBb, isMut: true, EilPlace.Var(cPtr), EilPlace.Var(cxSlot), EilBorrowKind.AliasOrRef);
+            uint pollRes = s.AllocTemp(headBb, pollFnSym.ReturnType);
+            EmitResolvedCall(s, headBb, EilPlace.Var(pollRes), pollNextH, [EilOperand.MoveVar(sPtr), EilOperand.MoveVar(cPtr)]);
+            s.Body.EmitBorrowEnd(headBb, cPtr);
+            s.Body.EmitBorrowEnd(headBb, sPtr);
+
+            uint pDisc = s.AllocTemp(headBb);
+            s.Body.EmitAggDiscriminant(headBb, EilPlace.Var(pDisc), EilPlace.Var(pollRes));
+            s.Body.EmitSwitch(headBb, EilOperand.MoveVar(pDisc), headBb, [(readyDisc, readyBb)]);
+
+            var optType = pollFnSym.ReturnType.SpecialType is GenericSemanticType prg && prg.TypeArguments.Count >= 1
+                ? prg.TypeArguments[0]
+                : TypeRef.Unresolved;
+            var itemType = optType.SpecialType is GenericSemanticType optGen && optGen.TypeArguments.Count >= 1
+                ? optGen.TypeArguments[0]
+                : (optType.SpecialType is OptionalSemanticType optSem ? optSem.ElementType : TypeRef.Unresolved);
+
+            var readyPayload = EilPlace.Var(pollRes, new EilPlaceProj { Kind = EilPlaceProjKind.Variant, Token = readyTok, Flags = 0 });
+            uint optSlot = s.AllocTemp(readyBb, optType);
+            s.Body.EmitAssignInit(readyBb, EilPlace.Var(optSlot), s.ReadPlace(readyPayload, optType));
+            uint oDisc = s.AllocTemp(readyBb);
+            s.Body.EmitAggDiscriminant(readyBb, EilPlace.Var(oDisc), EilPlace.Var(optSlot));
+            s.Body.EmitSwitch(readyBb, EilOperand.MoveVar(oDisc), exitBb, [(someDisc, bodyBb)]);
+
+            s.Loops.Push((headBb, exitBb, s.Scopes.Count));
+            s.PushScope();
+            uint curBody = bodyBb;
+            if (forExpr.Declaration is { } aDecl && aDecl.Declarator.Identifier is SimpleName aSn)
+            {
+                uint elemSlot = s.LocalVarSlotsBySyntax is not null && s.LocalVarSlotsBySyntax.TryGetValue(aDecl, out uint bySyn)
+                    ? bySyn
+                    : s.EnsureVar(curBody, aSn.Name.Value, type: itemType);
+                s.Body.EmitAssignInit(curBody, EilPlace.Var(elemSlot), s.ReadPlace(EilPlace.Var(optSlot, new EilPlaceProj { Kind = EilPlaceProjKind.Variant, Token = someTok, Flags = 0 }), itemType));
+            }
+            _ = LowerExpr(s, ref curBody, forExpr.Body);
+            s.EmitScopeExitNoPop(curBody, 1);
+            s.PopScopeOnly();
+            if (!s.Body.IsBlockTerminated(curBody))
+                s.Body.EmitBr(curBody, headBb);
+            s.Loops.Pop();
+
+            bb = exitBb;
+            uint aUnit = s.AllocTemp(bb);
+            s.Body.EmitAggStruct(bb, EilPlace.Var(aUnit), unitTok, []);
+            return EilOperand.MoveVar(aUnit);
+        }
 
         // Statically unroll `const for` in concrete bodies.
         if (!s.IsOpenGeneric && res.ResolvedTree.TryGetConstForElements(forExpr, out var constElems))
@@ -997,14 +1276,15 @@ internal sealed partial class IlLowerer
 
     private static EilOperand LowerMatchExpr(LowerState s, ref uint bb, MatchExpression matchExpr)
     {
-        var res = s.Ctx.Resolution;
         var scrutVal = LowerExpr(s, ref bb, matchExpr.Expression);
         if (s.Body.IsBlockTerminated(bb))
             return scrutVal;
 
-        uint scrutVar = s.AllocTemp(bb);
+        var scrutType = s.Ctx.Resolution.GetExpressionType(matchExpr.Expression) ?? TypeRef.Unresolved;
+        var matchResultType = s.Ctx.Resolution.GetExpressionType(matchExpr) ?? TypeRef.Unresolved;
+        uint scrutVar = s.AllocTemp(bb, scrutType);
         s.Body.EmitAssignInit(bb, EilPlace.Var(scrutVar), scrutVal);
-        uint resultVar = s.AllocTemp(bb);
+        uint resultVar = s.AllocTemp(bb, matchResultType);
 
         if (matchExpr.Arms.Count == 0)
             return EilOperand.MoveVar(resultVar);
@@ -1017,54 +1297,38 @@ internal sealed partial class IlLowerer
         {
             var arm = matchExpr.Arms[i];
             bool isLast = i == matchExpr.Arms.Count - 1;
-            bool isFallbackArm = isLast || arm.Pattern is WildcardPattern or VariablePattern;
-            uint armBb;
-            uint nextBb;
+            bool isUnguardedFallback = arm.GuardExpression is null && (isLast || arm.Pattern is WildcardPattern or VariablePattern);
+            uint nextBb = s.Body.DefineBlock();
+            uint matchPassBb;
 
-            if (isFallbackArm)
+            if (isUnguardedFallback)
             {
-                armBb = !s.Body.IsBlockTerminated(curTestBb) ? curTestBb : s.Body.DefineBlock();
-                nextBb = armBb;
-            }
-            else if (arm.Pattern is EnumVariantPattern evp && res.ResolvedTree.TryGetReference(evp, out var vHandle))
-            {
-                armBb = s.Body.DefineBlock();
-                nextBb = s.Body.DefineBlock();
-                uint discVar = s.AllocTemp(curTestBb);
-                s.Body.EmitAggDiscriminant(curTestBb, EilPlace.Var(discVar), EilPlace.Var(scrutVar));
-                long discVal = res.GetEnumVariantSymbol(vHandle)?.DiscriminantValue ?? 0;
-                s.Body.EmitSwitch(curTestBb, EilOperand.MoveVar(discVar), nextBb, [(discVal, armBb)]);
-            }
-            else if (arm.Pattern is LiteralPattern lp)
-            {
-                armBb = s.Body.DefineBlock();
-                nextBb = s.Body.DefineBlock();
-                var litOp = EmitLiteralValue(s.Ctx, lp.Literal);
-                uint cmpVar = s.AllocTemp(curTestBb);
-                if (s.Ctx.IntrinsicFuncsByOpId.TryGetValue(EilIntrinsicOps.IEq, out var eqTok))
-                    s.Body.EmitCall(curTestBb, EilPlace.Var(cmpVar), eqTok, [EilOperand.CopyVar(scrutVar), litOp]);
-                else
-                    s.Body.EmitCmpIsNull(curTestBb, EilPlace.Var(cmpVar), EilOperand.CopyVar(scrutVar));
-                s.Body.EmitBrIf(curTestBb, EilOperand.MoveVar(cmpVar), armBb, nextBb);
-            }
-            else if (arm.Pattern is TypePattern tp)
-            {
-                armBb = s.Body.DefineBlock();
-                nextBb = s.Body.DefineBlock();
-                var targetTok = ResolveTypeToken(s.Ctx, tp.Type, s.IsOpenGeneric);
-                uint isVar = s.AllocTemp(curTestBb);
-                s.Body.EmitCast(curTestBb, EilOpCode.CastIsType, EilPlace.Var(isVar), EilOperand.CopyVar(scrutVar), targetTok);
-                s.Body.EmitBrIf(curTestBb, EilOperand.MoveVar(isVar), armBb, nextBb);
+                matchPassBb = !s.Body.IsBlockTerminated(curTestBb) ? curTestBb : s.Body.DefineBlock();
             }
             else
             {
-                armBb = !s.Body.IsBlockTerminated(curTestBb) ? curTestBb : s.Body.DefineBlock();
-                nextBb = s.Body.DefineBlock();
+                matchPassBb = s.Body.DefineBlock();
+                LowerPatternTest(s, curTestBb, arm.Pattern, EilPlace.Var(scrutVar), matchPassBb, nextBb);
             }
 
-            uint curArm = armBb;
+            uint curArm = matchPassBb;
             s.PushScope();
             BindPatternLocals(s, curArm, arm.Pattern, EilPlace.Var(scrutVar));
+
+            if (arm.GuardExpression is not null)
+            {
+                var guardOp = LowerExpr(s, ref curArm, arm.GuardExpression);
+                if (!s.Body.IsBlockTerminated(curArm))
+                {
+                    uint armBodyBb = s.Body.DefineBlock();
+                    uint guardFailBb = s.Body.DefineBlock();
+                    s.Body.EmitBrIf(curArm, guardOp, armBodyBb, guardFailBb);
+                    s.EmitScopeExitNoPop(guardFailBb, 1);
+                    s.Body.EmitBr(guardFailBb, nextBb);
+                    curArm = armBodyBb;
+                }
+            }
+
             var armVal = LowerExpr(s, ref curArm, arm.Expression);
             if (!s.Body.IsBlockTerminated(curArm))
             {
@@ -1081,17 +1345,180 @@ internal sealed partial class IlLowerer
             curTestBb = nextBb;
         }
 
+        if (!s.Body.IsBlockTerminated(curTestBb))
+            s.Body.EmitUnreachable(curTestBb);
+
         if (anyFallsThrough)
         {
             bb = joinBb;
         }
         else
         {
-            // All arms terminated; still ensure joinBb has a terminator.
             s.Body.EmitUnreachable(joinBb);
             bb = joinBb;
         }
         return EilOperand.MoveVar(resultVar);
+    }
+
+    private static void LowerPatternTest(
+        LowerState s,
+        uint testBb,
+        PatternSyntax pattern,
+        EilPlace scrutPlace,
+        uint passBb,
+        uint failBb)
+    {
+        if (s.Body.IsBlockTerminated(testBb))
+            return;
+
+        var res = s.Ctx.Resolution;
+        switch (pattern)
+        {
+            case WildcardPattern:
+            case VariablePattern:
+            case RestPattern:
+                s.Body.EmitBr(testBb, passBb);
+                return;
+
+            case EnumVariantPattern evp:
+                if (res.ResolvedTree.TryGetReference(evp, out var vHandle))
+                {
+                    if (vHandle.Kind == SymbolKind.Variable)
+                    {
+                        s.Body.EmitBr(testBb, passBb);
+                        return;
+                    }
+                    uint discVar = s.AllocTemp(testBb);
+                    s.Body.EmitAggDiscriminant(testBb, EilPlace.Var(discVar), scrutPlace);
+                    long discVal = res.GetEnumVariantSymbol(vHandle)?.DiscriminantValue ?? 0;
+                    uint subPassBb = evp.SubPatterns is { Count: > 0 } ? s.Body.DefineBlock() : passBb;
+                    s.Body.EmitSwitch(testBb, EilOperand.MoveVar(discVar), failBb, [(discVal, subPassBb)]);
+                    if (evp.SubPatterns is { Count: > 0 } subs)
+                    {
+                        var vTok = ResolveVariantToken(s.Ctx, vHandle);
+                        uint cur = subPassBb;
+                        for (int i = 0; i < subs.Count; i++)
+                        {
+                            bool isLastSub = i == subs.Count - 1;
+                            uint nextSub = isLastSub ? passBb : s.Body.DefineBlock();
+                            LowerPatternTest(s, cur, subs[i], scrutPlace.WithProj(new EilPlaceProj { Kind = EilPlaceProjKind.Variant, Token = vTok, Flags = (byte)i }), nextSub, failBb);
+                            cur = nextSub;
+                        }
+                    }
+                    return;
+                }
+                s.Body.EmitBr(testBb, passBb);
+                return;
+
+            case LiteralPattern lp:
+                {
+                    var litOp = EmitLiteralValue(s.Ctx, lp.Literal);
+                    if (!res.ResolvedTree.TryGetReference(lp, out var eqHandle))
+                    {
+                        s.Body.EmitBr(testBb, passBb);
+                        return;
+                    }
+                    uint cmpVar = s.AllocTemp(testBb);
+                    EmitResolvedCall(s, testBb, EilPlace.Var(cmpVar), eqHandle, [s.ReadPlace(scrutPlace), litOp]);
+                    s.Body.EmitBrIf(testBb, EilOperand.MoveVar(cmpVar), passBb, failBb);
+                    return;
+                }
+
+            case TypePattern tp:
+                {
+                    var targetTok = ResolveTypeToken(s.Ctx, tp.Type, s.IsOpenGeneric);
+                    uint isVar = s.AllocTemp(testBb);
+                    s.Body.EmitCast(testBb, EilOpCode.CastIsType, EilPlace.Var(isVar), s.ReadPlace(scrutPlace), targetTok);
+                    s.Body.EmitBrIf(testBb, EilOperand.MoveVar(isVar), passBb, failBb);
+                    return;
+                }
+
+            case OrPattern orPat:
+                {
+                    uint tryRightBb = s.Body.DefineBlock();
+                    LowerPatternTest(s, testBb, orPat.Left, scrutPlace, passBb, tryRightBb);
+                    LowerPatternTest(s, tryRightBb, orPat.Right, scrutPlace, passBb, failBb);
+                    return;
+                }
+
+            case AndPattern andPat:
+                {
+                    uint tryRightBb = s.Body.DefineBlock();
+                    LowerPatternTest(s, testBb, andPat.Left, scrutPlace, tryRightBb, failBb);
+                    LowerPatternTest(s, tryRightBb, andPat.Right, scrutPlace, passBb, failBb);
+                    return;
+                }
+
+            case NotPattern notPat:
+                LowerPatternTest(s, testBb, notPat.Inner, scrutPlace, failBb, passBb);
+                return;
+
+            case RangePattern rng:
+                {
+                    if (!res.ResolvedTree.TryGetRangePatternOps(rng, out var rangeOps) ||
+                        rangeOps.GeMethod == default ||
+                        rangeOps.HiMethod == default)
+                    {
+                        s.Ctx.Diagnostics.ReportMissingLoweringTarget(
+                            $"comparison operators for range pattern '{(rng.IsInclusive ? "..=" : "..")}'",
+                            rng.GetSpan() ?? default,
+                            rng.GetSource());
+                        s.Body.EmitBr(testBb, failBb);
+                        return;
+                    }
+                    var loOp = EmitLiteralValue(s.Ctx, rng.Start);
+                    var hiOp = EmitLiteralValue(s.Ctx, rng.End);
+                    uint loOk = s.AllocTemp(testBb);
+                    EmitResolvedCall(s, testBb, EilPlace.Var(loOk), rangeOps.GeMethod, [s.ReadPlace(scrutPlace), loOp]);
+                    uint checkHiBb = s.Body.DefineBlock();
+                    s.Body.EmitBrIf(testBb, EilOperand.MoveVar(loOk), checkHiBb, failBb);
+                    uint hiOk = s.AllocTemp(checkHiBb);
+                    EmitResolvedCall(s, checkHiBb, EilPlace.Var(hiOk), rangeOps.HiMethod, [s.ReadPlace(scrutPlace), hiOp]);
+                    s.Body.EmitBrIf(checkHiBb, EilOperand.MoveVar(hiOk), passBb, failBb);
+                    return;
+                }
+
+            case TuplePattern tupPat:
+                {
+                    uint cur = testBb;
+                    for (int i = 0; i < tupPat.Elements.Count; i++)
+                    {
+                        if (tupPat.Elements[i] is RestPattern)
+                            break;
+                        uint next = i == tupPat.Elements.Count - 1 ? passBb : s.Body.DefineBlock();
+                        LowerPatternTest(s, cur, tupPat.Elements[i], scrutPlace.WithProj(EilPlaceProj.TupleElem((uint)i)), next, failBb);
+                        cur = next;
+                    }
+                    if (cur != passBb && !s.Body.IsBlockTerminated(cur))
+                        s.Body.EmitBr(cur, passBb);
+                    return;
+                }
+
+            case SlicePattern slicePat:
+                {
+                    uint cur = testBb;
+                    int restIdx = -1;
+                    for (int i = 0; i < slicePat.Elements.Count; i++)
+                    {
+                        if (slicePat.Elements[i] is RestPattern) { restIdx = i; break; }
+                    }
+                    int countToCheck = restIdx >= 0 ? restIdx : slicePat.Elements.Count;
+                    for (int i = 0; i < countToCheck; i++)
+                    {
+                        var idxOp = EilOperand.Constant(EilConst.Int(s.Ctx.I32TypeToken, i));
+                        uint next = i == countToCheck - 1 ? passBb : s.Body.DefineBlock();
+                        LowerPatternTest(s, cur, slicePat.Elements[i], scrutPlace.WithProj(EilPlaceProj.ArrayIndex(idxOp)), next, failBb);
+                        cur = next;
+                    }
+                    if (cur != passBb && !s.Body.IsBlockTerminated(cur))
+                        s.Body.EmitBr(cur, passBb);
+                    return;
+                }
+
+            default:
+                s.Body.EmitBr(testBb, passBb);
+                return;
+        }
     }
 
     private static void BindPatternLocals(LowerState s, uint bb, PatternSyntax pattern, EilPlace scrutPlace)
@@ -1107,6 +1534,45 @@ internal sealed partial class IlLowerer
                     RegisterLocalDropIfNeeded(s, bb, slot);
                     break;
                 }
+            case RestPattern rp when rp.Binding is not null:
+                {
+                    SymbolHandle? rh = res.ResolvedTree.TryGetReference(rp, out var h) ? h : null;
+                    uint slot = s.EnsureVar(bb, rp.Binding.Name.Value, rh);
+                    s.Body.EmitAssignInit(bb, EilPlace.Var(slot), s.ReadPlace(scrutPlace));
+                    break;
+                }
+            case TypePattern tp when tp.Variable is SimpleName tv && tv.Name.Value != "_":
+                {
+                    SymbolHandle? th = res.ResolvedTree.TryGetReference(tp, out var h) ? h : null;
+                    uint slot = s.EnsureVar(bb, tv.Name.Value, th);
+                    s.Body.EmitAssignInit(bb, EilPlace.Var(slot), s.ReadPlace(scrutPlace));
+                    RegisterLocalDropIfNeeded(s, bb, slot);
+                    break;
+                }
+            case OrPattern orPat:
+                BindPatternLocals(s, bb, orPat.Left, scrutPlace);
+                break;
+            case AndPattern andPat:
+                BindPatternLocals(s, bb, andPat.Left, scrutPlace);
+                BindPatternLocals(s, bb, andPat.Right, scrutPlace);
+                break;
+            case TuplePattern tupPat:
+                for (int i = 0; i < tupPat.Elements.Count; i++)
+                {
+                    if (tupPat.Elements[i] is RestPattern)
+                        break;
+                    BindPatternLocals(s, bb, tupPat.Elements[i], scrutPlace.WithProj(EilPlaceProj.TupleElem((uint)i)));
+                }
+                break;
+            case SlicePattern slicePat:
+                for (int i = 0; i < slicePat.Elements.Count; i++)
+                {
+                    if (slicePat.Elements[i] is RestPattern)
+                        break;
+                    var idxOp = EilOperand.Constant(EilConst.Int(s.Ctx.I32TypeToken, i));
+                    BindPatternLocals(s, bb, slicePat.Elements[i], scrutPlace.WithProj(EilPlaceProj.ArrayIndex(idxOp)));
+                }
+                break;
             case EnumVariantPattern evp:
                 {
                     if (evp.Kind == EnumVariantKind.Unit &&
@@ -1162,9 +1628,17 @@ internal sealed partial class IlLowerer
         }
 
         uint curTry = tryStartBb;
+        int genTryId = 0;
+        if (s.Generator is { } genTry)
+        {
+            genTryId = genTry.NextTryId++;
+            genTry.ActiveEhRegions.Push(new GeneratorEhRegion(genTryId, tryStartBb, tryExpr.FinallyClause?.Block, InFinally: false));
+        }
         s.TryDepth++;
         var tryVal = LowerBlockExpr(s, ref curTry, tryExpr.TryBlock);
         s.TryDepth--;
+        if (s.Generator is { } genTryPop && genTryId != 0 && genTryPop.ActiveEhRegions.Count > 0)
+            genTryPop.ActiveEhRegions.Pop();
         if (!s.Body.IsBlockTerminated(curTry))
         {
             if (tryExpr.FinallyClause is { } finNormal)
@@ -1221,9 +1695,13 @@ internal sealed partial class IlLowerer
         {
             uint finBb = s.Body.DefineBlock();
             uint curFin = finBb;
+            if (s.Generator is { } genFin)
+                genFin.ActiveEhRegions.Push(new GeneratorEhRegion(genTryId, finBb, finClause.Block, InFinally: true));
             s.TryDepth++;
             _ = LowerBlockExpr(s, ref curFin, finClause.Block);
             s.TryDepth--;
+            if (s.Generator is { } genFinPop && genFinPop.ActiveEhRegions.Count > 0)
+                genFinPop.ActiveEhRegions.Pop();
             if (!s.Body.IsBlockTerminated(curFin))
                 s.Body.EmitResume(curFin);
             s.PendingClauses.Add(new PendingExceptionClause(

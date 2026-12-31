@@ -9,11 +9,24 @@ public sealed class IncrementalBodyResolutionTests
 {
     private const string Prelude = """
         namespace Std {
+            intrinsic attribute IntrinsicType(name: Str&);
+            intrinsic attribute IntrinsicFunction(signature: Str&);
+            intrinsic attribute OperatorFunction(name: Str&);
+            [IntrinsicType("Layout")] public trait Layout;
+            [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             [IntrinsicType("Struct")] public unsealed struct Struct;
             [IntrinsicType("Int32")] public struct Int32;
             [IntrinsicType("Bool")] public struct Bool;
             [IntrinsicType("Str")] public struct Str;
             [IntrinsicType("Reference")] public struct Reference<T>;
+            public unsealed noninherit trait New<TReturn, TArgs...> { [OperatorFunction("New")] func New(args: TArgs...) -> TReturn; }
+            public unsealed noninherit trait Constructor<TParams...> { [OperatorFunction("Constructor")] func Init(this mut&, params: TParams...) -> (); }
+            public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+            {
+                [IntrinsicFunction("Struct.New()")] func New.New() -> T;
+                [IntrinsicFunction("Struct.DefaultInit()")] func Constructor.Init(this mut&) -> ();
+            }
         }
         using Std;
         """;

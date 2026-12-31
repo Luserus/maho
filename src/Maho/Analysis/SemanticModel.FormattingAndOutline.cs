@@ -726,23 +726,31 @@ public sealed partial class SemanticModel
 
         if (gp.ParameterKind == GenericParameterKind.Type)
         {
-            void AddImplicit(IntrinsicTypeKind kind)
+            void AddImplicit(IntrinsicTypeKind kind, string prefix = "")
             {
                 if (ctx.DiscoveredIntrinsics.TryGet(kind, out var h) && seenHandles.Add(h))
                 {
                     if (ctx.GetSymbol(h) is { } sym)
-                        bounds.Add(ResolutionContext.GetQualifiedSymbolName(sym, ctx, includeModule: true));
+                        bounds.Add(prefix + ResolutionContext.GetQualifiedSymbolName(sym, ctx, includeModule: true));
                 }
             }
 
             if (gp.RequiresSized(ctx))
                 AddImplicit(IntrinsicTypeKind.Sized);
-            if (gp.RequiresStruct(ctx))
-                AddImplicit(IntrinsicTypeKind.Struct);
-            if (gp.RequiresUnmanaged(ctx))
-                AddImplicit(IntrinsicTypeKind.Unmanaged);
+            else if (gp.RequiresUnsized(ctx))
+                AddImplicit(IntrinsicTypeKind.Sized, "!");
+            else
+                AddImplicit(IntrinsicTypeKind.Sized, "?");
+
             if (gp.RequiresManaged(ctx))
                 AddImplicit(IntrinsicTypeKind.Managed);
+            else if (gp.RequiresUnmanaged(ctx))
+                AddImplicit(IntrinsicTypeKind.Managed, "!");
+            else
+                AddImplicit(IntrinsicTypeKind.Managed, "?");
+
+            if (gp.RequiresStruct(ctx))
+                AddImplicit(IntrinsicTypeKind.Struct);
         }
 
         foreach (var lt in gp.OutlivesLifetimes)

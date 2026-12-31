@@ -153,9 +153,9 @@ public sealed class MiryoManifestConfigTests
     }
 
     [Fact]
-    public void FindProjectFile_SupportsMrprAndLegacyMhprFallback()
+    public void FindProjectFile_SupportsMrprOnly_RejectsLegacyMhpr()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"miryo_fallback_{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(Path.GetTempPath(), $"miryo_mrpr_{Guid.NewGuid():N}");
         string mrprDir = Path.Combine(tempDir, "NewProj");
         string mhprDir = Path.Combine(tempDir, "OldProj");
         Directory.CreateDirectory(mrprDir);
@@ -168,7 +168,9 @@ public sealed class MiryoManifestConfigTests
             File.WriteAllText(mhpr, "Name: \"Old\"\n");
 
             Assert.Equal(mrpr, MiryoBuildSystem.FindProjectFile(mrprDir));
-            Assert.Equal(mhpr, MiryoBuildSystem.FindProjectFile(mhprDir));
+            Assert.Null(MiryoBuildSystem.FindProjectFile(mhprDir));
+            Assert.True(MiryoBuildSystem.IsProjectFileExtension(".mrpr"));
+            Assert.False(MiryoBuildSystem.IsProjectFileExtension(".mhpr"));
         }
         finally
         {

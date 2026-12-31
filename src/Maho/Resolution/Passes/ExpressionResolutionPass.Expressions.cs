@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Maho.Resolution.Inference;
 using Maho.Resolution.Passes;
 using Maho.Syntax;
 using Maho.Text;
@@ -123,6 +124,18 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveFor(forExpr, scope, containingFunction);
                 break;
 
+            case AwaitExpression awaitExpr:
+                result = ResolveAwait(awaitExpr, scope, containingFunction);
+                break;
+
+            case ExtensionQualifiedExpression extQual:
+                context.Diagnostics.ReportDanglingExtensionQualification(
+                    extQual.LessThan.Span,
+                    extQual.GetSource());
+                ResolveExpression(extQual.Target, scope, containingFunction);
+                result = TypeRef.Error;
+                break;
+
             case TryExpression tryExpr:
                 result = ResolveTry(tryExpr, scope, containingFunction);
                 break;
@@ -214,6 +227,8 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         context.SetExpressionType(expr, result);
+        if (inference.HasActiveState && InferenceContext.ContainsTypeVar(result))
+            inference.TrackExpression(expr, -1);
         return result;
     }
 
@@ -1968,6 +1983,16 @@ internal sealed partial class ExpressionResolutionPass
     /// </summary>
     /// <param name="sym">The symbol to inspect.</param>
     /// <returns>The resolved semantic type of the symbol.</returns>
+    /// <summary>Returns the shallow-resolved type of <paramref name="local"/> and marks lazy locals as used.</summary>
+    private TypeRef ResolveLocalSymbolType(LocalVariableSymbol local)
+    {
+        if (!inference.HasActiveState)
+            return local.Type;
+        if (inference.TryGetLazyLocal(local, out var entry) && entry is not null)
+            entry.IsUsed = true;
+        return inference.ResolveShallow(local.Type);
+    }
+
     private TypeRef GetExpressionTypeFromSymbol(Symbol sym)
     {
         if (sym is ParameterSymbol { IsAlias: true } aliasParam)
@@ -1987,7 +2012,7 @@ internal sealed partial class ExpressionResolutionPass
     /// <summary>Returns the raw semantic <see cref="TypeRef"/> associated with <paramref name="sym"/>.</summary>
     private TypeRef GetTypeFromSymbol(Symbol sym) => sym switch
     {
-        LocalVariableSymbol local => local.Type,
+        LocalVariableSymbol local => ResolveLocalSymbolType(local),
         FieldSymbol field => field.Type,
         ParameterSymbol param => param.Type,
         GlobalVariableSymbol global => global.Type,
@@ -2313,6 +2338,104 @@ internal sealed partial class ExpressionResolutionPass
             if (context.GetTypeSymbol(uh) is { Name.Text: "SteppingRangeFrom" })
                 return true;
         }
+        return false;
+    }
+
+    private TypeRef ResolveAwait(AwaitExpression awaitExpr, Scope scope, SymbolHandle containingFunction)
+    {
+        var enclosingFn = context.GetFunctionSymbol(containingFunction);
+        if (enclosingFn is null || !enclosingFn.Flags.HasFlag(FunctionFlags.Async))
+        {
+            context.Diagnostics.ReportAwaitOutsideAsync(
+                awaitExpr.AwaitKeyword.Span,
+                "await",
+                awaitExpr.GetSource());
+        }
+
+        var operandType = ResolveExpression(awaitExpr.Operand, scope, containingFunction);
+        if (operandType.IsError || operandType.IsUnresolved)
+            return operandType;
+
+        if (TryExtractAsyncTraitTypeArg(operandType, IntrinsicTypeKind.Future, out var outputType))
+            return outputType;
+
+        context.Diagnostics.ReportAwaitRequiresFuture(
+            awaitExpr.Operand.GetSpan() ?? awaitExpr.AwaitKeyword.Span,
+            operandType.ToDisplayString(context),
+            awaitExpr.GetSource());
+        return TypeRef.Error;
+    }
+
+    private bool TryExtractAsyncTraitTypeArg(TypeRef targetType, IntrinsicTypeKind traitKind, out TypeRef typeArg)
+    {
+        typeArg = TypeRef.Unresolved;
+        if (!context.DiscoveredIntrinsics.TryGet(traitKind, out var requiredTraitH) || requiredTraitH == default)
+            return false;
+        requiredTraitH = context.UnwrapAlias(requiredTraitH);
+
+        var unwrapped = TypeRef.UnwrapDyn(targetType);
+        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType)
+        {
+            unwrapped = unwrapped.SpecialType is AliasSemanticType al
+                ? al.TargetType
+                : ((ReferenceSemanticType)unwrapped.SpecialType!).ElementType;
+        }
+
+        if (unwrapped.Handle is not { } rawH)
+            return false;
+
+        var uH = context.UnwrapAlias(rawH);
+        var sym = context.GetTypeSymbol(uH);
+        if (sym is null)
+            return false;
+
+        bool MatchTrait(TypeRef candidate, Dictionary<SymbolHandle, TypeRef>? subst, out TypeRef arg)
+        {
+            arg = TypeRef.Unresolved;
+            if (candidate.Handle is not { } ch)
+                return false;
+            var cu = context.UnwrapAlias(ch);
+            if (cu == requiredTraitH)
+            {
+                if (candidate.SpecialType is GenericSemanticType cg && cg.TypeArguments.Count >= 1)
+                {
+                    arg = subst is { Count: > 0 } ? cg.TypeArguments[0].Substitute(subst, context: context) : cg.TypeArguments[0];
+                    return true;
+                }
+                arg = TypeRef.EmptyTuple;
+                return true;
+            }
+            return false;
+        }
+
+        Dictionary<SymbolHandle, TypeRef>? ownerSubst = null;
+        if (unwrapped.SpecialType is GenericSemanticType uGen && sym.GenericParameters.Count == uGen.TypeArguments.Count)
+        {
+            ownerSubst = new Dictionary<SymbolHandle, TypeRef>(sym.GenericParameters.Count);
+            for (int i = 0; i < sym.GenericParameters.Count; i++)
+                ownerSubst[sym.GenericParameters[i]] = uGen.TypeArguments[i];
+        }
+
+        if (MatchTrait(unwrapped, ownerSubst, out typeArg))
+            return true;
+
+        for (int i = 0; i < sym.BaseTypes.Count; i++)
+        {
+            if (MatchTrait(sym.BaseTypes[i], ownerSubst, out typeArg))
+                return true;
+        }
+
+        foreach (var ext in context.ExtensionSymbols)
+        {
+            if (ext.TargetTypeHandle is not { } eth || context.UnwrapAlias(eth) != uH)
+                continue;
+            for (int i = 0; i < ext.BaseTraits.Count; i++)
+            {
+                if (MatchTrait(ext.BaseTraits[i], ownerSubst, out typeArg))
+                    return true;
+            }
+        }
+
         return false;
     }
 

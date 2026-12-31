@@ -24,14 +24,30 @@ internal sealed partial class Parser
         return new ExternUsingDirective(externKeyword, aliasKeyword, aliasName, semicolon);
     }
 
-    /// <summary> Parses a <c>using &lt;name&gt;;</c> or <c>global using &lt;name&gt;;</c> namespace directive. </summary>
+    /// <summary> Parses a <c>using &lt;name&gt;;</c>, <c>global using &lt;name&gt;;</c>, or <c>using extension &lt;ns&gt; for &lt;Type&gt;;</c> directive. </summary>
     private UsingDirective ParseUsingDirective()
     {
         Token? globalKeyword = CurrentToken.MatchingKind is MatchingKeywordKind.Global ? Consume() : null;
         Token keyword = Consume();
+        Token? extensionKeyword = null;
+        Token? forKeyword = null;
+        TypeSyntax? targetType = null;
+
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.Extension)
+            extensionKeyword = Consume();
+
         NamedSyntax name = ParseNamedSyntax(allowQualified: true, allowGenericName: false);
-        Token semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the namespace name", MissingTokenAnchor.AfterPrevious);
-        return new UsingDirective(keyword, name, semicolon, globalKeyword);
+
+        if (extensionKeyword is not null)
+        {
+            forKeyword = CurrentToken.MatchingKind is MatchingKeywordKind.For
+                ? Consume()
+                : ExpectToken(TokenKind.Identifier, "'for'", "after extension namespace in 'using extension'");
+            targetType = ParseTypeSyntax();
+        }
+
+        Token semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the using directive", MissingTokenAnchor.AfterPrevious);
+        return new UsingDirective(keyword, name, semicolon, globalKeyword, extensionKeyword, forKeyword, targetType);
     }
 
     /// <summary>

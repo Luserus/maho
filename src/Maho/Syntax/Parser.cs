@@ -191,6 +191,8 @@ internal sealed partial class Parser
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Global && !LooksLikeColonColonAt(1)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Untagged && IsUntaggedDeclarationModifierAt(current)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Managed && IsManagedDeclarationModifierAt(current)) ||
+                                                   (CurrentToken.MatchingKind is MatchingKeywordKind.Auto && IsAutoDeclarationModifierAt(current)) ||
+                                                   (CurrentToken.MatchingKind is MatchingKeywordKind.Async && IsAsyncDeclarationModifierAt(current)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.Const && IsConstDeclarationModifierAt(current)) ||
                                                    (CurrentToken.MatchingKind is MatchingKeywordKind.ConstOnly && IsConstOnlyDeclarationModifierAt(current));
     /// <summary> Indicates whether the current token is the contextual <c>intrinsic</c> modifier for an attribute declaration. </summary>
@@ -323,7 +325,56 @@ internal sealed partial class Parser
     private bool IsConstOnlyDeclarationModifierAt(int tokenIndex) =>
         IsLeadingModifierBeforeDeclarationAt(tokenIndex, MatchingKeywordKind.ConstOnly, includeOperator: true);
 
+    /// <summary> Tests whether <c>async</c> at <paramref name="tokenIndex"/> acts as a function/method modifier. </summary>
+    private bool IsAsyncDeclarationModifierAt(int tokenIndex)
+    {
+        if (tokenIndex < 0 || tokenIndex >= tokenLength || TokenAt(tokenIndex).MatchingKind is not MatchingKeywordKind.Async)
+            return false;
+
+        int probe = tokenIndex + 1;
+        while (probe < tokenLength)
+        {
+            MatchingKeywordKind kind = TokenAt(probe).MatchingKind;
+            if (kind is MatchingKeywordKind.Func)
+                return true;
+            if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Static or MatchingKeywordKind.Virtual or
+                MatchingKeywordKind.Override or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Unsafe or
+                MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Partial)
+            {
+                probe++;
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+
     /// <summary> Tests whether <c>managed</c> at <paramref name="tokenIndex"/> acts as a type declaration modifier. </summary>
+    private bool IsAutoDeclarationModifierAt(int tokenIndex)
+    {
+        if (tokenIndex < 0 || tokenIndex >= tokenLength || TokenAt(tokenIndex).MatchingKind is not MatchingKeywordKind.Auto)
+            return false;
+
+        int probe = tokenIndex + 1;
+        while (probe < tokenLength)
+        {
+            MatchingKeywordKind kind = TokenAt(probe).MatchingKind;
+            if (kind is MatchingKeywordKind.Trait)
+                return true;
+            if (kind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Internal or
+                MatchingKeywordKind.Protected or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or
+                MatchingKeywordKind.NonInherit or MatchingKeywordKind.Unsafe or MatchingKeywordKind.Managed or
+                MatchingKeywordKind.Partial)
+            {
+                probe++;
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+
     private bool IsManagedDeclarationModifierAt(int tokenIndex)
     {
         if (tokenIndex < 0 || tokenIndex >= tokenLength || TokenAt(tokenIndex).MatchingKind is not MatchingKeywordKind.Managed)
@@ -891,6 +942,16 @@ internal sealed partial class Parser
 
         if (CurrentToken.Kind is TokenKind.Lifetime)
             return new LifetimeTypeSyntax(Consume());
+
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            CurrentToken.MatchingKind is not MatchingKeywordKind.Self &&
+            Peek().Kind is TokenKind.Equals)
+        {
+            var name = Consume();
+            var eq = Consume();
+            var boundType = ParseTypeSyntax();
+            return new AssociatedTypeBindingSyntax(name, eq, boundType);
+        }
 
         if (CurrentToken.Kind is TokenKind.Identifier &&
             CurrentToken.MatchingKind is not MatchingKeywordKind.Self &&

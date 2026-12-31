@@ -1000,7 +1000,7 @@ internal sealed partial class ResolutionContext
             return null;
 
         if (sym.ProjectId != 0 && sym.ProjectId != context.ProjectId && context.TryGetReferencedContext(sym.ProjectId, out var owner))
-            return owner.ModuleName;
+            return string.IsNullOrEmpty(owner.ModuleName) ? null : owner.ModuleName;
 
         return null;
     }

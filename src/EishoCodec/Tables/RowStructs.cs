@@ -277,7 +277,8 @@ public struct GenericConstraintRow
     [FieldOffset(0)] public MetaToken Owner;
     [FieldOffset(4)] public GenericConstraintKind ConstraintKind;
     [FieldOffset(5)] public LifetimeKind LifetimeKind;
-    [FieldOffset(6)] public ushort Reserved;
+    [FieldOffset(6)] public TraitBoundPolarity Polarity;
+    [FieldOffset(7)] public byte Reserved;
     [FieldOffset(8)] public uint TargetBlobOrLifetime;
     [FieldOffset(12)] public MetaToken SecondaryToken;
 }

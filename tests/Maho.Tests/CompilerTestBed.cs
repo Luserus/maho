@@ -94,14 +94,10 @@ internal static partial class CompilerTestBed
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
 
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
 
         [IntrinsicType("Managed")]
         public trait Managed : Layout;
 
-        [IntrinsicType("Unmanaged")]
-        public trait Unmanaged : Layout;
 
         [IntrinsicType("Transfer")]
         public trait Transfer;
@@ -211,11 +207,101 @@ internal static partial class CompilerTestBed
         }
 
 
+        public unsealed trait BitwiseAnd<TResult, TRight>
+        {
+            [OperatorFunction("BitwiseAnd")]
+            func BitwiseAnd(this, rhs: TRight) -> TResult;
+        }
+
+        public unsealed trait BitwiseOr<TResult, TRight>
+        {
+            [OperatorFunction("BitwiseOr")]
+            func BitwiseOr(this, rhs: TRight) -> TResult;
+        }
+
+        public unsealed trait BitwiseXor<TResult, TRight>
+        {
+            [OperatorFunction("BitwiseXor")]
+            func BitwiseXor(this, rhs: TRight) -> TResult;
+        }
+
+        public unsealed trait BitwiseNot<TResult>
+        {
+            [OperatorFunction("BitwiseNot")]
+            func BitwiseNot(this) -> TResult;
+        }
+
+        public unsealed trait LogicalAnd<TResult, TRight>
+        {
+            [OperatorFunction("LogicalAnd")]
+            func LogicalAnd(this, rhs: TRight) -> TResult;
+        }
+
+        public unsealed trait LogicalOr<TResult, TRight>
+        {
+            [OperatorFunction("LogicalOr")]
+            func LogicalOr(this, rhs: TRight) -> TResult;
+        }
+
+        public unsealed trait LogicalNot<TResult>
+        {
+            [OperatorFunction("LogicalNot")]
+            func LogicalNot(this) -> TResult;
+        }
+
+        public unsealed trait Equality<TResult = bool, TRight>
+        {
+            [OperatorFunction("Equality")]
+            func Equality(this, rhs: TRight) -> TResult;
+        }
+
+        public unsealed trait Inequality<TResult = bool, TRight>
+        {
+            [OperatorFunction("Inequality")]
+            func Inequality(this, rhs: TRight) -> TResult;
+        }
+
         [IntrinsicType("Bool")]
-        public struct bool;
+        public struct bool : BitwiseAnd<bool, bool>,
+                           BitwiseOr<bool, bool>,
+                           BitwiseXor<bool, bool>,
+                           BitwiseNot<bool>,
+                           LogicalAnd<bool, bool>,
+                           LogicalOr<bool, bool>,
+                           LogicalNot<bool>,
+                           Equality<bool, bool>,
+                           Inequality<bool, bool>
+        {
+            [IntrinsicFunction("Bool.BitwiseAnd(Bool)")]
+            func BitwiseAnd.BitwiseAnd(this, rhs: bool) -> bool;
+
+            [IntrinsicFunction("Bool.BitwiseOr(Bool)")]
+            func BitwiseOr.BitwiseOr(this, rhs: bool) -> bool;
+
+            [IntrinsicFunction("Bool.BitwiseXor(Bool)")]
+            func BitwiseXor.BitwiseXor(this, rhs: bool) -> bool;
+
+            [IntrinsicFunction("Bool.BitwiseNot()")]
+            func BitwiseNot.BitwiseNot(this) -> bool;
+
+            [IntrinsicFunction("Bool.LogicalAnd(Bool)")]
+            func LogicalAnd.LogicalAnd(this, rhs: bool) -> bool;
+
+            [IntrinsicFunction("Bool.LogicalOr(Bool)")]
+            func LogicalOr.LogicalOr(this, rhs: bool) -> bool;
+
+            [IntrinsicFunction("Bool.LogicalNot()")]
+            func LogicalNot.LogicalNot(this) -> bool;
+
+            [IntrinsicFunction("Bool.Equality(Bool)")]
+            func Equality.Equality(this, rhs: bool) -> bool;
+
+            [IntrinsicFunction("Bool.Inequality(Bool)")]
+            func Inequality.Inequality(this, rhs: bool) -> bool;
+        }
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout
+        public struct Metadata<T> where T : ?Sized, ?Managed
         {
             [IntrinsicFunction("Metadata.Size()")]
             public func Size(this&) -> nuint;
@@ -242,8 +328,26 @@ internal static partial class CompilerTestBed
             func Deref(this&) -> TReturn;
         }
 
+        public unsealed managed trait ManagedDeref<TReturn> where TReturn : ?Managed
+        {
+            [OperatorFunction("ManagedDereference")]
+            func Deref(ref this) -> TReturn;
+        }
+
+        public unsealed managed trait ManagedArrow<TReturn> where TReturn : ?Managed
+        {
+            [OperatorFunction("ManagedIndirectMemberAccess")]
+            func Arrow(ref this) -> TReturn;
+        }
+
+        public unsealed managed trait ManagedArrowMut<TReturn> where TReturn : ?Managed
+        {
+            [OperatorFunction("ManagedIndirectMemberAccessMut")]
+            func ArrowMut(ref mut this) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : Layout, Unmanaged
+        public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : ?Sized, !Managed
         {
             public raw: nuint;
             public metadata: Metadata<T>;
@@ -259,7 +363,7 @@ internal static partial class CompilerTestBed
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*> where T : Layout, Unmanaged
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*> where T : ?Sized, !Managed
         {
             public raw: nuint;
             public metadata: Metadata<T>;
@@ -275,15 +379,27 @@ internal static partial class CompilerTestBed
         }
 
         [IntrinsicType("ManagedReference")]
-        public managed struct ManagedReference<T> where T : Object
+        public managed struct ManagedReference<T> : ManagedArrow<ref T>, ManagedDeref<ref T> where T : Object
         {
             internal address: nuint;
+
+            [IntrinsicFunction("ManagedReference.Deref()")]
+            func ManagedDeref.Deref(ref this) -> ref T;
+
+            [IntrinsicFunction("ManagedReference.Arrow()")]
+            func ManagedArrow.Arrow(ref this) -> ref T;
         }
 
         [IntrinsicType("MutableManagedReference")]
-        public managed struct MutManagedReference<T> where T : Object
+        public managed struct MutManagedReference<T> : ManagedArrow<ref mut T>, ManagedDeref<ref mut T> where T : Object
         {
             internal address: nuint;
+
+            [IntrinsicFunction("MutableManagedReference.Deref()")]
+            func ManagedDeref.Deref(ref this) -> ref mut T;
+
+            [IntrinsicFunction("MutableManagedReference.Arrow()")]
+            func ManagedArrow.Arrow(ref this) -> ref mut T;
         }
 
         public struct SliceIterator<T, D : int = 1> : Iterator<T>
@@ -336,41 +452,28 @@ internal static partial class CompilerTestBed
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T*>, Deref<T*> where T : Layout
+        public struct Pointer<T> : Arrow<T*>, Deref<T*> where T : ?Sized, ?Managed
         {
             public addr: nuint;
             public metadata: Metadata<T>;
-
-            [IntrinsicFunction("Pointer.Deref()")]
-            func Deref.Deref(this&) -> T*;
-
-            [IntrinsicFunction("Pointer.Arrow()")]
-            func Arrow.Arrow(this&) -> T*;
+            [IntrinsicFunction("Pointer.Deref()")] func Deref.Deref(this&) -> T*;
+            [IntrinsicFunction("Pointer.Arrow()")] func Arrow.Arrow(this&) -> T*;
         }
+        public extension<U> Pointer<Struct> : ExplicitCast<U*> where U : ?Sized, ?Managed
+        { [IntrinsicFunction("Pointer.Cast<U*>()")] unsafeonly func ExplicitCast.Cast(this&) -> U*; }
 
         [IntrinsicType("MutablePointer")]
-        public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*> where T : Layout
+        public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<T*> where T : ?Sized, ?Managed
         {
             public addr: nuint;
             public metadata: Metadata<T>;
-
-            [IntrinsicFunction("MutablePointer.Deref()")]
-            func Deref.Deref(this&) -> T mut*;
-
-            [IntrinsicFunction("MutablePointer.Arrow()")]
-            func Arrow.Arrow(this&) -> T mut*;
-
-            [IntrinsicFunction("MutablePointer.AllocUninit")]
-            public func AllocUninit<TVal>() -> TVal mut*;
-
-            [IntrinsicFunction("Ptr.WriteUninit")]
-            public func WriteUninit<TVal>(dst: TVal mut*, value: TVal) -> ();
-
-            [IntrinsicFunction("MutablePointer.AsMutRef")]
-            public func AsMutRef<TVal>(ptr: TVal mut*) -> TVal mut&;
-
-            [IntrinsicFunction("MutablePointer.AllocSlice")]
-            public func AllocSlice<TVal>(len: nuint) -> TVal[] mut&;
+            [IntrinsicFunction("MutablePointer.Deref()")] func Deref.Deref(this&) -> T mut*;
+            [IntrinsicFunction("MutablePointer.Arrow()")] func Arrow.Arrow(this&) -> T mut*;
+            [IntrinsicFunction("MutablePointer.Cast<T*>()")] func ExplicitCast.Cast(this&) -> T*;
+            [IntrinsicFunction("MutablePointer.AllocUninit")] public func AllocUninit<TVal>() -> TVal mut*;
+            [IntrinsicFunction("Ptr.WriteUninit")] public func WriteUninit<TVal>(dst: TVal mut*, value: TVal) -> ();
+            [IntrinsicFunction("MutablePointer.AsMutRef")] public func AsMutRef<TVal>(ptr: TVal mut*) -> TVal mut&;
+            [IntrinsicFunction("MutablePointer.AllocSlice")] public func AllocSlice<TVal>(len: nuint) -> TVal[] mut&;
         }
 
         [IntrinsicType("Object")]
@@ -379,16 +482,43 @@ internal static partial class CompilerTestBed
         [IntrinsicType("Class")]
         public unsealed class Class : Object;
 
+        public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Class
+        {
+            [IntrinsicFunction("Class.New()")]
+            func ManagedNew.New() -> T;
+
+            [IntrinsicFunction("Class.DefaultInit()")]
+            func ManagedConstructor.Init(ref mut this) -> ();
+        }
+
         [IntrinsicType("Struct")]
         public struct Struct : Object;
 
-        public extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : Layout, Struct, Unmanaged
+        public extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : ?Sized, !Managed
         {
             [IntrinsicFunction("Struct.AddressOf()")]
             func AddressOf.AddressOf(this&) -> T&;
 
             [IntrinsicFunction("Struct.AddressOfMut()")]
             func AddressOfMut.AddressOf(this mut&) -> T mut&;
+        }
+
+        public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+        {
+            [IntrinsicFunction("Struct.New()")]
+            func New.New() -> T;
+
+            [IntrinsicFunction("Struct.DefaultInit()")]
+            func Constructor.Init(this mut&) -> ();
+        }
+
+        public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized
+        {
+            [IntrinsicFunction("Class.New()")]
+            func ManagedNew.New() -> T;
+
+            [IntrinsicFunction("Class.DefaultInit()")]
+            func ManagedConstructor.Init(ref mut this) -> ();
         }
 
         [IntrinsicType("Enum")]
@@ -407,7 +537,7 @@ internal static partial class CompilerTestBed
         }
 
         [IntrinsicType("Tuple")]
-        public struct Tuple<T...> : Deconstruct<T...>, DeconstructMut<T...>
+        public struct Tuple<T...> : Struct, Deconstruct<T...>, DeconstructMut<T...>
         {
             public item...: T...;
 
@@ -506,7 +636,7 @@ internal static partial class CompilerTestBed
             func Arrow(this&) -> TReturn;
         }
 
-        public struct Box<out T> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : Layout
+        public struct Box<out T> : Destructor, Arrow<T&>, Deref<T&>, OwningDeref<T mut&> where T : ?Sized, !Managed
         {
             internal pointer: T mut&;
 
@@ -556,6 +686,12 @@ internal static partial class CompilerTestBed
 
         [IntrinsicType("Throwable")]
         public unsealed trait Throwable;
+
+        public unsealed noninherit trait New<TReturn, TArgs...>
+        {
+            [OperatorFunction("New")]
+            func New(args: TArgs...) -> TReturn;
+        }
 
         public unsealed noninherit trait Constructor<TParams...>
         {

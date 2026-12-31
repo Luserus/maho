@@ -62,7 +62,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 EntryFile : "Main.mh";
                 ImplicitTopLevel : true;
@@ -150,7 +150,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 EntryFile : "Main.mh";
                 Sources : {
@@ -189,7 +189,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 EntryFile : "Main.mh";
                 Sources : {
@@ -222,7 +222,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(srcDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 Sources : {
                     Directory : "src",
@@ -254,7 +254,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 Sources : [ "Main.mh" ];
                 """);
@@ -280,7 +280,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 Sources : {
                     SourceFiles : [ "DoesNotExist.mh" ]
@@ -302,7 +302,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 Sources : {
                     Directory : "non_existent_folder"
@@ -324,7 +324,7 @@ public sealed class BuildSystemTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(projectFile, """
                 EntryFile : "Main.custom";
                 """);

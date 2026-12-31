@@ -1549,7 +1549,7 @@ internal sealed partial class DeclarationResolutionPass
                     def.ToDisplayString(context),
                     gp.Name.ToString(),
                     gp.GenericSymbol.Name.ToString(),
-                    "Unsized",
+                    "!Sized",
                     gp.Syntax?.GetSource());
             }
 

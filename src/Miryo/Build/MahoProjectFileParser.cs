@@ -319,7 +319,6 @@ public sealed class MahoProjectFileParser
         string? version = null;
         string? toolchainVersion = null;
         MahoOutputType? outputType = null;
-        string? moduleName = null;
         string? artifactName = null;
         string? entryFile = null;
         bool? globalUnsafeEnabled = null;
@@ -372,9 +371,6 @@ public sealed class MahoProjectFileParser
                     break;
                 case "OutputType":
                     outputType = ParseOutputType("for OutputType");
-                    break;
-                case "ModuleName":
-                    moduleName = ParseString("for ModuleName");
                     break;
                 case "ArtifactName":
                     artifactName = ParseString("for ArtifactName");
@@ -464,7 +460,6 @@ public sealed class MahoProjectFileParser
             Version = version,
             ToolchainVersion = toolchainVersion,
             OutputType = outputType,
-            ModuleName = moduleName,
             ArtifactName = artifactName,
             EntryFile = entryFile,
             GlobalUnsafeEnabled = globalUnsafeEnabled,

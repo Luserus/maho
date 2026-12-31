@@ -7,8 +7,8 @@ public sealed class DeconstructTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -31,7 +31,7 @@ public sealed class DeconstructTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         public trait Arrow<TReturn>
         {
@@ -39,16 +39,23 @@ public sealed class DeconstructTests
             func Arrow(this&) -> TReturn;
         }
 
+        public trait Deref<TReturn>
+        {
+            [OperatorFunction("Dereference")]
+            func Deref(this&) -> TReturn;
+        }
+
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
 
-            func Arrow.Arrow(this&) -> T&
-            {
-                return &(*(*this));
-            }
+            [IntrinsicFunction("Reference.Deref()")]
+            func Deref.Deref(this&) -> T&;
+
+            [IntrinsicFunction("Reference.Arrow()")]
+            func Arrow.Arrow(this&) -> T&;
         }
 
         [IntrinsicType("Str")]
@@ -60,7 +67,7 @@ public sealed class DeconstructTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             addr: nuint;
             metadata: Metadata<T>;

@@ -328,19 +328,7 @@ public sealed partial class ExpressionResolutionTests
 
             public struct Arena;
 
-            public trait New<TArg, TTarget = self>
-            {
-                [OperatorFunction("New")]
-                func New(arg: TArg) -> TTarget;
-            }
-
-            public unsealed noninherit trait Constructor<TParams...>
-            {
-                [OperatorFunction("Constructor")]
-                func Init(this mut&, params: TParams...) -> ();
-            }
-
-            public struct Point : New<Arena, Point>, Constructor<int32, int32>
+            public struct Point : New<Point, Arena>, Constructor<int32, int32>
             {
                 public X: int32;
                 public Y: int32;
@@ -358,7 +346,7 @@ public sealed partial class ExpressionResolutionTests
                 }
             }
 
-            public extension Point : New<int32, Point>
+            public extension Point : New<Point, int32>
             {
                 public func New(offset: int32) -> Point
                 {

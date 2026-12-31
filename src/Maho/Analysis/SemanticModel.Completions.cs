@@ -1346,7 +1346,12 @@ public sealed partial class SemanticModel
             if (q.MatchingKind == MatchingKeywordKind.Global)
                 return new HoverInfo(qSpan, "global", null, null);
             if (context.ExternAliasesByName.TryGetValue(q.Value, out var extMod))
-                return new HoverInfo(qSpan, $"extern {q.Value} -> module {extMod.SourceContext.ModuleName}", null, null);
+            {
+                string targetLabel = extMod.SourceContext.ModuleName is { Length: > 0 } modName
+                    ? $"extern {q.Value} -> module {modName}"
+                    : $"extern {q.Value}";
+                return new HoverInfo(qSpan, targetLabel, null, null);
+            }
             return null;
         }
 
@@ -1425,8 +1430,8 @@ public sealed partial class SemanticModel
                 ResolutionContext.HasOwnedSymbolsInSubtree(found, mod.ProjectId))
             {
                 string nsPath = string.Join(".", parts);
-                string display = mod.ProjectId != context.ProjectId
-                    ? $"namespace {mod.ModuleName}::{nsPath}"
+                string display = mod.ProjectId != context.ProjectId && mod.ModuleName is { Length: > 0 } nsModName
+                    ? $"namespace {nsModName}::{nsPath}"
                     : $"namespace {nsPath}";
                 return new HoverInfo(TextSpanInfo.FromSpan(idTok.Span, text), display, null, null);
             }
@@ -1462,8 +1467,8 @@ public sealed partial class SemanticModel
                     if (WalkNamespaceNode(mod.GlobalNamespace, fullParts) is { } modNode &&
                         ResolutionContext.HasOwnedSymbolsInSubtree(modNode, mod.ProjectId))
                     {
-                        display = mod.ProjectId != context.ProjectId
-                            ? $"namespace {mod.ModuleName}::{fullPath}"
+                        display = mod.ProjectId != context.ProjectId && mod.ModuleName is { Length: > 0 } fullModName
+                            ? $"namespace {fullModName}::{fullPath}"
                             : $"namespace {fullPath}";
                         break;
                     }

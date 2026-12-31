@@ -40,10 +40,14 @@ internal sealed class ConformanceSemanticType : SemanticType
 
     /// <inheritdoc/>
     public override string ToString() =>
-        $"{TargetType} as {Conformance.ModuleName}::{TraitType}";
+        string.IsNullOrEmpty(Conformance.ModuleName)
+            ? $"{TargetType} as {TraitType}"
+            : $"{TargetType} as {Conformance.ModuleName}::{TraitType}";
 
     /// <inheritdoc/>
     public override string ToDisplayString(ResolutionContext? context = null) =>
-        $"{TargetType.ToDisplayString(context)} as {Conformance.ModuleName}::{TraitType.ToDisplayString(context)}";
+        string.IsNullOrEmpty(Conformance.ModuleName)
+            ? $"{TargetType.ToDisplayString(context)} as {TraitType.ToDisplayString(context)}"
+            : $"{TargetType.ToDisplayString(context)} as {Conformance.ModuleName}::{TraitType.ToDisplayString(context)}";
 }
 

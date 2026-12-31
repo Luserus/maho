@@ -10,16 +10,25 @@ public sealed partial class ExpressionResolutionTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
         intrinsic attribute OperatorFunction(name: Str&);
 
 
+        public trait LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func LogicalAnd(this, r: bool) -> bool; }
+        public trait LogicalOr<T> { [OperatorFunction("LogicalOr")] func LogicalOr(this, r: bool) -> bool; }
+        public trait LogicalNot<T> { [OperatorFunction("LogicalNot")] func LogicalNot(this) -> bool; }
+
         [IntrinsicType("Bool")]
-        public struct bool;
+        public struct bool : LogicalAnd<bool>, LogicalOr<bool>, LogicalNot<bool>
+        {
+            [IntrinsicFunction("Bool.LogicalAnd(Bool)")] func LogicalAnd.LogicalAnd(this, r: bool) -> bool;
+            [IntrinsicFunction("Bool.LogicalOr(Bool)")] func LogicalOr.LogicalOr(this, r: bool) -> bool;
+            [IntrinsicFunction("Bool.LogicalNot()")] func LogicalNot.LogicalNot(this) -> bool;
+        }
 
         [IntrinsicType("UInt8")]
         public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
@@ -96,7 +105,7 @@ public sealed partial class ExpressionResolutionTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         public trait Deref<TReturn>
         {
@@ -111,7 +120,7 @@ public sealed partial class ExpressionResolutionTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -120,7 +129,7 @@ public sealed partial class ExpressionResolutionTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -138,7 +147,7 @@ public sealed partial class ExpressionResolutionTests
         intrinsic attribute IntrinsicFunction(signature: Str&);
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -164,6 +173,27 @@ public sealed partial class ExpressionResolutionTests
 
             [IntrinsicFunction("Struct.AddressOfMut()")]
             func AddressOfMut.AddressOf(this mut&) -> self mut&;
+        }
+
+        public unsealed noninherit trait New<TReturn, TArgs...>
+        {
+            [OperatorFunction("New")]
+            func New(args: TArgs...) -> TReturn;
+        }
+
+        public unsealed noninherit trait Constructor<TParams...>
+        {
+            [OperatorFunction("Constructor")]
+            func Init(this mut&, params: TParams...) -> ();
+        }
+
+        public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+        {
+            [IntrinsicFunction("Struct.New()")]
+            func New.New() -> T;
+
+            [IntrinsicFunction("Struct.DefaultInit()")]
+            func Constructor.Init(this mut&) -> ();
         }
 
         public trait Deconstruct<T...>
@@ -629,7 +659,7 @@ public sealed partial class ExpressionResolutionTests
     }
 
     [Fact]
-    public void Diagnostic_CannotInferType_WithoutInitializer_ReportsMH2008()
+    public void UnusedLazyLet_ResolvesToUnitWithWarning_AndNoMH2008()
     {
         var compilation = Compilation.FromSource($$"""
             {{Prelude}}
@@ -643,8 +673,93 @@ public sealed partial class ExpressionResolutionTests
             }
             """);
 
-        Assert.True(compilation.HasErrors);
-        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH2008");
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.DoesNotContain(compilation.Diagnostics, d => d.Code == "MH2008");
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "MH3005");
+        var local = Assert.Single(compilation.Context!.LocalVariableSymbols, l => l.Name.Text == "x");
+        Assert.True(local.Type.IsEmptyTuple);
+    }
+
+    [Fact]
+    public void Phase1_LazyLetAndUnifiedLiteralInference_AllEdgeCases()
+    {
+        var validComp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public func TakeI64(v: int64) -> int64 { return v; }
+            public func TakeInt(v: int32) -> int32 { return v; }
+
+            public func OrderIndependent() -> int64
+            {
+                let x;
+                x = 10;
+                return TakeI64(x);
+            }
+
+            public func DivergingBranch(cond: bool) -> int32
+            {
+                let x;
+                if (cond) { x = 5; } else { return 0; }
+                return TakeInt(x);
+            }
+
+            public func LiteralAliasing() -> int64
+            {
+                let x = 10;
+                let y = x;
+                return TakeI64(y);
+            }
+            """);
+        Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var uninitRead = Compilation.FromSource($$"""
+            {{Prelude}}
+            public func TakeI64(v: int64) -> int64 { return v; }
+            public func UseBeforeAssign() -> int64
+            {
+                let x;
+                let r = TakeI64(x);
+                x = 42;
+                return r;
+            }
+            """);
+        Assert.Contains(uninitRead.Diagnostics, d => d.Code == "MH1000");
+        Assert.DoesNotContain(uninitRead.Diagnostics, d => d.Code == "MH2008");
+
+        var occursCheck = Compilation.FromSource($$"""
+            {{Prelude}}
+            public func Cyclic() -> ()
+            {
+                let x;
+                x = [x];
+            }
+            """);
+        Assert.Contains(occursCheck.Diagnostics, d => d.Code == "MH0633");
+
+        var literalKindConflict = Compilation.FromSource($$"""
+            {{Prelude}}
+            public func MixedBranches(cond: bool) -> ()
+            {
+                let x;
+                if (cond) { x = 1; } else { x = 2.0; }
+            }
+            """);
+        Assert.True(literalKindConflict.HasErrors);
+        Assert.Contains(literalKindConflict.Diagnostics, d => d.Code == "MH2003");
+
+        var orderConflict = Compilation.FromSource($$"""
+            {{Prelude}}
+            public func TakeI64(v: int64) -> () {}
+            public func TakeI32(v: int32) -> () {}
+            public func Conflict() -> ()
+            {
+                let x = 10;
+                let y = x;
+                TakeI64(y);
+                TakeI32(x);
+            }
+            """);
+        Assert.True(orderConflict.HasErrors);
     }
 
     [Fact]
@@ -820,7 +935,7 @@ public sealed partial class ExpressionResolutionTests
         var noAddrMutComp = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute IntrinsicFunction(signature: Str&);
             intrinsic attribute OperatorFunction(name: Str&);
@@ -836,16 +951,16 @@ public sealed partial class ExpressionResolutionTests
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("Reference")]
-            public struct Reference<T> where T : Layout
+            public struct Reference<T> where T : ?Sized, !Managed
             {
                 raw: nuint;
                 metadata: Metadata<T>;
             }
             [IntrinsicType("MutableReference")]
-            public struct MutReference<T> where T : Layout
+            public struct MutReference<T> where T : ?Sized, !Managed
             {
                 raw: nuint;
                 metadata: Metadata<T>;

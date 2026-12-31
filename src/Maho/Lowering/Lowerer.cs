@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using System.Diagnostics;
 using EishoCodec;
+using Maho.Diagnostics;
 using Maho.Lowering.IL;
 using Maho.Lowering.Metadata;
 using Maho.Resolution;
@@ -15,6 +17,8 @@ public sealed class LoweringResult
     public string? IlText { get; init; }
     public byte[]? DebugBytes { get; init; }
     public required EishoEmitOptions Options { get; init; }
+    /// <summary>Diagnostics emitted during metadata/IL lowering.</summary>
+    public IReadOnlyList<DiagnosticInfo> Diagnostics { get; init; } = [];
     public long MetadataLowerTicks { get; init; }
     public long IlLowerTicks { get; init; }
     public long BuildMetadataTicks { get; init; }
@@ -45,6 +49,7 @@ public sealed class Lowerer
     {
         var effectiveOptions = options ?? EishoEmitOptions.Dev;
         var loweringContext = new LoweringContext(resolution, effectiveOptions);
+        int diagStart = loweringContext.Diagnostics.Diagnostics.Count;
 
         // Stage 1: Metadata tables & heaps
         long a0 = System.GC.GetAllocatedBytesForCurrentThread();
@@ -93,12 +98,24 @@ public sealed class Lowerer
             debugAlloc = System.GC.GetAllocatedBytesForCurrentThread() - a4;
         }
 
+        IReadOnlyList<DiagnosticInfo> lowerDiagnostics = [];
+        int diagEnd = loweringContext.Diagnostics.Diagnostics.Count;
+        if (diagEnd > diagStart)
+        {
+            var list = new List<DiagnosticInfo>(diagEnd - diagStart);
+            var allDiags = loweringContext.Diagnostics.Diagnostics;
+            for (int i = diagStart; i < diagEnd; i++)
+                list.Add(DiagnosticInfo.FromDiagnostic(allDiags[i]));
+            lowerDiagnostics = list;
+        }
+
         return new LoweringResult
         {
             MetadataBytes = eim,
             IlText = ilText,
             DebugBytes = debug,
             Options = effectiveOptions,
+            Diagnostics = lowerDiagnostics,
             MetadataLowerTicks = metaLowerTicks,
             IlLowerTicks = ilLowerTicks,
             BuildMetadataTicks = buildMetaTicks,

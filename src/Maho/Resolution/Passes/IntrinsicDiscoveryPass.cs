@@ -728,6 +728,34 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             var entry = tiList[0];
             context.DiscoveredIntrinsics.Register(KnownIntrinsics.TypeInfo, entry.Handle, entry.Span, entry.Source);
         }
+
+        // Group 7: Async traits (Future, AsyncIterator)
+        ValidateAsyncTrait(KnownIntrinsics.Future, typesByIntrinsic);
+        ValidateAsyncTrait(KnownIntrinsics.AsyncIterator, typesByIntrinsic);
+    }
+
+    private void ValidateAsyncTrait(
+        string intrinsicName,
+        Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    {
+        if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) ||
+            list.Count != 1 ||
+            context.DiscoveredIntrinsics.Contains(intrinsicName))
+        {
+            return;
+        }
+        var entry = list[0];
+        if (entry.Symbol is not TypeSymbol ts || ts.TypeKind != TypeKind.Trait)
+        {
+            context.Diagnostics.ReportIntrinsicAbiMismatch(entry.Span, entry.Symbol.Name.Text, intrinsicName, "must be declared as a trait", entry.Source);
+            return;
+        }
+        if (ts.GenericParameters.Count != 1)
+        {
+            context.Diagnostics.ReportIntrinsicAbiMismatch(entry.Span, entry.Symbol.Name.Text, intrinsicName, "must have exactly 1 generic parameter", entry.Source);
+            return;
+        }
+        context.DiscoveredIntrinsics.Register(intrinsicName, entry.Handle, entry.Span, entry.Source);
     }
 
     /// <summary>

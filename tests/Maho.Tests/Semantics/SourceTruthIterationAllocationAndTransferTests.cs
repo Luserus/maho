@@ -13,6 +13,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
 
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Array")] public struct Array<T, N : int, D : int = 1>;
@@ -163,12 +164,13 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             }
             """);
 
-        Assert.Single(missingValType.Diagnostics, d => d.Code == "MH0589");
+        Assert.Contains(missingValType.Diagnostics, d => d.Code == "MH0591");
+        Assert.Contains(missingValType.Diagnostics, d => d.Code == "MH2049");
 
         var twoArityReferenceRejected = Compilation.FromSource(
             CompilerTestBed.FullPrelude.Replace(
-                "public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : Layout",
-                "public struct Reference<T, A> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : Layout") + """
+                "public struct Reference<T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : ?Sized, !Managed",
+                "public struct Reference<T, A> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*> where T : ?Sized, ?Managed") + """
             public struct Item
             {
                 public v: int32;
@@ -350,16 +352,11 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             }
 
             public struct Pool { public id: int32; }
-            public trait NewInPool<T = self>
-            {
-                [OperatorFunction("New")]
-                func New(p: Pool) -> Box<T>;
-            }
 
-            public struct PooledItem : NewInPool
+            public struct PooledItem : New<Box<PooledItem>, Pool>
             {
                 public v: int32;
-                func NewInPool.New(p: Pool) -> Box<PooledItem>
+                func New.New(p: Pool) -> Box<PooledItem>
                 {
                     return new Box<PooledItem>(new PooledItem { v = p.id });
                 }
@@ -382,14 +379,15 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
             intrinsic attribute OperatorFunction(name: Str&);
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             [IntrinsicType("Struct")]
             public struct Struct;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int32")] public struct int32;
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Str")] public struct Str;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("MutableReference")] public struct MutReference<T> where T : Layout;
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("MutableReference")] public struct MutReference<T> where T : ?Sized, !Managed;
 
             [IntrinsicType("Optional")]
             public enum Optional<T, A>

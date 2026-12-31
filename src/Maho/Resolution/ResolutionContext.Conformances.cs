@@ -45,7 +45,7 @@ internal sealed partial class ResolutionContext
             accessibility,
             ownerHandle,
             isExtension,
-            ModuleName,
+            ModuleName ?? string.Empty,
             ProjectId,
             syntax,
             derivedTraitTemplate,
@@ -97,6 +97,44 @@ internal sealed partial class ResolutionContext
             if (allReferencedProjects[i].conformancesByTarget.TryGetValue(targetTypeHandle, out var localList) && localList.Count > 0)
                 destination.AddRange(localList);
         }
+    }
+
+    [ThreadStatic]
+    private static HashSet<(SymbolHandle Target, SymbolHandle Trait)>? activeConformanceChecks;
+
+    private ExpressionResolutionPass.SpecificityTier GetConformanceTier(TraitConformance c)
+    {
+        if (!c.IsExtension)
+            return ExpressionResolutionPass.SpecificityTier.DirectType;
+        return GetSymbol(c.OwnerHandle) is { } owner
+            ? ExpressionResolutionPass.GetCandidateSpecificityTier(owner)
+            : ExpressionResolutionPass.SpecificityTier.BlanketGenericExtension;
+    }
+
+    private List<TraitConformance> NarrowConformancesBySpecificity(List<TraitConformance> list, SymbolHandle ifaceH)
+    {
+        if (list.Count <= 1)
+            return list;
+
+        var bestTier = list.Min(GetConformanceTier);
+        var narrowed = list.Where(c => GetConformanceTier(c) == bestTier).ToList();
+
+        if (narrowed.Count > 1)
+        {
+            var exactMatches = narrowed.Where(c => c.TraitHandle == ifaceH).ToList();
+            if (exactMatches.Count > 0)
+                narrowed = exactMatches;
+        }
+
+        if (narrowed.Count > 1 && bestTier == ExpressionResolutionPass.SpecificityTier.BlanketGenericExtension)
+        {
+            narrowed = ExpressionResolutionPass.FilterUndominatedBlankets(
+                this,
+                narrowed,
+                c => GetSymbol(c.OwnerHandle) as ExtensionSymbol);
+        }
+
+        return narrowed;
     }
 
     private void CollectGenericExtensionConformances(List<TraitConformance> destination)
@@ -231,7 +269,7 @@ internal sealed partial class ResolutionContext
             Accessibility.Public,
             concreteTarget.Handle ?? default,
             isExtension: false,
-            ModuleName,
+            ModuleName ?? string.Empty,
             ProjectId,
             syntax: null)
         {
@@ -558,16 +596,25 @@ internal sealed partial class ResolutionContext
         if (targetH == ifaceH)
             return new(ConformanceLookupStatus.NotApplicable, null);
 
-        if (GetSymbol(targetH) is GenericParameterSymbol)
-            return new(ConformanceLookupStatus.NotApplicable, null);
+        bool isGenericParamTarget = GetSymbol(targetH) is GenericParameterSymbol;
 
         if (GetTypeSymbol(targetH) is { TypeKind: TypeKind.Trait })
             return new(ConformanceLookupStatus.NotApplicable, null);
 
+        var guardKey = (targetH, ifaceH);
+        var active = activeConformanceChecks ??= new HashSet<(SymbolHandle, SymbolHandle)>();
+        if (!active.Add(guardKey))
+            return new(ConformanceLookupStatus.NotApplicable, null);
+
+        try
+        {
         // Gather candidates on targetH (and non-trait linearized superclasses if targetH inherits them)
         var candidates = new List<TraitConformance>();
         var rawCandidates = new List<TraitConformance>();
-        CollectConformancesForTypeHierarchy(targetH, rawCandidates);
+        if (isGenericParamTarget)
+            CollectGenericExtensionConformances(rawCandidates);
+        else
+            CollectConformancesForTypeHierarchy(targetH, rawCandidates);
 
         var expectedGen = ifaceUnwrapped.SpecialType as GenericSemanticType;
         var actualTargetGen = normalizedTarget.SpecialType as GenericSemanticType;
@@ -617,6 +664,9 @@ internal sealed partial class ResolutionContext
 
         if (candidates.Count == 0)
         {
+            if (isGenericParamTarget && explicitModuleQualifier is null)
+                return new(ConformanceLookupStatus.NotApplicable, null);
+
             if (explicitModuleQualifier is null &&
                 TryGetOrSynthesizeTransferConformance(normalizedTarget, ifaceH) is { } synthConf)
             {
@@ -681,14 +731,31 @@ internal sealed partial class ResolutionContext
 
         // Tier 2: Current module's non-private conformance (Internal / Protected / Public)
         TraitConformance? inaccessibleFallback = null;
+        var tier2 = new List<TraitConformance>();
         foreach (var c in candidates)
         {
             if (c.ModuleProjectId == ProjectId && c.Accessibility != Accessibility.Private)
             {
                 if (IsConformanceAccessible(c, enclosingOwner))
-                    return new(ConformanceLookupStatus.Found, c);
-                inaccessibleFallback ??= c;
+                    tier2.Add(c);
+                else
+                    inaccessibleFallback ??= c;
             }
+        }
+
+        if (tier2.Count == 1)
+            return new(ConformanceLookupStatus.Found, tier2[0]);
+        if (tier2.Count > 1)
+        {
+            var narrowed2 = NarrowConformancesBySpecificity(tier2, ifaceH);
+            if (narrowed2.Count == 1)
+                return new(ConformanceLookupStatus.Found, narrowed2[0]);
+            if (GetConformanceTier(narrowed2[0]) != ExpressionResolutionPass.SpecificityTier.BlanketGenericExtension)
+            {
+                var nonExt = narrowed2.FirstOrDefault(c => !c.IsExtension);
+                return new(ConformanceLookupStatus.Found, nonExt ?? narrowed2[0]);
+            }
+            return new(ConformanceLookupStatus.Ambiguous, null, narrowed2);
         }
 
         // Tier 3: Imported modules' accessible conformances (Public or inherited Protected)
@@ -709,36 +776,39 @@ internal sealed partial class ResolutionContext
 
         if (tier3.Count > 1)
         {
-            // Prefer exact trait conformances over indirect supertrait conformances (e.g. Int32:LessThan over Int32:SignedInteger -> LessThan).
-            var exactMatches = tier3.Where(c => c.TraitHandle == ifaceH).ToList();
-            if (exactMatches.Count == 1)
-                return new(ConformanceLookupStatus.Found, exactMatches[0]);
-            if (exactMatches.Count > 1)
-                tier3 = exactMatches;
+            var narrowed3 = NarrowConformancesBySpecificity(tier3, ifaceH);
+            if (narrowed3.Count == 1)
+                return new(ConformanceLookupStatus.Found, narrowed3[0]);
 
-            // Multiple conformances from the same single imported module are not a cross-module ambiguity.
+            // Multiple conformances from the same single imported module are not a cross-module ambiguity
+            // unless they are incomparable blanket extensions at the same specificity tier.
             bool singleModule = true;
-            int firstModId = tier3[0].ModuleProjectId;
-            for (int i = 1; i < tier3.Count; i++)
+            int firstModId = narrowed3[0].ModuleProjectId;
+            for (int i = 1; i < narrowed3.Count; i++)
             {
-                if (tier3[i].ModuleProjectId != firstModId)
+                if (narrowed3[i].ModuleProjectId != firstModId)
                 {
                     singleModule = false;
                     break;
                 }
             }
-            if (singleModule)
+            if (singleModule && GetConformanceTier(narrowed3[0]) != ExpressionResolutionPass.SpecificityTier.BlanketGenericExtension)
             {
-                var nonExt = tier3.FirstOrDefault(c => !c.IsExtension);
-                return new(ConformanceLookupStatus.Found, nonExt ?? tier3[0]);
+                var nonExt = narrowed3.FirstOrDefault(c => !c.IsExtension);
+                return new(ConformanceLookupStatus.Found, nonExt ?? narrowed3[0]);
             }
 
-            return new(ConformanceLookupStatus.Ambiguous, null, tier3);
+            return new(ConformanceLookupStatus.Ambiguous, null, narrowed3);
         }
 
         // Tier 4: An inaccessible conformance existed (e.g. private or foreign internal)
         inaccessibleFallback ??= candidates[0];
         return new(ConformanceLookupStatus.Inaccessible, inaccessibleFallback);
+        }
+        finally
+        {
+            active.Remove(guardKey);
+        }
     }
 
     /// <summary>
@@ -1260,7 +1330,33 @@ internal sealed partial class ResolutionContext
             case ConformanceLookupStatus.AmbiguousModule:
                 return new(GenericConstraintCheckStatus.AmbiguousModule, AmbiguousCandidates: lookup.AmbiguousCandidates, AmbiguousModuleName: lookup.AmbiguousModuleName);
             case ConformanceLookupStatus.NotFound:
-                return new(GenericConstraintCheckStatus.Unsatisfied);
+            case ConformanceLookupStatus.NotApplicable:
+                if (effectiveConstraint.Handle is { } autoReqH)
+                {
+                    var uAutoReq = UnwrapAlias(autoReqH);
+                    if (argType.SpecialType is DynSemanticType dynArg)
+                    {
+                        var solver = new Inference.TraitSolver(this);
+                        if (solver.ProvePositive(argType, uAutoReq) == Inference.TraitSolveStatus.Satisfied)
+                            return new(GenericConstraintCheckStatus.Satisfied);
+                    }
+                    if (GetTypeSymbol(uAutoReq) is { Flags: var tf } && tf.HasFlag(TypeFlags.Auto))
+                    {
+                        var solver = new Inference.TraitSolver(this);
+                        var autoStatus = solver.ProvePositive(argType, uAutoReq);
+                        if (autoStatus == Inference.TraitSolveStatus.Satisfied)
+                            return new(GenericConstraintCheckStatus.Satisfied);
+                        if (autoStatus == Inference.TraitSolveStatus.RecursionLimit)
+                        {
+                            Diagnostics.ReportTraitSolverRecursionLimit(
+                                default,
+                                $"{argType.ToDisplayString(this)} : {effectiveConstraint.ToDisplayString(this)}");
+                        }
+                    }
+                }
+                if (lookup.Status == ConformanceLookupStatus.NotFound)
+                    return new(GenericConstraintCheckStatus.Unsatisfied);
+                break;
         }
 
         // Handle associated type projection bounds (e.g. T.Item : SomeTrait)
@@ -1413,7 +1509,7 @@ internal sealed partial class ResolutionContext
             Accessibility.Public,
             gpH,
             isExtension: false,
-            ModuleName,
+            ModuleName ?? string.Empty,
             ProjectId,
             syntax: null);
     }
@@ -1435,8 +1531,6 @@ internal sealed partial class ResolutionContext
             if (b.Handle is { } bh)
             {
                 var ub = UnwrapAlias(bh);
-                if (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && ub == unsizedH)
-                    return false;
                 if (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && ub == layoutH)
                     hasLayoutOrUnsized = true;
             }
@@ -1518,12 +1612,26 @@ internal sealed partial class ResolutionContext
     internal bool TryNormalizeAssociatedTypeProjection(
         ProjectionSemanticType proj,
         out TypeRef normalized,
-        HashSet<SymbolHandle>? activeNormalization = null)
+        HashSet<SymbolHandle>? activeNormalization = null,
+        int depth = 0)
     {
         normalized = default;
+        if (depth > 32)
+            return false;
+
         var receiver = TypeRef.UnwrapDyn(TypeRef.UnwrapConformance(proj.ReceiverType));
         if (receiver.IsError || receiver.IsUnresolved || receiver.SpecialType is SelfSemanticType)
             return false;
+
+        // Recursively normalize nested receiver projections (e.g. `<<T as A>.B as C>.D<'a>`).
+        if (receiver.SpecialType is ProjectionSemanticType innerRecvProj)
+        {
+            if (!TryNormalizeAssociatedTypeProjection(innerRecvProj, out var normRecv, activeNormalization, depth + 1))
+                return false;
+            receiver = TypeRef.UnwrapDyn(TypeRef.UnwrapConformance(normRecv));
+            if (receiver.IsError || receiver.IsUnresolved || receiver.SpecialType is SelfSemanticType)
+                return false;
+        }
 
         if (receiver.Handle is { Kind: SymbolKind.GenericParameter })
             return false;
@@ -1629,9 +1737,27 @@ internal sealed partial class ResolutionContext
             }
 
             for (int i = 0; i < implAlias.GenericParameters.Count && i < proj.TypeArguments.Count; i++)
-                subs[implAlias.GenericParameters[i]] = proj.TypeArguments[i];
+            {
+                var arg = proj.TypeArguments[i];
+                if (arg.SpecialType is ProjectionSemanticType argProj &&
+                    TryNormalizeAssociatedTypeProjection(argProj, out var normArg, activeNormalization, depth + 1))
+                {
+                    arg = normArg;
+                }
+                subs[implAlias.GenericParameters[i]] = arg;
+            }
 
             normalized = implAlias.Target.Substitute(subs, receiver, this);
+            if (normalized.IsUnresolved)
+                return false;
+
+            // Fixed-point recursive normalization when RHS itself projects another associated type (cycle-guarded).
+            if (normalized.SpecialType is ProjectionSemanticType rhsProj)
+            {
+                if (TryNormalizeAssociatedTypeProjection(rhsProj, out var further, activeNormalization, depth + 1))
+                    normalized = further;
+            }
+
             return !normalized.IsUnresolved;
         }
         finally

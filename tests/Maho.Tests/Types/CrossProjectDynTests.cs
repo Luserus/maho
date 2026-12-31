@@ -13,8 +13,8 @@ public sealed class CrossProjectDynTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         [IntrinsicType("UInt8")]
         public struct uint8;
@@ -26,17 +26,17 @@ public sealed class CrossProjectDynTests
         public struct nuint;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             addr: nuint;
             metadata: Metadata<T>;

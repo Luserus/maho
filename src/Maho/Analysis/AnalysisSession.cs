@@ -86,7 +86,7 @@ public sealed class AnalysisSession
         }
         else
         {
-            CurrentContext = Compilation.FromSource(string.Empty, "<empty>", Options).Context;
+            CurrentContext = Compilation.FromSource(string.Empty, filePath: null, Options).Context;
         }
     }
 
@@ -122,17 +122,17 @@ public sealed class AnalysisSession
         if (dm.HasErrors)
         {
             foreach (var diag in dm.Diagnostics)
-                diagnostics.Add(AdjustDiagnostic(DiagnosticInfo.FromDiagnostic(diag, sourceText, snippetId), injectedPragma));
+                diagnostics.Add(AdjustDiagnostic(DiagnosticInfo.FromDiagnostic(diag, sourceText, defaultPath: null), injectedPragma));
 
             return new SnippetAnalysisResult(snippetId, code, kind, false, null, null, diagnostics);
         }
 
-        var syntaxTree = SyntaxTree.CreateSingleRoot(root, snippetId);
+        var syntaxTree = SyntaxTree.CreateSingleRoot(root);
         var resolver = new Resolver();
         var newContext = resolver.Resolve(syntaxTree, baseContext: CurrentContext, options: Options);
 
         foreach (var diag in dm.Diagnostics)
-            diagnostics.Add(AdjustDiagnostic(DiagnosticInfo.FromDiagnostic(diag, sourceText, snippetId), injectedPragma));
+            diagnostics.Add(AdjustDiagnostic(DiagnosticInfo.FromDiagnostic(diag, sourceText, defaultPath: null), injectedPragma));
 
         bool hasErrors = diagnostics.Any(d =>
             d.Severity == DiagnosticSeverity.Error ||

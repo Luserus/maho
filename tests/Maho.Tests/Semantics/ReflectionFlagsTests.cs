@@ -18,10 +18,8 @@ public sealed class ReflectionFlagsTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
-        [IntrinsicType("Unmanaged")]
-        public trait Unmanaged : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
         [IntrinsicType("Copy")]
         public trait Copy;
 
@@ -47,17 +45,17 @@ public sealed class ReflectionFlagsTests
         }
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Reference")]
-        public struct Reference<out T> where T : Layout, Unmanaged
+        public struct Reference<out T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> where T : Layout, Unmanaged
+        public struct MutReference<T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -65,6 +63,27 @@ public sealed class ReflectionFlagsTests
 
         [IntrinsicType("Struct")]
         public struct Struct;
+
+        public unsealed noninherit trait New<TReturn, TArgs...>
+        {
+            [OperatorFunction("New")]
+            func New(args: TArgs...) -> TReturn;
+        }
+
+        public unsealed noninherit trait Constructor<TParams...>
+        {
+            [OperatorFunction("Constructor")]
+            func Init(this mut&, params: TParams...) -> ();
+        }
+
+        public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+        {
+            [IntrinsicFunction("Struct.New()")]
+            func New.New() -> T;
+
+            [IntrinsicFunction("Struct.DefaultInit()")]
+            func Constructor.Init(this mut&) -> ();
+        }
 
         public trait Callable<TReturn, TParams...>
         {

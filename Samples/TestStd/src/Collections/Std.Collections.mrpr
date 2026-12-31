@@ -1,12 +1,8 @@
-Name: "Std.Net"
+Name: "StdCollections"
 OutputType: lib
 ImplicitTopLevel: false
 References: [
     "../Core",
     "../Runtime",
-    "../Memory",
-    "../Collections",
-    "../Text",
-    "../IO"
+    "../Memory"
 ]
-

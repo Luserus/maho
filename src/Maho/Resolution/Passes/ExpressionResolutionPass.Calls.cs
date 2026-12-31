@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Maho.Resolution.Inference;
 using Maho.Syntax;
 
 namespace Maho.Resolution;
@@ -24,7 +25,7 @@ internal sealed partial class ExpressionResolutionPass
         // 1. If callee is member access on an uncollapsed literal receiver (e.g. 10.Abs() or 42.ToConstStr()),
         // resolve built-in const literal methods directly or return uncollapsed receiver type for retroactive propagation.
         MemberAccessExpression? preResolvedLiteralCheckAccess = null;
-        if (call.Callee is MemberAccessExpression access)
+        if (call.Callee is MemberAccessExpression access && access.Expression is not ExtensionQualifiedExpression)
         {
             bool addedRecv = memberAccessReceivers.Add(access.Expression);
             TypeRef recvType;
@@ -37,6 +38,9 @@ internal sealed partial class ExpressionResolutionPass
                 if (addedRecv)
                     memberAccessReceivers.Remove(access.Expression);
             }
+            if (inference.HasActiveState)
+                recvType = inference.UnwrapLiteralTag(recvType);
+
             if (recvType.IsLiteral)
             {
                 if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
@@ -107,7 +111,29 @@ internal sealed partial class ExpressionResolutionPass
                 return calleeType;
             }
 
-            calleeType = CollapseLiteralToDefault(calleeType);
+            if (call.Callee is MemberAccessExpression litMemberAccess)
+            {
+                var defaultRecv = CollapseLiteralToDefault(calleeType);
+                if (!defaultRecv.IsError && !defaultRecv.IsUnresolved && !defaultRecv.IsInferred)
+                {
+                    context.SetExpressionType(litMemberAccess.Expression, defaultRecv);
+                    if (litMemberAccess.Expression is NamedExpression litNamed &&
+                        context.ResolvedTree.TryGetReference(litNamed, out var litLocalH) &&
+                        context.GetSymbol(litLocalH) is LocalVariableSymbol litLocalSym)
+                    {
+                        litLocalSym.Type = defaultRecv;
+                    }
+                    preResolvedMemberReceivers[litMemberAccess] = defaultRecv;
+                    try { calleeType = ResolveMemberAccess(litMemberAccess, scope, containingFunction); }
+                    finally { preResolvedMemberReceivers.Remove(litMemberAccess); }
+                    if (calleeType.IsError)
+                        return TypeRef.Error;
+                }
+            }
+            else
+            {
+                calleeType = CollapseLiteralToDefault(calleeType);
+            }
         }
 
         SymbolHandle calleeHandleEarly = default;
@@ -981,13 +1007,33 @@ internal sealed partial class ExpressionResolutionPass
 
         List<(Expression Arg, FunctionSymbol CastMethod)>? pendingCasts = null;
 
+        bool hasSnapshot = false;
+        Inference.InferenceSnapshot snap = default;
+        if (inference.HasActiveState)
+        {
+            snap = inference.Snapshot();
+            hasSnapshot = true;
+        }
+
         for (int i = 0; i < argTypes.Count; i++)
         {
             var effParam = subs is not null ? SubstituteTypeRef(expectedParamTypes[i], subs) : expectedParamTypes[i];
-            if (argTypes[i].IsLiteral)
+            if (Inference.InferenceContext.ContainsTypeVar(argTypes[i]) && !Inference.InferenceContext.ContainsTypeVar(effParam))
+            {
+                if (!inference.TryUnify(effParam, argTypes[i], context, IsLiteralCompatibleForUnify, out _))
+                {
+                    if (hasSnapshot) inference.Rollback(snap);
+                    return false;
+                }
+                argTypes[i] = inference.ResolveShallow(argTypes[i]);
+            }
+            else if (argTypes[i].IsLiteral)
             {
                 if (!IsLiteralCompatibleWith(argTypes[i], effParam))
+                {
+                    if (hasSnapshot) inference.Rollback(snap);
                     return false;
+                }
             }
             else if (!effParam.IsAssignableFrom(argTypes[i], context))
             {
@@ -1001,6 +1047,7 @@ internal sealed partial class ExpressionResolutionPass
                 }
                 else
                 {
+                    if (hasSnapshot) inference.Rollback(snap);
                     return false;
                 }
             }
@@ -1013,10 +1060,16 @@ internal sealed partial class ExpressionResolutionPass
                 var effParam = subs is not null ? SubstituteTypeRef(expectedParamTypes[i], subs) : expectedParamTypes[i];
                 var collapsed = CollapseExpression(call.Arguments[i], effParam, scope, containingFunction);
                 if (collapsed.IsError)
+                {
+                    if (hasSnapshot) inference.Rollback(snap);
                     return false;
+                }
                 argTypes[i] = collapsed;
             }
         }
+
+        if (hasSnapshot)
+            inference.CommitSnapshot();
 
         if (pendingCasts is not null)
         {
@@ -1124,7 +1177,14 @@ internal sealed partial class ExpressionResolutionPass
                 }
                 targetParamType = rRef.ElementType;
             }
-            if (ContainsUncollapsedLiteral(argTypes[i]))
+            if (InferenceContext.ContainsTypeVar(argTypes[i]) && !InferenceContext.ContainsTypeVar(targetParamType))
+            {
+                if (!TryUnifyInference(targetParamType, argTypes[i], call.Arguments[i].GetSpan() ?? default, call.GetSource(), scope))
+                    argTypes[i] = TypeRef.Error;
+                else
+                    argTypes[i] = inference.ResolveDeep(argTypes[i]);
+            }
+            else if (ContainsUncollapsedLiteral(argTypes[i]))
             {
                 var collapsed = CollapseExpression(call.Arguments[i], targetParamType, scope, containingFunction);
                 if (collapsed.IsError || !IsAssignableOrImplicitCast(targetParamType, collapsed, call.Arguments[i]))
@@ -1306,7 +1366,14 @@ internal sealed partial class ExpressionResolutionPass
                 }
                 expectedType = rRefParam.ElementType;
             }
-            if (ContainsUncollapsedLiteral(argTypes[i]))
+            if (InferenceContext.ContainsTypeVar(argTypes[i]) && !InferenceContext.ContainsTypeVar(expectedType))
+            {
+                if (!TryUnifyInference(expectedType, argTypes[i], call.Arguments[i].GetSpan() ?? default, call.GetSource(), scope))
+                    argTypes[i] = TypeRef.Error;
+                else
+                    argTypes[i] = inference.ResolveDeep(argTypes[i]);
+            }
+            else if (ContainsUncollapsedLiteral(argTypes[i]))
             {
                 var collapsed = CollapseExpression(call.Arguments[i], expectedType, scope, containingFunction);
                 if (collapsed.IsError || !IsAssignableOrImplicitCast(expectedType, collapsed, call.Arguments[i]))

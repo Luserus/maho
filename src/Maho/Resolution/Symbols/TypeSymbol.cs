@@ -15,6 +15,7 @@ internal abstract class TypeSymbol : Symbol
     public bool IsLocal { get; }
 
     public List<TypeRef> BaseTypes { get; internal set; }
+    public List<TypeRef> NegativeBases { get; internal set; }
     public List<SymbolHandle> LinearizedBases { get; internal set; }
 
     public IReadOnlyList<SymbolHandle> GenericParameters { get; internal set; }
@@ -33,6 +34,7 @@ internal abstract class TypeSymbol : Symbol
         ContainingNamespace = containingNamespace;
         GenericParameters = [];
         BaseTypes = [];
+        NegativeBases = [];
         LinearizedBases = [];
         Attributes = [];
         Syntax = syntax;
@@ -49,6 +51,7 @@ internal abstract class TypeSymbol : Symbol
         IsLocal = isLocal;
         GenericParameters = [];
         BaseTypes = [];
+        NegativeBases = [];
         LinearizedBases = [];
         Attributes = [];
         Syntax = syntax;

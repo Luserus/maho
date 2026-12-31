@@ -86,6 +86,12 @@ internal sealed partial class DeclarationResolutionPass
             case MemberAccessExpression access:
                 ResolveMemberAccess(access, scope, containingSymbol);
                 break;
+            case AwaitExpression awaitExpr:
+                ResolveExpression(awaitExpr.Operand, scope, containingSymbol);
+                break;
+            case ExtensionQualifiedExpression extQual:
+                ResolveExpression(extQual.Target, scope, containingSymbol);
+                break;
             case NameofExpression nameofExpr:
                 ResolveExpression(nameofExpr.Argument, scope, containingSymbol);
                 break;
@@ -420,6 +426,8 @@ internal sealed partial class DeclarationResolutionPass
             var armScope = context.GetSyntaxScope(arm, scope);
 
             DeclarePatternVariables(arm.Pattern, armScope, containingSymbol);
+            if (arm.GuardExpression is not null)
+                ResolveExpression(arm.GuardExpression, armScope, containingSymbol);
             ResolveExpression(arm.Expression, armScope, containingSymbol);
         }
     }
@@ -446,6 +454,46 @@ internal sealed partial class DeclarationResolutionPass
 
             case LiteralPattern lit:
                 ResolveExpression(lit.Literal, armScope, containingSymbol);
+                break;
+
+            case RangePattern rng:
+                ResolveExpression(rng.Start, armScope, containingSymbol);
+                ResolveExpression(rng.End, armScope, containingSymbol);
+                break;
+
+            case OrPattern orPat:
+                // Declare bindings from left alternative; Pass 5 validates both sides bind identical names.
+                DeclarePatternVariables(orPat.Left, armScope, containingSymbol);
+                break;
+
+            case AndPattern andPat:
+                DeclarePatternVariables(andPat.Left, armScope, containingSymbol);
+                DeclarePatternVariables(andPat.Right, armScope, containingSymbol);
+                break;
+
+            case NotPattern:
+                // Negated patterns may not introduce bindings (validated in Pass 5).
+                break;
+
+            case SlicePattern slicePat:
+                foreach (var elem in slicePat.Elements)
+                    DeclarePatternVariables(elem, armScope, containingSymbol);
+                break;
+
+            case TuplePattern tupPat:
+                foreach (var elem in tupPat.Elements)
+                    DeclarePatternVariables(elem, armScope, containingSymbol);
+                break;
+
+            case RestPattern restPat when restPat.Binding is not null:
+                var restSym = context.CreateLocalVariableSymbol(
+                    armScope,
+                    context.GetScopedSymbolName(restPat.Binding).Last,
+                    containingSymbol,
+                    null,
+                    out var restHandle);
+                restSym.DeclarationNode = restPat;
+                context.ResolvedTree.AddReference(restPat, restHandle);
                 break;
 
             case EnumVariantPattern variantPat:

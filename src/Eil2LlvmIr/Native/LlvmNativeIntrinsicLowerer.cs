@@ -139,6 +139,7 @@ internal sealed class LlvmNativeIntrinsicLowerer
                     emittedType = a.Type;
                     return true;
                 case EilIntrinsicOps.BitNot:
+                case EilIntrinsicOps.LogicalNot:
                     result = api.BuildXor(b, a.Value, api.ConstInt(aTy, ulong.MaxValue, signExtend: true));
                     emittedType = a.Type;
                     return true;
@@ -217,8 +218,12 @@ internal sealed class LlvmNativeIntrinsicLowerer
             case EilIntrinsicOps.FMul: result = api.BuildFMul(b, lhsVal, rhsVal); break;
             case EilIntrinsicOps.FDiv: result = api.BuildFDiv(b, lhsVal, rhsVal); break;
             case EilIntrinsicOps.FRem: result = api.BuildFRem(b, lhsVal, rhsVal); break;
-            case EilIntrinsicOps.BitAnd: result = api.BuildAnd(b, lhsVal, rhsVal); break;
-            case EilIntrinsicOps.BitOr: result = api.BuildOr(b, lhsVal, rhsVal); break;
+            case EilIntrinsicOps.BitAnd:
+            case EilIntrinsicOps.LogicalAnd:
+                result = api.BuildAnd(b, lhsVal, rhsVal); break;
+            case EilIntrinsicOps.BitOr:
+            case EilIntrinsicOps.LogicalOr:
+                result = api.BuildOr(b, lhsVal, rhsVal); break;
             case EilIntrinsicOps.BitXor: result = api.BuildXor(b, lhsVal, rhsVal); break;
             case EilIntrinsicOps.Shl: result = api.BuildShl(b, lhsVal, rhsVal); break;
             case EilIntrinsicOps.ShrL: result = api.BuildLShr(b, lhsVal, rhsVal); break;

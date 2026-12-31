@@ -804,8 +804,7 @@ public static partial class CommandLine
         try
         {
             string ext = Path.GetExtension(inputPath);
-            if (string.Equals(ext, ".mrpr", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(ext, ".mhpr", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(ext, ".mrpr", StringComparison.OrdinalIgnoreCase))
                 return Path.GetDirectoryName(Path.GetFullPath(inputPath)) ?? Directory.GetCurrentDirectory();
 
             if (Directory.Exists(inputPath))

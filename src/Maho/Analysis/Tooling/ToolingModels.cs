@@ -6,7 +6,7 @@ namespace Maho.Tooling;
 /// Serializable DTO for Go-to-Definition results.
 /// </summary>
 public sealed record DefinitionLocation(
-    string FilePath,
+    string? FilePath,
     TextSpanInfo Span,
     TextSpanInfo SelectionSpan,
     string SymbolName,
@@ -17,7 +17,7 @@ public sealed record DefinitionLocation(
 /// Serializable DTO for Find-All-References results.
 /// </summary>
 public sealed record ReferenceLocation(
-    string FilePath,
+    string? FilePath,
     TextSpanInfo Span,
     bool IsDeclaration,
     string? ContextLine = null);

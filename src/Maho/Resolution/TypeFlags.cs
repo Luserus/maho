@@ -22,4 +22,5 @@ internal enum TypeFlags : ulong
     Const       = 1UL << 13,
     ConstOnly   = 1UL << 14,
     Managed     = 1UL << 15,
+    Auto        = 1UL << 16,
 }

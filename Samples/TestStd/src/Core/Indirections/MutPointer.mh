@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("MutablePointer")]
-public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*> where T : Layout
+public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*> where T : ?Sized, ?Managed
 {
     public address: NUInt;
     public metadata: Metadata<T>;
@@ -23,10 +23,19 @@ public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*
 
     [IntrinsicFunction("MutablePointer.Cast<Struct mut*>()")]
     func ExplicitCast.Cast(this&) -> Struct mut*;
+
+    [IntrinsicFunction("MutablePointer.Cast<T*>()")]
+    func ExplicitCast.Cast(this&) -> T*;
 }
 
-public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : ?Sized, !Managed
 {
     [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
     unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
+}
+
+public extension<U> MutPointer<Struct> : ExplicitCast<U mut*> where U : ?Sized, ?Managed
+{
+    [IntrinsicFunction("MutablePointer.Cast<U mut*>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> U mut*;
 }

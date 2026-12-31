@@ -18,12 +18,12 @@ public unsealed trait Hasher
     func Finish(this&) -> UInt64;
 }
 
-public unsealed trait Equatable<TOther> where TOther : Layout
+public unsealed trait Equatable<TOther> where TOther : ?Sized, !Managed
 {
     func Equals(this&, other: TOther&) -> Bool;
 }
 
-public unsealed trait Comparable<TOther> where TOther : Layout
+public unsealed trait Comparable<TOther> where TOther : ?Sized, !Managed
 {
     func Compare(this&, other: TOther&) -> Ordering;
 }

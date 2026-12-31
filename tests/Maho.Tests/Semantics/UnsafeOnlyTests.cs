@@ -28,7 +28,7 @@ public sealed class UnsafeOnlyTests
                 public Value: int32;
             }
 
-            public struct SafeBox<T> : Deref<T&> where T : Layout
+            public struct SafeBox<T> : Deref<T&> where T : ?Sized, !Managed
             {
                 inner: T&;
 
@@ -51,7 +51,7 @@ public sealed class UnsafeOnlyTests
                 }
             }
 
-            public struct RawBox<T> : Deref<T&> where T : Layout
+            public struct RawBox<T> : Deref<T&> where T : ?Sized, !Managed
             {
                 inner: T&;
 

@@ -46,8 +46,7 @@ public sealed class RoundTripAndValidationTests
         b.GenericParamDefs.Add(new GenericParamDefRow
         {
             NameStr = b.Strings.Add("T"),
-            ParamKind = GenericParameterKind.Type,
-            ConstraintFlags = GenericParamConstraintFlags.HasExplicitSized
+            ParamKind = GenericParameterKind.Type
         });
         b.GenericParamDefs.Add(new GenericParamDefRow
         {

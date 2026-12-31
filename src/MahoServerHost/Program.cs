@@ -18,12 +18,33 @@ namespace Maho.Server;
 public static class MahoServerDaemon
 {
     private sealed record CachedCompilationEntry(Compilation Compilation, long WatchGeneration);
-    private sealed record CachedMetadataEntry(byte[] Bytes, string ModuleName, long WatchGeneration);
+    private sealed record CachedMetadataEntry(Compilation Compilation, byte[] Bytes, string ModuleName, long WatchGeneration);
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedCompilationEntry> CompilationCache = new(System.StringComparer.Ordinal);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedMetadataEntry> MetadataCache = new(System.StringComparer.Ordinal);
     private static readonly ServerWatchManager WatchManager = new();
+
+    private static Compilation? TryGetReusableCompilation(string cacheKey, long watchGen, CompilationOptions options)
+    {
+        if (CompilationCache.TryGetValue(cacheKey, out var entry) &&
+            entry.WatchGeneration == watchGen &&
+            !entry.Compilation.Options.RequiresReanalysis(options))
+        {
+            return entry.Compilation;
+        }
+        return null;
+    }
+
+    private static void StoreCompilation(string cacheKey, Compilation compilation, long watchGen)
+    {
+        if (CompilationCache.TryGetValue(cacheKey, out var prev) &&
+            (!ReferenceEquals(prev.Compilation, compilation) || prev.WatchGeneration != watchGen))
+        {
+            MetadataCache.TryRemove(cacheKey, out _);
+        }
+        CompilationCache[cacheKey] = new CachedCompilationEntry(compilation, watchGen);
+    }
     private const string AnsiReset = "\u001b[0m";
     private const string AnsiRed = "\u001b[31;1m";
 
@@ -262,15 +283,11 @@ public static class MahoServerDaemon
                     cacheKey: cacheKey);
                 long refResolutionTicks = request.Options.Profile ? Stopwatch.GetElapsedTime(refStart).Ticks : 0;
 
-                Compilation? cachedComp = null;
-                if (resolvedRefs.Errors.Count == 0 &&
-                    CompilationCache.TryGetValue(cacheKey, out var cachedEntry) &&
-                    cachedEntry.WatchGeneration == watchGen)
-                {
-                    cachedComp = cachedEntry.Compilation;
-                }
-
                 compilationOptions = ApplyResolvedEdgeMetadata(compilationOptions, resolvedRefs);
+
+                Compilation? cachedComp = resolvedRefs.Errors.Count == 0
+                    ? TryGetReusableCompilation(cacheKey, watchGen, compilationOptions)
+                    : null;
 
                 var compilation = MahoCompiler.AnalyzeFiles(
                     request.SourcePaths,
@@ -280,7 +297,7 @@ public static class MahoServerDaemon
                     referencedCompilations: resolvedRefs.Compilations,
                     cachedCompilation: cachedComp);
 
-                CompilationCache[cacheKey] = new CachedCompilationEntry(compilation, watchGen);
+                StoreCompilation(cacheKey, compilation, watchGen);
 
                 var filesList = new List<CompilerServerFileResult>();
                 foreach (string errMsg in resolvedRefs.Errors)
@@ -296,6 +313,7 @@ public static class MahoServerDaemon
                                  !string.IsNullOrWhiteSpace(request.EmitIlPath);
                 long emitLoweringTicks = 0;
                 long emitCodegenTicks = 0;
+                bool hasLoweringErrors = false;
                 var emitStages = request.Options.Profile ? new List<CompilerStageTiming>() : null;
                 if (wantsEmit && !compilation.HasErrors && resolvedRefs.Errors.Count == 0)
                 {
@@ -307,6 +325,17 @@ public static class MahoServerDaemon
 
                         var lowered = Lowering.Lowerer.Lower(compilation, emitOpts, emitIlText);
                         emitLoweringTicks += lowered.TotalTicks;
+                        if (lowered.Diagnostics.Count > 0)
+                        {
+                            var fallbackPath = request.SourcePaths.Length > 0 ? request.SourcePaths[0] : cacheKey;
+                            foreach (var group in lowered.Diagnostics.GroupBy(d => string.IsNullOrWhiteSpace(d.SourcePath) ? fallbackPath : d.SourcePath))
+                            {
+                                var wireDiags = group.Select(DiagnosticWireMapper.ToWireDiagnostic).ToArray();
+                                if (wireDiags.Any(d => d.Severity == CompilerDiagnosticSeverity.Error))
+                                    hasLoweringErrors = true;
+                                filesList.Add(new CompilerServerFileResult(group.Key, wireDiags, null, false));
+                            }
+                        }
                         if (emitStages is not null)
                         {
                             if (lowered.MetadataLowerTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.Metadata", lowered.MetadataLowerTicks, "lowering", lowered.MetadataLowerAllocBytes));
@@ -315,7 +344,9 @@ public static class MahoServerDaemon
                             if (lowered.FormatIlTextTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.FormatIlText", lowered.FormatIlTextTicks, "lowering", lowered.FormatIlTextAllocBytes));
                             if (lowered.BuildDebugTicks > 0) emitStages.Add(new CompilerStageTiming("Lowering.BuildDebug", lowered.BuildDebugTicks, "lowering", lowered.BuildDebugAllocBytes));
                         }
-                        MetadataCache[cacheKey] = new CachedMetadataEntry(lowered.MetadataBytes, compilation.ModuleName, watchGen);
+                        if (!hasLoweringErrors)
+                        {
+                        MetadataCache[cacheKey] = new CachedMetadataEntry(compilation, lowered.MetadataBytes, compilation.ModuleName ?? string.Empty, watchGen);
 
                         long writeAllocStart = emitStages is not null ? GC.GetAllocatedBytesForCurrentThread() : 0;
                         long writeStart = emitStages is not null ? Stopwatch.GetTimestamp() : 0;
@@ -390,6 +421,7 @@ public static class MahoServerDaemon
                                     $"Backend plugin failed with status code {pluginRes.StatusCode}.",
                                     false));
                             }
+                        }
                         }
                     }
                     catch (Exception emitEx)
@@ -485,13 +517,14 @@ public static class MahoServerDaemon
                     }
                 }
 
+                bool anyErrors = compilation.HasErrors || resolvedRefs.Errors.Count > 0 || hasLoweringErrors;
                 var response = new CompilerServerResponse(
                     request.ProjectName ?? compilation.ProjectName,
                     filesList.ToArray(),
                     compilation.EntryFile,
                     cacheHit ? 0 : compilation.Elapsed.Ticks,
-                    compilation.HasErrors || resolvedRefs.Errors.Count > 0,
-                    !request.CheckOnly && !compilation.HasErrors && resolvedRefs.Errors.Count == 0,
+                    anyErrors,
+                    !request.CheckOnly && !anyErrors,
                     identity.Version,
                     identity.Fingerprint,
                     cacheKey,
@@ -651,15 +684,20 @@ public static class MahoServerDaemon
                 string key = r.IdentifierOrPath;
                 if (!seen.Add(key))
                     continue;
-                if (MetadataCache.TryGetValue(key, out var metaEntry))
+                if (CompilationCache.TryGetValue(key, out var compEntry))
                 {
-                    dest.Add((metaEntry.ModuleName, metaEntry.Bytes, null));
-                }
-                else if (CompilationCache.TryGetValue(key, out var compEntry))
-                {
-                    var lowered = Maho.Lowering.Lowerer.Lower(compEntry.Compilation, emitOpts, emitIlText: false);
-                    MetadataCache[key] = new CachedMetadataEntry(lowered.MetadataBytes, compEntry.Compilation.ModuleName, compEntry.WatchGeneration);
-                    dest.Add((compEntry.Compilation.ModuleName, lowered.MetadataBytes, null));
+                    if (MetadataCache.TryGetValue(key, out var metaEntry) &&
+                        metaEntry.WatchGeneration == compEntry.WatchGeneration &&
+                        ReferenceEquals(metaEntry.Compilation, compEntry.Compilation))
+                    {
+                        dest.Add((metaEntry.ModuleName, metaEntry.Bytes, null));
+                    }
+                    else
+                    {
+                        var lowered = Maho.Lowering.Lowerer.Lower(compEntry.Compilation, emitOpts, emitIlText: false);
+                        MetadataCache[key] = new CachedMetadataEntry(compEntry.Compilation, lowered.MetadataBytes, compEntry.Compilation.ModuleName ?? string.Empty, compEntry.WatchGeneration);
+                        dest.Add((compEntry.Compilation.ModuleName ?? string.Empty, lowered.MetadataBytes, null));
+                    }
                 }
             }
             else if (r.Kind is CompilerReferenceKind.NativeMetadata or CompilerReferenceKind.ProtocolMetadata)
@@ -867,13 +905,6 @@ public static class MahoServerDaemon
             bool hasModOverrides = modOverrides is { Count: > 0 };
             string activeKey = hasModOverrides ? "editor:" + input.CompilationKey : input.CompilationKey;
 
-            long watchGen = WatchManager.UpdateAndGetCacheGeneration(input.CompilationKey, input.WatchPaths);
-            Compilation? cachedComp = null;
-            if (CompilationCache.TryGetValue(activeKey, out var activeEntry) && activeEntry.WatchGeneration == watchGen)
-                cachedComp = activeEntry.Compilation;
-            else if (hasModOverrides && CompilationCache.TryGetValue(input.CompilationKey, out var diskEntry) && diskEntry.WatchGeneration == watchGen)
-                cachedComp = diskEntry.Compilation;
-
             var compOpts = BuildCompilationOptions(input.Options, input.ModuleName);
             if (depComps.Count > 0)
             {
@@ -884,6 +915,11 @@ public static class MahoServerDaemon
                 };
             }
 
+            long watchGen = WatchManager.UpdateAndGetCacheGeneration(input.CompilationKey, input.WatchPaths);
+            Compilation? cachedComp = TryGetReusableCompilation(activeKey, watchGen, compOpts);
+            if (cachedComp is null && hasModOverrides)
+                cachedComp = TryGetReusableCompilation(input.CompilationKey, watchGen, compOpts);
+
             var comp = MahoCompiler.AnalyzeFiles(
                 input.SourcePaths,
                 input.RootDirectory,
@@ -893,7 +929,7 @@ public static class MahoServerDaemon
                 cachedCompilation: cachedComp,
                 sourceOverrides: modOverrides);
 
-            CompilationCache[activeKey] = new CachedCompilationEntry(comp, watchGen);
+            StoreCompilation(activeKey, comp, watchGen);
             compiledInGraph[input.CompilationKey] = comp;
             return comp;
         }
@@ -932,7 +968,7 @@ public static class MahoServerDaemon
     private static List<CompilerServerFileResult> BuildFileResults(Compilation compilation)
     {
         var filesList = compilation.SyntaxTrees.Select(tree => new CompilerServerFileResult(
-            tree.FilePath,
+            tree.FilePath ?? string.Empty,
             tree.Diagnostics.Select(DiagnosticWireMapper.ToWireDiagnostic).ToArray(),
             null,
             false)).ToList();
@@ -976,16 +1012,15 @@ public static class MahoServerDaemon
                 sourceOverrides: req.SourceOverrides,
                 cacheKey: diskKey);
 
+            compilationOptions = ApplyResolvedEdgeMetadata(compilationOptions, resolvedRefs);
+
             Compilation? cachedComp = null;
             if (resolvedRefs.Errors.Count == 0)
             {
-                if (CompilationCache.TryGetValue(activeKey, out var activeEntry) && activeEntry.WatchGeneration == watchGen)
-                    cachedComp = activeEntry.Compilation;
-                else if (hasOverrides && CompilationCache.TryGetValue(diskKey, out var diskEntry) && diskEntry.WatchGeneration == watchGen)
-                    cachedComp = diskEntry.Compilation;
+                cachedComp = TryGetReusableCompilation(activeKey, watchGen, compilationOptions);
+                if (cachedComp is null && hasOverrides)
+                    cachedComp = TryGetReusableCompilation(diskKey, watchGen, compilationOptions);
             }
-
-            compilationOptions = ApplyResolvedEdgeMetadata(compilationOptions, resolvedRefs);
 
             comp = MahoCompiler.AnalyzeFiles(
                 req.SourcePaths,
@@ -996,7 +1031,7 @@ public static class MahoServerDaemon
                 cachedCompilation: cachedComp,
                 sourceOverrides: req.SourceOverrides);
 
-            CompilationCache[activeKey] = new CachedCompilationEntry(comp, watchGen);
+            StoreCompilation(activeKey, comp, watchGen);
         }
         else
         {
@@ -1031,7 +1066,7 @@ public static class MahoServerDaemon
                 JsonSerializer.SerializeToElement(comp.FindReferences(filePath, line, column), MahoWebJsonContext.Default.IReadOnlyListReferenceLocation),
             "textDocument/prepareRename" =>
                 comp.FindReferences(filePath, line, column) is { Count: > 0 } prepRefs &&
-                prepRefs.FirstOrDefault(r => string.Equals(Path.GetFullPath(r.FilePath), filePath, StringComparison.OrdinalIgnoreCase) &&
+                prepRefs.FirstOrDefault(r => r.FilePath is not null && string.Equals(Path.GetFullPath(r.FilePath), filePath, StringComparison.OrdinalIgnoreCase) &&
                     r.Span.StartLocation.Line <= line && r.Span.EndLocation.Line >= line &&
                     (r.Span.StartLocation.Line != line || r.Span.StartLocation.Column <= column) &&
                     (r.Span.EndLocation.Line != line || r.Span.EndLocation.Column >= column)) is { } hitRef

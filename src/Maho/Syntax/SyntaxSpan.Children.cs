@@ -133,6 +133,8 @@ internal static partial class SyntaxSpan
                 break;
             case BaseTypeItemSyntax n:
                 if (n.VisibilityModifier is not null) visitor.Visit("VisibilityModifier", n.VisibilityModifier);
+                if (n.UnsafeModifier is not null) visitor.Visit("UnsafeModifier", n.UnsafeModifier);
+                if (n.PolarityToken is not null) visitor.Visit("PolarityToken", n.PolarityToken);
                 visitor.Visit("Type", n.Type);
                 break;
             case BinaryExpression n:
@@ -304,6 +306,7 @@ internal static partial class SyntaxSpan
             case ForExpression n:
                 if (n.ConstKeyword is not null) visitor.Visit("ConstKeyword", n.ConstKeyword);
                 visitor.Visit("Keyword", n.Keyword);
+                if (n.AwaitKeyword is not null) visitor.Visit("AwaitKeyword", n.AwaitKeyword);
                 visitor.Visit("OpenParen", n.OpenParen);
                 if (n.Declaration is not null) visitor.Visit("Declaration", n.Declaration);
                 if (n.VariableExpression is not null) visitor.Visit("VariableExpression", n.VariableExpression);
@@ -597,6 +600,8 @@ internal static partial class SyntaxSpan
                 break;
             case MatchArm n:
                 visitor.Visit("Pattern", n.Pattern);
+                if (n.IfKeyword is not null) visitor.Visit("IfKeyword", n.IfKeyword);
+                if (n.GuardExpression is not null) visitor.Visit("GuardExpression", n.GuardExpression);
                 visitor.Visit("ArrowToken", n.ArrowToken);
                 visitor.Visit("Expression", n.Expression);
                 if (n.CommaToken is not null) visitor.Visit("CommaToken", n.CommaToken);
@@ -1001,6 +1006,18 @@ internal static partial class SyntaxSpan
                 visitor.Visit("TraitType", n.TraitType);
                 visitor.Visit("GreaterThan", n.GreaterThan);
                 break;
+            case TraitCombinationType n:
+                visitor.Visit("OpenParen", n.OpenParen);
+                visitor.Visit("PrimaryType", n.PrimaryType);
+                for (int i = 0; i < n.AdditionalBounds.Count; i++)
+                {
+                    var ab = n.AdditionalBounds[i];
+                    visitor.Visit($"Plus_{i}", ab.PlusToken);
+                    if (ab.PolarityToken is not null) visitor.Visit($"Polarity_{i}", ab.PolarityToken);
+                    visitor.Visit($"Bound_{i}", ab.Type);
+                }
+                visitor.Visit("CloseParen", n.CloseParen);
+                break;
             case TypeBaseClause n:
                 visitor.Visit("Colon", n.Colon);
                 VisitSeparated("BaseTypes", n.BaseTypes, ref visitor);
@@ -1052,7 +1069,25 @@ internal static partial class SyntaxSpan
                 visitor.Visit("Type", n.Type);
                 break;
             case TypeTypeConstraint n:
+                if (n.PolarityToken is not null) visitor.Visit("PolarityToken", n.PolarityToken);
                 visitor.Visit("Type", n.Type);
+                break;
+            case TypeEqualityConstraint n:
+                visitor.Visit("LeftType", n.LeftType);
+                visitor.Visit("IsKeyword", n.IsKeyword);
+                visitor.Visit("RightType", n.RightType);
+                break;
+            case AssociatedTypeBindingSyntax n:
+                visitor.Visit("Name", n.Name);
+                visitor.Visit("EqualsToken", n.EqualsToken);
+                visitor.Visit("Type", n.Type);
+                break;
+            case ForallLifetimeTypeSyntax n:
+                visitor.Visit("ForKeyword", n.ForKeyword);
+                visitor.Visit("LessThan", n.LessThan);
+                VisitSeparated("Lifetimes", n.Lifetimes, ref visitor);
+                visitor.Visit("GreaterThan", n.GreaterThan);
+                visitor.Visit("InnerType", n.InnerType);
                 break;
             case ValueConstraint n:
                 visitor.Visit("Expression", n.Expression);
@@ -1092,8 +1127,23 @@ internal static partial class SyntaxSpan
             case UsingDirective n:
                 if (n.GlobalKeyword is not null) visitor.Visit("GlobalKeyword", n.GlobalKeyword);
                 visitor.Visit("Keyword", n.Keyword);
+                if (n.ExtensionKeyword is not null) visitor.Visit("ExtensionKeyword", n.ExtensionKeyword);
                 visitor.Visit("Namespace", n.Namespace);
+                if (n.ForKeyword is not null) visitor.Visit("ForKeyword", n.ForKeyword);
+                if (n.TargetType is not null) visitor.Visit("TargetType", n.TargetType);
                 visitor.Visit("Semicolon", n.Semicolon);
+                break;
+            case AwaitExpression n:
+                visitor.Visit("AwaitKeyword", n.AwaitKeyword);
+                visitor.Visit("Operand", n.Operand);
+                break;
+            case ExtensionQualifiedExpression n:
+                visitor.Visit("Target", n.Target);
+                visitor.Visit("Dot", n.Dot);
+                visitor.Visit("LessThan", n.LessThan);
+                visitor.Visit("ExtensionKeyword", n.ExtensionKeyword);
+                VisitList("Namespaces", n.Namespaces, ref visitor);
+                visitor.Visit("GreaterThan", n.GreaterThan);
                 break;
             case VariableDeclaration n:
                 VisitList("Attributes", n.Attributes, ref visitor);
@@ -1130,6 +1180,39 @@ internal static partial class SyntaxSpan
                 break;
             case WildcardPattern n:
                 visitor.Visit("Underscore", n.Underscore);
+                break;
+            case OrPattern n:
+                visitor.Visit("Left", n.Left);
+                visitor.Visit("OrKeyword", n.OrKeyword);
+                visitor.Visit("Right", n.Right);
+                break;
+            case AndPattern n:
+                visitor.Visit("Left", n.Left);
+                visitor.Visit("AndKeyword", n.AndKeyword);
+                visitor.Visit("Right", n.Right);
+                break;
+            case NotPattern n:
+                visitor.Visit("NotKeyword", n.NotKeyword);
+                visitor.Visit("Inner", n.Inner);
+                break;
+            case RangePattern n:
+                visitor.Visit("Start", n.Start);
+                visitor.Visit("RangeToken", n.RangeToken);
+                visitor.Visit("End", n.End);
+                break;
+            case SlicePattern n:
+                visitor.Visit("OpenBracket", n.OpenBracket);
+                VisitSeparated("Elements", n.Elements, ref visitor);
+                visitor.Visit("CloseBracket", n.CloseBracket);
+                break;
+            case TuplePattern n:
+                visitor.Visit("OpenParen", n.OpenParen);
+                VisitSeparated("Elements", n.Elements, ref visitor);
+                visitor.Visit("CloseParen", n.CloseParen);
+                break;
+            case RestPattern n:
+                if (n.Binding is not null) visitor.Visit("Binding", n.Binding);
+                visitor.Visit("EllipsisToken", n.EllipsisToken);
                 break;
         }
     }

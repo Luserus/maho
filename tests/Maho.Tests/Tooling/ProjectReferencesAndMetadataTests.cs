@@ -38,7 +38,7 @@ public sealed class ProjectReferencesAndMetadataTests
             Directory.CreateDirectory(coreDir);
             Directory.CreateDirectory(appDir);
 
-            File.WriteAllText(Path.Combine(coreDir, "Core.mhpr"), """
+            File.WriteAllText(Path.Combine(coreDir, "Core.mrpr"), """
                 Name: "Core";
                 OutputType: lib;
                 """);
@@ -56,7 +56,7 @@ public sealed class ProjectReferencesAndMetadataTests
                 internal func HiddenHelper() -> () {}
                 """);
 
-            File.WriteAllText(Path.Combine(appDir, "App.mhpr"), """
+            File.WriteAllText(Path.Combine(appDir, "App.mrpr"), """
                 Name: "App";
                 EntryFile: "Main.mh";
                 ImplicitTopLevel: true;
@@ -70,7 +70,7 @@ public sealed class ProjectReferencesAndMetadataTests
             using var swOut = new StringWriter();
             using var swErr = new StringWriter();
             int exitCode = MiryoCommandLine.Run(
-                ["build", "--color=never", "--check", $"--config={configFile}", Path.Combine(appDir, "App.mhpr")],
+                ["build", "--color=never", "--check", $"--config={configFile}", Path.Combine(appDir, "App.mrpr")],
                 swOut,
                 swErr);
 
@@ -84,7 +84,7 @@ public sealed class ProjectReferencesAndMetadataTests
             using var swOutBad = new StringWriter();
             using var swErrBad = new StringWriter();
             int badExit = MiryoCommandLine.Run(
-                ["build", "--color=never", "--check", $"--config={configFile}", Path.Combine(appDir, "App.mhpr")],
+                ["build", "--color=never", "--check", $"--config={configFile}", Path.Combine(appDir, "App.mrpr")],
                 swOutBad,
                 swErrBad);
 
@@ -113,7 +113,7 @@ public sealed class ProjectReferencesAndMetadataTests
             Directory.CreateDirectory(libBDir);
             Directory.CreateDirectory(appDir);
 
-            File.WriteAllText(Path.Combine(coreDir, "Core.mhpr"), "Name: \"Core\";\nOutputType: lib;\n");
+            File.WriteAllText(Path.Combine(coreDir, "Core.mrpr"), "Name: \"Core\";\nOutputType: lib;\n");
             File.WriteAllText(Path.Combine(coreDir, "Core.mh"), MinimalStdHeader + """
 
                 public struct Token {
@@ -121,21 +121,21 @@ public sealed class ProjectReferencesAndMetadataTests
                 }
                 """);
 
-            File.WriteAllText(Path.Combine(libADir, "LibA.mhpr"), "Name: \"LibA\";\nOutputType: lib;\nReferences: [ \"../Core\" ];\n");
+            File.WriteAllText(Path.Combine(libADir, "LibA.mrpr"), "Name: \"LibA\";\nOutputType: lib;\nReferences: [ \"../Core\" ];\n");
             File.WriteAllText(Path.Combine(libADir, "LibA.mh"), """
                 public func ProduceToken(id: int32) -> Token {
                     return new Token { id = id };
                 }
                 """);
 
-            File.WriteAllText(Path.Combine(libBDir, "LibB.mhpr"), "Name: \"LibB\";\nOutputType: lib;\nReferences: [ \"../Core\" ];\n");
+            File.WriteAllText(Path.Combine(libBDir, "LibB.mrpr"), "Name: \"LibB\";\nOutputType: lib;\nReferences: [ \"../Core\" ];\n");
             File.WriteAllText(Path.Combine(libBDir, "LibB.mh"), """
                 public func ReadTokenId(tok: Token) -> int32 {
                     return tok.id;
                 }
                 """);
 
-            File.WriteAllText(Path.Combine(appDir, "App.mhpr"), """
+            File.WriteAllText(Path.Combine(appDir, "App.mrpr"), """
                 Name: "App";
                 EntryFile: "Main.mh";
                 ImplicitTopLevel: true;
@@ -252,10 +252,10 @@ public sealed class ProjectReferencesAndMetadataTests
             Directory.CreateDirectory(appDir);
             Directory.CreateDirectory(appTargetDir);
 
-            File.WriteAllText(Path.Combine(libDir, "SharedLib.mhpr"), "Name: \"SharedLib\";\n");
+            File.WriteAllText(Path.Combine(libDir, "SharedLib.mrpr"), "Name: \"SharedLib\";\n");
             File.WriteAllText(Path.Combine(libDir, "Lib.mh"), "public struct SharedType;");
 
-            File.WriteAllText(Path.Combine(appDir, "App.mhpr"), """
+            File.WriteAllText(Path.Combine(appDir, "App.mrpr"), """
                 Name: "App";
                 EntryFile: "Main.mh";
                 ImplicitTopLevel: true;
@@ -287,7 +287,7 @@ public sealed class ProjectReferencesAndMetadataTests
             var sharedRef = Assert.Single(app.References);
             Assert.Equal("SharedAlias", sharedRef.Alias);
             Assert.True(sharedRef.Export);
-            Assert.Equal(Path.GetFullPath(Path.Combine(libDir, "SharedLib.mhpr")), sharedRef.Path, ignoreCase: true);
+            Assert.Equal(Path.GetFullPath(Path.Combine(libDir, "SharedLib.mrpr")), sharedRef.Path, ignoreCase: true);
 
             // External SharedLib should have been expanded into the dependency graph cleanly.
             Assert.Equal(2, ws.DependencyGraph.AllProjects.Count);
@@ -295,7 +295,7 @@ public sealed class ProjectReferencesAndMetadataTests
             Assert.Equal("SharedLib", ws.DependencyGraph.Tiers[0][0].ProjectName);
             Assert.Equal("App", ws.DependencyGraph.Tiers[1][0].ProjectName);
 
-            // Aliased reference watch paths must strip Alias= and include Lib.mh + SharedLib.mhpr.
+            // Aliased reference watch paths must strip Alias= and include Lib.mh + SharedLib.mrpr.
             var ctx = MiryoCommandLine.ResolveProjectContextForFile(Path.Combine(appDir, "Main.mh"), "0.2");
             Assert.NotNull(ctx);
         }
@@ -318,14 +318,14 @@ public sealed class ProjectReferencesAndMetadataTests
             Directory.CreateDirectory(libDir);
             Directory.CreateDirectory(appDir);
 
-            string libMhpr = Path.Combine(libDir, "Lib.mhpr");
+            string libMrpr = Path.Combine(libDir, "Lib.mrpr");
             string libSrc = Path.Combine(libDir, "Lib.mh");
-            File.WriteAllText(libMhpr, "Name: \"Lib\";\n");
+            File.WriteAllText(libMrpr, "Name: \"Lib\";\n");
             File.WriteAllText(libSrc, "public struct LibItem;");
 
-            string appMhpr = Path.Combine(appDir, "App.mhpr");
+            string appMrpr = Path.Combine(appDir, "App.mrpr");
             string appMain = Path.Combine(appDir, "Program.mh");
-            File.WriteAllText(appMhpr, """
+            File.WriteAllText(appMrpr, """
                 EntryFile: "Program.mh";
                 ImplicitTopLevel: true;
                 References: [ { Path: "../Lib", Alias: "LibAlias" } ];
@@ -335,7 +335,7 @@ public sealed class ProjectReferencesAndMetadataTests
             var ctx = MiryoCommandLine.ResolveProjectContextForFile(appMain, "0.2");
             Assert.NotNull(ctx);
             Assert.NotNull(ctx.WatchPaths);
-            Assert.Contains(Path.GetFullPath(libMhpr), ctx.WatchPaths);
+            Assert.Contains(Path.GetFullPath(libMrpr), ctx.WatchPaths);
             Assert.Contains(Path.GetFullPath(libSrc), ctx.WatchPaths);
             Assert.DoesNotContain(ctx.WatchPaths, p => p.Contains("LibAlias=", StringComparison.Ordinal));
             Assert.NotNull(ctx.ModuleReferences);
@@ -403,7 +403,7 @@ public sealed class ProjectReferencesAndMetadataTests
                 ]
             };
 
-            string protoPath = Path.Combine(tempDir, "MathMeta.mhproto");
+            string protoPath = Path.Combine(tempDir, "MathMeta.mrproto");
             File.WriteAllText(protoPath, table.ToJson(indented: true));
 
             var provider = MetadataReaderRegistry.Default.Open(protoPath);
@@ -446,13 +446,13 @@ public sealed class ProjectReferencesAndMetadataTests
 
             namespace Std;
 
-            public extension<T> Pointer<T> : ExplicitCast<T&> where T : Layout, Unmanaged
+            public extension<T> Pointer<T> : ExplicitCast<T&> where T : ?Sized, !Managed
             {
                 [IntrinsicFunction("Pointer.Cast<T&>()")]
                 unsafeonly func ExplicitCast.Cast(this&) -> T&;
             }
 
-            public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : Layout, Unmanaged
+            public extension<T> MutPointer<T> : ExplicitCast<T mut&> where T : ?Sized, !Managed
             {
                 [IntrinsicFunction("MutablePointer.Cast<T mut&>()")]
                 unsafeonly func ExplicitCast.Cast(this&) -> T mut&;
@@ -588,14 +588,8 @@ public sealed class ProjectReferencesAndMetadataTests
         var baseComp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
             namespace Base;
 
-            public struct Pool { public seed: int32; }
+            public struct Pool { public id: int32; public seed: int32; }
             public struct Item { public val: int32; }
-
-            public unsealed trait New<TArg, TTarget = self>
-            {
-                [OperatorFunction("New")]
-                func New(arg: TArg) -> TTarget;
-            }
             """,
             "Base.mh",
             options: new CompilationOptions { ModuleName = "Base" });
@@ -607,7 +601,7 @@ public sealed class ProjectReferencesAndMetadataTests
 
             namespace Ext;
 
-            public extension Item : New<Pool, Item>
+            public extension Item : New<Item, Pool>
             {
                 func New.New(pool: Pool) -> Item
                 {

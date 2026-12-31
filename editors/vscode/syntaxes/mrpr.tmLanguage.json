@@ -1,0 +1,43 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Maho Project",
+  "scopeName": "source.mrpr",
+  "patterns": [
+    {
+      "name": "comment.line.double-slash.mrpr",
+      "match": "//.*$"
+    },
+    {
+      "name": "comment.line.number-sign.mrpr",
+      "match": "#.*$"
+    },
+    {
+      "name": "comment.block.mrpr",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "string.quoted.double.mrpr",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.mrpr",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "constant.language.boolean.mrpr",
+      "match": "\\b(true|false)\\b"
+    },
+    {
+      "name": "constant.language.output-type.mrpr",
+      "match": "\\b(bin|lib)\\b"
+    },
+    {
+      "name": "support.type.property-name.mrpr",
+      "match": "\\b(Name|Root|Version|ToolchainVersion|MahoVersion|OutputType|ModuleName|ArtifactName|EntryFile|ImplicitTopLevel|AllowImplicitTopLevel|GlobalUnsafeEnabled|WarningsAsErrors|Optimization|References|ProjectsReferenced|Path|Alias|Export|GlobalAliases|Defines|CompilerArgs|Sources|Directory|SourceFiles|ByName|Include|Exclude|Members|Default|DefaultProjects|TargetDirectory|TargetDir|BinDirectory|BinDir|Shared|Profiles)\\b"
+    }
+  ]
+}

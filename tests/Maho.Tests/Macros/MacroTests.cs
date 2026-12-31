@@ -9,8 +9,8 @@ public sealed partial class MacroTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
@@ -43,10 +43,10 @@ public sealed partial class MacroTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -64,7 +64,7 @@ public sealed partial class MacroTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -72,6 +72,27 @@ public sealed partial class MacroTests
 
         [IntrinsicType("Struct")]
         public struct Struct;
+
+        public unsealed noninherit trait New<TReturn, TArgs...>
+        {
+            [OperatorFunction("New")]
+            func New(args: TArgs...) -> TReturn;
+        }
+
+        public unsealed noninherit trait Constructor<TParams...>
+        {
+            [OperatorFunction("Constructor")]
+            func Init(this mut&, params: TParams...) -> ();
+        }
+
+        public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+        {
+            [IntrinsicFunction("Struct.New()")]
+            func New.New() -> T;
+
+            [IntrinsicFunction("Struct.DefaultInit()")]
+            func Constructor.Init(this mut&) -> ();
+        }
 
         public trait Callable<TReturn, TParams...>
         {

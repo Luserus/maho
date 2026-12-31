@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Maho.Resolution.Inference;
 using Maho.Syntax;
 using Maho.Text;
 
@@ -49,6 +50,7 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
         memberAccessReceivers.Clear();
         reportedUnresolvedNames.Clear();
         uncollapsedLocals.Clear();
+        inference.Clear();
         expectedExpressionTypes.Clear();
         lambdaCapturedSymbols.Clear();
         ResetExtensionCache();
@@ -595,17 +597,31 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <param name="expectedReturnType">The expected return type of the callable.</param>
     private void ResolveFunctionBody(FunctionBody body, Scope scope, SymbolHandle containingFunction, TypeRef expectedReturnType)
     {
-        if (body is FunctionBlockBody block)
+        inference.Clear();
+        int pushedEqs = context.PushActiveTypeEqualities(containingFunction);
+        if (context.GetFunctionSymbol(containingFunction)?.Parent is { } eqParentH)
+            pushedEqs += context.PushActiveTypeEqualities(eqParentH);
+        var pushedImplied = context.PushActiveImpliedBounds(containingFunction);
+        try
         {
-            foreach (var local in block.Locals)
-                ResolveLocal(local, scope, containingFunction, expectedReturnType);
-        }
-        else if (body is FunctionLambdaBody lambda)
-        {
-            ResolveLocal(lambda.Statement, scope, containingFunction, expectedReturnType);
-        }
+            if (body is FunctionBlockBody block)
+            {
+                foreach (var local in block.Locals)
+                    ResolveLocal(local, scope, containingFunction, expectedReturnType);
+            }
+            else if (body is FunctionLambdaBody lambda)
+            {
+                ResolveLocal(lambda.Statement, scope, containingFunction, expectedReturnType);
+            }
 
-        CollapseRemainingLocals(scope, containingFunction);
+            FinalizeBodyInference(scope, containingFunction);
+        }
+        finally
+        {
+            ResolutionContext.PopActiveImpliedBounds(pushedImplied);
+            ResolutionContext.PopActiveTypeEqualities(pushedEqs);
+            inference.Clear();
+        }
     }
 
     /// <summary>
@@ -780,7 +796,14 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
 
             if (!expectedReturnType.IsInferred && !expectedReturnType.IsUnresolved && !expectedReturnType.IsError)
             {
-                if (returnedType.IsLiteral || ContainsUncollapsedLiteral(returnedType))
+                if (InferenceContext.ContainsTypeVar(returnedType))
+                {
+                    if (!TryUnifyInference(expectedReturnType, returnedType, span, returnStmt.GetSource(), scope))
+                        return;
+                    if (expr.GetSpan() is not null)
+                        inference.TrackExpression(expr, -1);
+                }
+                else if (returnedType.IsLiteral || ContainsUncollapsedLiteral(returnedType))
                 {
                     // Retroactively collapse the returned literal into the expected return type
                     var collapsed = CollapseExpression(expr, expectedReturnType, scope, containingFunction);
@@ -1138,12 +1161,45 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                 if (sym is not null && symType?.IsInferred == true)
                 {
                     // Inferred local variable:
-                    // If initialized from unconstrained literal (or literal collection), track in uncollapsedLocals for retroactive propagation
-                    if (ContainsUncollapsedLiteral(initType))
+                    // - If initialized from a TypeVar (e.g. `let y = x;`), link `y` to the same TypeVar via lazy entry.
+                    // - If initialized from unconstrained literal (or literal collection), track in both InferenceContext
+                    //   (when inside a body with active type variables) and uncollapsedLocals for retroactive propagation.
+                    if (InferenceContext.ContainsTypeVar(initType))
                     {
-                        SetVariableSymbolType(sym, initType);
-                        if (sym is LocalVariableSymbol localSym)
-                            uncollapsedLocals[localSym] = initExpr;
+                        if (sym is LocalVariableSymbol lazyAliasLocal)
+                        {
+                            var entry = inference.RegisterLazyLocal(lazyAliasLocal, declaration, scope, containingFunction);
+                            TryUnifyInference(TypeRef.TypeVar(entry.VarId), initType, initExpr.GetSpan() ?? declarator.GetSpan() ?? default, declaration.GetSource(), scope, lazyAliasLocal);
+                        }
+                        else
+                        {
+                            SetVariableSymbolType(sym, initType);
+                        }
+                    }
+                    else if (ContainsUncollapsedLiteral(initType))
+                    {
+                        if (sym is LocalVariableSymbol litLocal && constValueDepth == 0 && initType.IsLiteral && initType.AsLiteral is { } litObj)
+                        {
+                            var entry = inference.RegisterLazyLocal(litLocal, declaration, scope, containingFunction);
+                            entry.IsUsed = false;
+                            inference.TryUnify(TypeRef.TypeVar(entry.VarId), initType, context, IsLiteralCompatibleForUnify, out _);
+                            inference.AddDeferredObligation(new DeferredObligation(
+                                DeferredObligationKind.LiteralLocalCollapse,
+                                initExpr,
+                                TypeRef.TypeVar(entry.VarId),
+                                initType,
+                                scope,
+                                containingFunction,
+                                litLocal,
+                                initExpr.GetSpan() ?? declarator.GetSpan() ?? default,
+                                declaration.GetSource()));
+                        }
+                        else
+                        {
+                            SetVariableSymbolType(sym, initType);
+                            if (sym is LocalVariableSymbol localSym)
+                                uncollapsedLocals[localSym] = initExpr;
+                        }
                     }
                     else if (initType.IsResolved || initType.IsSpecial)
                     {
@@ -1190,9 +1246,13 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     }
                     else if (!initType.IsInferred && !initType.IsUnresolved && !initType.IsError)
                     {
+                        if (InferenceContext.ContainsTypeVar(initType))
+                        {
+                            TryUnifyInference(st, initType, initExpr.GetSpan() ?? default, declaration.GetSource(), scope);
+                        }
                         // Explicitly typed variable:
-                    // If initialized from unconstrained literal (or literal collection), immediately collapse literal to target type
-                    if (ContainsUncollapsedLiteral(initType))
+                        // If initialized from unconstrained literal (or literal collection), immediately collapse literal to target type
+                        else if (ContainsUncollapsedLiteral(initType))
                     {
                         var collapsed = CollapseExpression(initExpr, st, scope, containingFunction);
                         if (collapsed.IsError || !IsAssignableOrImplicitCast(st, collapsed, initExpr))
@@ -1276,9 +1336,14 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     CheckManagedLocalVariableBoundary(uninitType, declaration.Type?.GetSpan() ?? declarator.GetSpan() ?? default, name.Text, containingFunction, declaration.GetSource());
                 }
             }
+            else if (sym is LocalVariableSymbol lazyLocal && symType?.IsInferred == true && constValueDepth == 0)
+            {
+                // Phase 1 lazy `let x;`: allocate a fresh type inference variable ?T_i instead of emitting MH2008 eagerly.
+                inference.RegisterLazyLocal(lazyLocal, declaration, scope, containingFunction);
+            }
             else if (sym is not null && symType?.IsInferred == true)
             {
-                // Inferred variable without initializer cannot determine type
+                // Non-local inferred variable (or const-eval context) without initializer cannot determine type.
                 context.Diagnostics.ReportCannotInferType(
                     declarator.Identifier.GetSpan() ?? default,
                     name.Text,

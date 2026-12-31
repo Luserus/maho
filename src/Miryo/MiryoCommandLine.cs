@@ -896,8 +896,11 @@ public static partial class MiryoCommandLine
             return 1;
         }
 
-        string outText = process.StandardOutput.ReadToEnd();
-        string errText = process.StandardError.ReadToEnd();
+        var outTask = process.StandardOutput.ReadToEndAsync();
+        var errTask = process.StandardError.ReadToEndAsync();
+        System.Threading.Tasks.Task.WhenAll(outTask, errTask).GetAwaiter().GetResult();
+        string outText = outTask.GetAwaiter().GetResult();
+        string errText = errTask.GetAwaiter().GetResult();
         process.WaitForExit();
 
         if (!string.IsNullOrWhiteSpace(outText))
@@ -1214,7 +1217,7 @@ public static partial class MiryoCommandLine
         writer.WriteLine("  --trim                  Internalize non-entry functions, gc unused sections, and strip symbols from the final executable");
         writer.WriteLine("  --all                   Build all projects in the workspace");
         writer.WriteLine("  --exclude=<name>        Exclude specific projects from being built");
-        writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr/.mhpr file");
+        writer.WriteLine("  -np, --no-project       Compile directory source files without requiring a .mrpr file");
         writer.WriteLine("  --stop-at-il            Compile up to Maho Intermediate Language (IL) and halt");
         writer.WriteLine("  --emit-meta             Emit unified Eisho module (.eim: metadata + binary IL) into obj/<config>/meta/ (or -o/--output=)");
         writer.WriteLine("  --emit-il               Emit human-readable Eisho IL text (.eil) into obj/<config>/il/ (or -o/--output=)");

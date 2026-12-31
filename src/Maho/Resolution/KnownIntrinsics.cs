@@ -94,9 +94,7 @@ internal static class KnownIntrinsics
     // Layout and Runtime Boundary constraints
     public const string Layout = "Layout";
     public const string Sized = "Sized";
-    public const string Unsized = "Unsized";
     public const string Managed = "Managed";
-    public const string Unmanaged = "Unmanaged";
 
     // Ownership transfer constraints
     public const string Transfer = "Transfer";
@@ -169,6 +167,12 @@ internal static class KnownIntrinsics
 
     public const string OpConstructor = "Constructor";
     public const string OpDestructor = "Destructor";
+    public const string PureDeref = "PureDeref";
+    public const string MayDangle = "MayDangle";
+    public const string Future = "Future";
+    public const string AsyncIterator = "AsyncIterator";
+    public const string Poll = "Poll";
+    public const string PollNext = "PollNext";
     public const string OpFinalizer = "Finalizer";
     public const string OpImplicitCast = "ImplicitCast";
     public const string OpExplicitCast = "ExplicitCast";
@@ -200,6 +204,9 @@ internal static class KnownIntrinsics
     public const string OpManagedBitwiseNot = "ManagedBitwiseNot";
     public const string OpManagedIndexerGetter = "ManagedIndexerGetter";
     public const string OpManagedIndexerSetter = "ManagedIndexerSetter";
+    public const string OpManagedDereference = "ManagedDereference";
+    public const string OpManagedIndirectMemberAccess = "ManagedIndirectMemberAccess";
+    public const string OpManagedIndirectMemberAccessMut = "ManagedIndirectMemberAccessMut";
     public const string OpManagedImplicitCast = "ManagedImplicitCast";
     public const string OpManagedExplicitCast = "ManagedExplicitCast";
     public const string OpManagedIterator = "ManagedIterator";
@@ -231,17 +238,33 @@ internal static class KnownIntrinsics
     public const string FnMutableReferenceDeref = "MutableReference.Deref()";
     public const string FnPointerDeref = "Pointer.Deref()";
     public const string FnMutablePointerDeref = "MutablePointer.Deref()";
+    public const string FnManagedReferenceDeref = "ManagedReference.Deref()";
+    public const string FnMutableManagedReferenceDeref = "MutableManagedReference.Deref()";
     public const string FnStructAddressOf = "Struct.AddressOf()";
     public const string FnStructAddressOfMut = "Struct.AddressOfMut()";
+    public const string FnStructNew = "Struct.New()";
+    public const string FnStructDefaultInit = "Struct.DefaultInit()";
+    public const string FnClassNew = "Class.New()";
+    public const string FnClassDefaultInit = "Class.DefaultInit()";
     public const string FnReferenceArrow = "Reference.Arrow()";
     public const string FnMutableReferenceArrow = "MutableReference.Arrow()";
     public const string FnPointerArrow = "Pointer.Arrow()";
     public const string FnMutablePointerArrow = "MutablePointer.Arrow()";
+    public const string FnManagedReferenceArrow = "ManagedReference.Arrow()";
+    public const string FnMutableManagedReferenceArrow = "MutableManagedReference.Arrow()";
+    public const string FnBoolLogicalAnd = "Bool.LogicalAnd(Bool)";
+    public const string FnBoolLogicalOr = "Bool.LogicalOr(Bool)";
+    public const string FnBoolLogicalNot = "Bool.LogicalNot()";
+    public const string FnBoolBitwiseAnd = "Bool.BitwiseAnd(Bool)";
+    public const string FnBoolBitwiseOr = "Bool.BitwiseOr(Bool)";
+    public const string FnBoolBitwiseXor = "Bool.BitwiseXor(Bool)";
+    public const string FnBoolBitwiseNot = "Bool.BitwiseNot()";
     public const string FnStructAssign = "Struct.Assign()";
     public const string FnTupleDeconstruct = "Tuple.Deconstruct()";
     public const string FnTupleDeconstructMut = "Tuple.DeconstructMut()";
     public const string FnDropInPlace = "Memory.DropInPlace";
     public const string FnUninit = "Memory.Uninit";
+    public const string FnZeroed = "Memory.Zeroed";
     public const string FnWriteUninit = "Ptr.WriteUninit";
     public const string FnMemoryCopy = "Memory.Copy";
     public const string FnMemoryMove = "Memory.Move";
@@ -259,25 +282,25 @@ internal static class KnownIntrinsics
     public const string FnAtomicFetchOr = "Atomic.FetchOr";
     public const string FnAtomicFetchXor = "Atomic.FetchXor";
     public const string FnAtomicFence = "Atomic.Fence";
-    public const string FnInt32Add = "Int32.Add(Int32, Int32)";
-    public const string FnInt32Sub = "Int32.Subtract(Int32, Int32)";
-    public const string FnInt32Mul = "Int32.Multiply(Int32, Int32)";
-    public const string FnInt32Div = "Int32.Divide(Int32, Int32)";
-    public const string FnInt32Rem = "Int32.Remainder(Int32, Int32)";
-    public const string FnInt32Equals = "Int32.Equals(Int32, Int32)";
-    public const string FnInt32NotEquals = "Int32.NotEquals(Int32, Int32)";
-    public const string FnInt32LessThan = "Int32.LessThan(Int32, Int32)";
-    public const string FnInt32LessThanOrEqual = "Int32.LessThanOrEqual(Int32, Int32)";
-    public const string FnInt32GreaterThan = "Int32.GreaterThan(Int32, Int32)";
-    public const string FnInt32GreaterThanOrEqual = "Int32.GreaterThanOrEqual(Int32, Int32)";
-    public const string FnInt32BitwiseAnd = "Int32.BitwiseAnd(Int32, Int32)";
-    public const string FnInt32BitwiseOr = "Int32.BitwiseOr(Int32, Int32)";
-    public const string FnInt32BitwiseXor = "Int32.BitwiseXor(Int32, Int32)";
-    public const string FnInt32LeftShift = "Int32.LeftShift(Int32, Int32)";
-    public const string FnInt32RightShift = "Int32.RightShift(Int32, Int32)";
-    public const string FnInt32UnaryNegation = "Int32.UnaryNegation(Int32)";
-    public const string FnInt32UnaryPositive = "Int32.UnaryPositive(Int32)";
-    public const string FnInt32BitwiseNot = "Int32.BitwiseNot(Int32)";
+    public const string FnInt32Add = "Int32.Add(Int32)";
+    public const string FnInt32Sub = "Int32.Subtract(Int32)";
+    public const string FnInt32Mul = "Int32.Multiply(Int32)";
+    public const string FnInt32Div = "Int32.Divide(Int32)";
+    public const string FnInt32Rem = "Int32.Remainder(Int32)";
+    public const string FnInt32Equals = "Int32.Equals(Int32)";
+    public const string FnInt32NotEquals = "Int32.NotEquals(Int32)";
+    public const string FnInt32LessThan = "Int32.LessThan(Int32)";
+    public const string FnInt32LessThanOrEqual = "Int32.LessThanOrEqual(Int32)";
+    public const string FnInt32GreaterThan = "Int32.GreaterThan(Int32)";
+    public const string FnInt32GreaterThanOrEqual = "Int32.GreaterThanOrEqual(Int32)";
+    public const string FnInt32BitwiseAnd = "Int32.BitwiseAnd(Int32)";
+    public const string FnInt32BitwiseOr = "Int32.BitwiseOr(Int32)";
+    public const string FnInt32BitwiseXor = "Int32.BitwiseXor(Int32)";
+    public const string FnInt32LeftShift = "Int32.LeftShift(Int32)";
+    public const string FnInt32RightShift = "Int32.RightShift(Int32)";
+    public const string FnInt32UnaryNegation = "Int32.UnaryNegation()";
+    public const string FnInt32UnaryPositive = "Int32.UnaryPositive()";
+    public const string FnInt32BitwiseNot = "Int32.BitwiseNot()";
 
     /// <summary>
     /// Attempts to resolve a built-in compile-time-only method on an unconstrained <c>const</c> literal type
@@ -323,11 +346,11 @@ internal static class KnownIntrinsics
         UInt8, UInt16, UInt32, UInt64, UInt128, NUInt,
         Float16, Float32, Float64, Float128,
         Bool, Char, Str, Never,
-        Layout, Sized, Unsized, Managed, Unmanaged,
+        Layout, Sized, Managed,
         Transfer, Move, Copy,
         Object, Class, Struct, Enum, Function, Method, Tuple,
         Pointer, MutablePointer, Reference, MutableReference, ManagedReference, MutableManagedReference, Metadata, TypeInfo,
-        Slice, Array, Optional, Throwable,
+        Slice, Array, Optional, Throwable, Future, AsyncIterator,
         Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, SteppingRange, SteppingRangeInclusive
     ];
 
@@ -385,7 +408,9 @@ internal static class KnownIntrinsics
         OpManagedEquality, OpManagedInequality, OpManagedLessThan, OpManagedLessThanOrEqual, OpManagedGreaterThan, OpManagedGreaterThanOrEqual,
         OpManagedLogicalAnd, OpManagedLogicalOr,
         OpManagedUnaryNegation, OpManagedUnaryPositive, OpManagedLogicalNot, OpManagedBitwiseNot,
-        OpManagedIndexerGetter, OpManagedIndexerSetter, OpManagedImplicitCast, OpManagedExplicitCast,
+        OpManagedIndexerGetter, OpManagedIndexerSetter,
+        OpManagedDereference, OpManagedIndirectMemberAccess, OpManagedIndirectMemberAccessMut,
+        OpManagedImplicitCast, OpManagedExplicitCast,
         OpManagedIterator, OpManagedIterable,
         OpManagedNew, OpManagedConstructor, OpManagedStaticConstructor,
         OpNew, OpCopy, OpMove, OpCallable, OpCallableMut, OpCallableOnce,
@@ -483,6 +508,9 @@ internal static class KnownIntrinsics
             case OpManagedBitwiseNot: kind = OperatorKind.ManagedBitwiseNot; return true;
             case OpManagedIndexerGetter: kind = OperatorKind.ManagedIndexerGetter; return true;
             case OpManagedIndexerSetter: kind = OperatorKind.ManagedIndexerSetter; return true;
+            case OpManagedDereference: kind = OperatorKind.ManagedDereference; return true;
+            case OpManagedIndirectMemberAccess: kind = OperatorKind.ManagedIndirectMemberAccess; return true;
+            case OpManagedIndirectMemberAccessMut: kind = OperatorKind.ManagedIndirectMemberAccessMut; return true;
             case OpManagedImplicitCast: kind = OperatorKind.ManagedImplicitCast; return true;
             case OpManagedExplicitCast: kind = OperatorKind.ManagedExplicitCast; return true;
             case OpManagedIterator: kind = OperatorKind.ManagedIterator; return true;
@@ -596,6 +624,9 @@ internal static class KnownIntrinsics
         OperatorKind.ManagedBitwiseNot => OpManagedBitwiseNot,
         OperatorKind.ManagedIndexerGetter => OpManagedIndexerGetter,
         OperatorKind.ManagedIndexerSetter => OpManagedIndexerSetter,
+        OperatorKind.ManagedDereference => OpManagedDereference,
+        OperatorKind.ManagedIndirectMemberAccess => OpManagedIndirectMemberAccess,
+        OperatorKind.ManagedIndirectMemberAccessMut => OpManagedIndirectMemberAccessMut,
         OperatorKind.ManagedImplicitCast => OpManagedImplicitCast,
         OperatorKind.ManagedExplicitCast => OpManagedExplicitCast,
         OperatorKind.ManagedIterator => OpManagedIterator,
@@ -662,6 +693,9 @@ internal static class KnownIntrinsics
             OperatorKind.BitwiseNot => OperatorKind.ManagedBitwiseNot,
             OperatorKind.IndexerGetter => OperatorKind.ManagedIndexerGetter,
             OperatorKind.IndexerSetter => OperatorKind.ManagedIndexerSetter,
+            OperatorKind.Dereference => OperatorKind.ManagedDereference,
+            OperatorKind.IndirectMemberAccess => OperatorKind.ManagedIndirectMemberAccess,
+            OperatorKind.IndirectMemberAccessMut => OperatorKind.ManagedIndirectMemberAccessMut,
             OperatorKind.ImplicitCast => OperatorKind.ManagedImplicitCast,
             OperatorKind.ExplicitCast => OperatorKind.ManagedExplicitCast,
             OperatorKind.Iterator => OperatorKind.ManagedIterator,
@@ -714,15 +748,15 @@ internal static class KnownIntrinsics
             case TypeInfo: kind = IntrinsicTypeKind.TypeInfo; return true;
             case Layout: kind = IntrinsicTypeKind.Layout; return true;
             case Sized: kind = IntrinsicTypeKind.Sized; return true;
-            case Unsized: kind = IntrinsicTypeKind.Unsized; return true;
             case Managed: kind = IntrinsicTypeKind.Managed; return true;
-            case Unmanaged: kind = IntrinsicTypeKind.Unmanaged; return true;
             case Transfer: kind = IntrinsicTypeKind.Transfer; return true;
             case Move: kind = IntrinsicTypeKind.Move; return true;
             case Copy: kind = IntrinsicTypeKind.Copy; return true;
             case Slice: kind = IntrinsicTypeKind.Slice; return true;
             case Array: kind = IntrinsicTypeKind.Array; return true;
             case Optional: kind = IntrinsicTypeKind.Optional; return true;
+            case Future: kind = IntrinsicTypeKind.Future; return true;
+            case AsyncIterator: kind = IntrinsicTypeKind.AsyncIterator; return true;
             case Range: kind = IntrinsicTypeKind.Range; return true;
             case RangeInclusive: kind = IntrinsicTypeKind.RangeInclusive; return true;
             case RangeFrom: kind = IntrinsicTypeKind.RangeFrom; return true;
@@ -776,15 +810,15 @@ internal static class KnownIntrinsics
         IntrinsicTypeKind.TypeInfo => TypeInfo,
         IntrinsicTypeKind.Layout => Layout,
         IntrinsicTypeKind.Sized => Sized,
-        IntrinsicTypeKind.Unsized => Unsized,
         IntrinsicTypeKind.Managed => Managed,
-        IntrinsicTypeKind.Unmanaged => Unmanaged,
         IntrinsicTypeKind.Transfer => Transfer,
         IntrinsicTypeKind.Move => Move,
         IntrinsicTypeKind.Copy => Copy,
         IntrinsicTypeKind.Slice => Slice,
         IntrinsicTypeKind.Array => Array,
         IntrinsicTypeKind.Optional => Optional,
+        IntrinsicTypeKind.Future => Future,
+        IntrinsicTypeKind.AsyncIterator => AsyncIterator,
         IntrinsicTypeKind.Range => Range,
         IntrinsicTypeKind.RangeInclusive => RangeInclusive,
         IntrinsicTypeKind.RangeFrom => RangeFrom,
@@ -845,8 +879,32 @@ internal static class KnownIntrinsics
     {
         switch (signature)
         {
+            case FnReferenceDeref: kind = IntrinsicFunctionKind.ReferenceDeref; return true;
+            case FnMutableReferenceDeref: kind = IntrinsicFunctionKind.MutableReferenceDeref; return true;
+            case FnPointerDeref: kind = IntrinsicFunctionKind.PointerDeref; return true;
+            case FnMutablePointerDeref: kind = IntrinsicFunctionKind.MutablePointerDeref; return true;
+            case FnManagedReferenceDeref: kind = IntrinsicFunctionKind.ManagedReferenceDeref; return true;
+            case FnMutableManagedReferenceDeref: kind = IntrinsicFunctionKind.MutableManagedReferenceDeref; return true;
+            case FnStructAddressOf: kind = IntrinsicFunctionKind.StructAddressOf; return true;
+            case FnStructAddressOfMut: kind = IntrinsicFunctionKind.StructAddressOfMut; return true;
+            case FnStructNew: kind = IntrinsicFunctionKind.StructNew; return true;
+            case FnStructDefaultInit: kind = IntrinsicFunctionKind.StructDefaultInit; return true;
+            case FnClassNew: kind = IntrinsicFunctionKind.ClassNew; return true;
+            case FnClassDefaultInit: kind = IntrinsicFunctionKind.ClassDefaultInit; return true;
             case FnReferenceArrow: kind = IntrinsicFunctionKind.ReferenceArrow; return true;
             case FnMutableReferenceArrow: kind = IntrinsicFunctionKind.MutableReferenceArrow; return true;
+            case FnPointerArrow: kind = IntrinsicFunctionKind.PointerArrow; return true;
+            case FnMutablePointerArrow: kind = IntrinsicFunctionKind.MutablePointerArrow; return true;
+            case FnManagedReferenceArrow: kind = IntrinsicFunctionKind.ManagedReferenceArrow; return true;
+            case FnMutableManagedReferenceArrow: kind = IntrinsicFunctionKind.MutableManagedReferenceArrow; return true;
+            case FnBoolLogicalAnd: kind = IntrinsicFunctionKind.BoolLogicalAnd; return true;
+            case FnBoolLogicalOr: kind = IntrinsicFunctionKind.BoolLogicalOr; return true;
+            case FnBoolLogicalNot: kind = IntrinsicFunctionKind.BoolLogicalNot; return true;
+            case FnBoolBitwiseAnd: kind = IntrinsicFunctionKind.BoolBitwiseAnd; return true;
+            case FnBoolBitwiseOr: kind = IntrinsicFunctionKind.BoolBitwiseOr; return true;
+            case FnBoolBitwiseXor: kind = IntrinsicFunctionKind.BoolBitwiseXor; return true;
+            case FnBoolBitwiseNot: kind = IntrinsicFunctionKind.BoolBitwiseNot; return true;
+            case FnZeroed: kind = IntrinsicFunctionKind.MemoryZeroed; return true;
             case FnReinterpAs: kind = IntrinsicFunctionKind.ReinterpAs; return true;
             case FnTransmute: kind = IntrinsicFunctionKind.Transmute; return true;
             default: kind = IntrinsicFunctionKind.None; return false;
@@ -993,15 +1051,15 @@ internal enum IntrinsicTypeKind : byte
     TypeInfo,
     Layout,
     Sized,
-    Unsized,
     Managed,
-    Unmanaged,
     Transfer,
     Move,
     Copy,
     Slice,
     Array,
     Optional,
+    Future,
+    AsyncIterator,
     Range,
     RangeInclusive,
     RangeFrom,
@@ -1038,8 +1096,32 @@ internal enum IntrinsicPropertyKind : byte
 internal enum IntrinsicFunctionKind : byte
 {
     None = 0,
+    ReferenceDeref,
+    MutableReferenceDeref,
+    PointerDeref,
+    MutablePointerDeref,
+    ManagedReferenceDeref,
+    MutableManagedReferenceDeref,
+    StructAddressOf,
+    StructAddressOfMut,
+    StructNew,
+    StructDefaultInit,
+    ClassNew,
+    ClassDefaultInit,
     ReferenceArrow,
     MutableReferenceArrow,
+    PointerArrow,
+    MutablePointerArrow,
+    ManagedReferenceArrow,
+    MutableManagedReferenceArrow,
+    BoolLogicalAnd,
+    BoolLogicalOr,
+    BoolLogicalNot,
+    BoolBitwiseAnd,
+    BoolBitwiseOr,
+    BoolBitwiseXor,
+    BoolBitwiseNot,
+    MemoryZeroed,
     ReinterpAs,
     Transmute
 }

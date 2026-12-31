@@ -7,7 +7,7 @@ public sealed class ConstantFoldingTests
     internal const string ConstantFoldingPrelude = """
         [IntrinsicType("Layout")] public trait Layout;
         [IntrinsicType("Sized")] public trait Sized : Layout;
-        [IntrinsicType("Unsized")] public trait Unsized : Layout;
+        [IntrinsicType("Managed")] public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -15,6 +15,27 @@ public sealed class ConstantFoldingTests
 
         [IntrinsicType("Struct")]
         public struct Struct;
+
+        public unsealed noninherit trait New<TReturn, TArgs...>
+        {
+            [OperatorFunction("New")]
+            func New(args: TArgs...) -> TReturn;
+        }
+
+        public unsealed noninherit trait Constructor<TParams...>
+        {
+            [OperatorFunction("Constructor")]
+            func Init(this mut&, params: TParams...) -> ();
+        }
+
+        public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+        {
+            [IntrinsicFunction("Struct.New()")]
+            func New.New() -> T;
+
+            [IntrinsicFunction("Struct.DefaultInit()")]
+            func Constructor.Init(this mut&) -> ();
+        }
 
         [IntrinsicType("Enum")]
         public struct Enum;
@@ -51,22 +72,31 @@ public sealed class ConstantFoldingTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             public addr: nuint;
             public metadata: Metadata<T>;
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Deref<T&> where T : Layout
+        public struct Reference<T> : Deref<T&> where T : ?Sized, !Managed
         {
             public raw: nuint;
             public metadata: Metadata<T>;
             [IntrinsicFunction("Reference.Deref()")]
             func Deref.Deref(this&) -> T&;
+        }
+
+        [IntrinsicType("MutableReference")]
+        public struct MutReference<T> : Deref<T mut&> where T : ?Sized, !Managed
+        {
+            public raw: nuint;
+            public metadata: Metadata<T>;
+            [IntrinsicFunction("MutableReference.Deref()")]
+            func Deref.Deref(this&) -> T mut&;
         }
 
         public trait LogicalAnd<T> { [OperatorFunction("LogicalAnd")] func And(this, r: bool) -> bool; }
@@ -76,9 +106,9 @@ public sealed class ConstantFoldingTests
         [IntrinsicType("Bool")]
         public struct bool : LogicalAnd<bool>, LogicalOr<bool>, LogicalNot<bool>
         {
-            [IntrinsicFunction("Bool.LogicalAnd(Bool, Bool)")] func LogicalAnd.And(this, r: bool) -> bool;
-            [IntrinsicFunction("Bool.LogicalOr(Bool, Bool)")] func LogicalOr.Or(this, r: bool) -> bool;
-            [IntrinsicFunction("Bool.LogicalNot(Bool)")] func LogicalNot.Not(this) -> bool;
+            [IntrinsicFunction("Bool.LogicalAnd(Bool)")] func LogicalAnd.And(this, r: bool) -> bool;
+            [IntrinsicFunction("Bool.LogicalOr(Bool)")] func LogicalOr.Or(this, r: bool) -> bool;
+            [IntrinsicFunction("Bool.LogicalNot()")] func LogicalNot.Not(this) -> bool;
         }
 
         public trait Add<T> { [OperatorFunction("Addition")] func Add(this, r: T) -> T; }

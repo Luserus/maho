@@ -8,9 +8,24 @@ namespace Maho.Resolution;
 
 internal sealed partial class ResolutionContext
 {
+    [ThreadStatic]
+    private static List<string[]>? activeBoundLifetimeScopes;
+
+    internal static void PushBoundLifetimeScope(string[] names)
+    {
+        activeBoundLifetimeScopes ??= [];
+        activeBoundLifetimeScopes.Add(names);
+    }
+
+    internal static void PopBoundLifetimeScope()
+    {
+        if (activeBoundLifetimeScopes is { Count: > 0 } list)
+            list.RemoveAt(list.Count - 1);
+    }
+
     /// <summary>
-    /// Resolves a <see cref="TokenKind.Lifetime"/> token (<c>'static</c>, <c>'_</c>, or a declared
-    /// lifetime generic parameter such as <c>'a</c>) inside <paramref name="scope"/>.
+    /// Resolves a <see cref="TokenKind.Lifetime"/> token (<c>'static</c>, <c>'_</c>, a <c>for&lt;'a&gt;</c>
+    /// De Bruijn binder, or a declared lifetime generic parameter such as <c>'a</c>) inside <paramref name="scope"/>.
     /// </summary>
     internal LifetimeRef ResolveLifetimeToken(Token? token, Scope scope, SyntaxNode? refNode = null, bool reportDiagnostics = true)
     {
@@ -22,6 +37,19 @@ internal sealed partial class ResolutionContext
 
         if (token.Value == "'_")
             return LifetimeRef.Inferred;
+
+        if (activeBoundLifetimeScopes is { Count: > 0 } binders)
+        {
+            for (int d = binders.Count - 1; d >= 0; d--)
+            {
+                var names = binders[d];
+                for (int slot = 0; slot < names.Length; slot++)
+                {
+                    if (string.Equals(names[slot], token.Value, StringComparison.Ordinal))
+                        return LifetimeRef.Bound(deBruijnIndex: binders.Count - 1 - d, slot: slot);
+                }
+            }
+        }
 
         var lookup = scope.ResolveType(new SymbolName(new SymbolPart(token)));
         foreach (var (gpH, sym) in lookup)
@@ -108,6 +136,9 @@ internal sealed partial class ResolutionContext
         if (source == target || source.IsStatic)
             return true;
 
+        if (HasImpliedLifetimeOutlives(source, target))
+            return true;
+
         if (source.Kind is LifetimeKind.None or LifetimeKind.Inferred)
             return false;
 
@@ -149,6 +180,9 @@ internal sealed partial class ResolutionContext
     internal bool TypeOutlives(TypeRef type, LifetimeRef required)
     {
         if (required.Kind is LifetimeKind.None or LifetimeKind.Inferred)
+            return true;
+
+        if (HasImpliedTypeOutlives(type, required))
             return true;
 
         if (type.Handle is { Kind: SymbolKind.GenericParameter } gpH &&
@@ -410,7 +444,9 @@ internal sealed partial class ResolutionContext
             return TypeRef.Optional(AssignElidedLifetimes(opt.ElementType, ref nextSlot, collected), type.Handle);
 
         if (type.SpecialType is DynSemanticType dyn)
-            return TypeRef.Dyn(AssignElidedLifetimes(dyn.TargetType, ref nextSlot, collected), dyn.IsExplicitDyn);
+            return dyn.ComposedTypes.Count > 0 || dyn.NegativeBounds.Count > 0 || dyn.AssociatedBindings.Count > 0
+                ? TypeRef.Dyn(AssignElidedLifetimes(dyn.TargetType, ref nextSlot, collected), dyn.ComposedTypes, dyn.NegativeBounds, dyn.AssociatedBindings, dyn.IsExplicitDyn)
+                : TypeRef.Dyn(AssignElidedLifetimes(dyn.TargetType, ref nextSlot, collected), dyn.IsExplicitDyn);
 
         if (type.SpecialType is TupleSemanticType tup)
         {
@@ -497,7 +533,9 @@ internal sealed partial class ResolutionContext
             return TypeRef.Optional(FillElidedOutputLifetimes(opt.ElementType, chosen), type.Handle);
 
         if (type.SpecialType is DynSemanticType dyn)
-            return TypeRef.Dyn(FillElidedOutputLifetimes(dyn.TargetType, chosen), dyn.IsExplicitDyn);
+            return dyn.ComposedTypes.Count > 0 || dyn.NegativeBounds.Count > 0 || dyn.AssociatedBindings.Count > 0
+                ? TypeRef.Dyn(FillElidedOutputLifetimes(dyn.TargetType, chosen), dyn.ComposedTypes, dyn.NegativeBounds, dyn.AssociatedBindings, dyn.IsExplicitDyn)
+                : TypeRef.Dyn(FillElidedOutputLifetimes(dyn.TargetType, chosen), dyn.IsExplicitDyn);
 
         if (type.SpecialType is TupleSemanticType tup)
             return TypeRef.Tuple([.. tup.Elements.Select(e => new TupleElement(FillElidedOutputLifetimes(e.Type, chosen), e.Name))], type.Handle);

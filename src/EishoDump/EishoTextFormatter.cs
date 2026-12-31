@@ -736,9 +736,9 @@ public static class EishoTextFormatter
             for (int i = 0; i < r.GenericConstraints.Length; i++)
             {
                 var gc = r.GenericConstraints[i];
-                rows.Add([gc.Owner.ToNamedString(), gc.ConstraintKind.ToString(), gc.LifetimeKind.ToString(), gc.TargetBlobOrLifetime.ToString(), gc.SecondaryToken.ToNamedString()]);
+                rows.Add([gc.Owner.ToNamedString(), gc.ConstraintKind.ToString(), gc.Polarity.ToString(), gc.LifetimeKind.ToString(), gc.TargetBlobOrLifetime.ToString(), gc.SecondaryToken.ToNamedString()]);
             }
-            AppendSectionTable(sb, r, TableId.GenericConstraint, ["Owner", "Kind", "Lifetime", "TargetOrLt", "Secondary"], rows);
+            AppendSectionTable(sb, r, TableId.GenericConstraint, ["Owner", "Kind", "Polarity", "Lifetime", "TargetOrLt", "Secondary"], rows);
         }
 
         if (r.HasTable(TableId.TypeRef) && Matches(TableId.TypeRef))

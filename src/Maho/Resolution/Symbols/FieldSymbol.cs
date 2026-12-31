@@ -13,6 +13,8 @@ internal sealed class FieldSymbol : Symbol
 
     public IReadOnlyList<SymbolHandle> GenericParameters { get; internal set; }
     public List<SymbolHandle> Attributes { get; internal set; }
+    /// <summary> <c>[field: ...]</c> attribute lists forwarded from a property declaration onto its synthesized backing field. </summary>
+    public List<AttributeListSyntax>? BackingFieldAttributeLists { get; internal set; }
 
     public TypeRef Type { get; internal set; } = TypeRef.Unresolved;
 

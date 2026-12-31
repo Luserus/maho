@@ -1,0 +1,7 @@
+namespace Std.Memory;
+
+// Returns a bitwise zero-initialized value of type TVal.
+// This bypasses field default initializers and custom constructors.
+[IntrinsicFunction("Memory.Zeroed")]
+public unsafeonly func Zeroed<TVal>() -> TVal;
+

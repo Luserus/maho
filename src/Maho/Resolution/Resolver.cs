@@ -161,7 +161,7 @@ internal sealed class Resolver
 
         foreach (var tree in context.SyntaxTrees)
         {
-            if (tree.ContainsMacroSyntax || tree.WasMacroExpanded)
+            if (tree.ContainsMacroSyntax || tree.WasMacroExpanded || tree.FilePath is null)
                 continue;
 
             var fp = Incremental.FileSignatureHasher.Compute(tree);
@@ -240,13 +240,13 @@ internal sealed class Resolver
 
         foreach (var tree in syntaxTrees)
         {
-            if (!changedPaths.Contains(tree.FilePath))
+            if (tree.FilePath is not { } treePath || !changedPaths.Contains(treePath))
                 continue;
 
             if (tree.ContainsMacroSyntax || tree.WasMacroExpanded || tree.SyntaxDiagnostics.HasErrors)
                 return false;
 
-            if (!oldFingerprints.TryGetValue(tree.FilePath, out var oldFp))
+            if (!oldFingerprints.TryGetValue(treePath, out var oldFp))
                 return false;
 
             var newFp = Incremental.FileSignatureHasher.Compute(tree);
@@ -283,7 +283,7 @@ internal sealed class Resolver
                 dirtyEntries.Add((tree, newFp, key, newEntry.Declaration, newEntry.BodyHash, oldEntry.BodySpan, sym, handle));
             }
 
-            changedFingerprints[tree.FilePath] = newFp;
+            changedFingerprints[treePath] = newFp;
         }
 
         if (profiler is not null)
@@ -299,7 +299,7 @@ internal sealed class Resolver
         foreach (var (path, fp) in changedFingerprints)
             oldFingerprints[path] = fp;
 
-        var prepared = new List<(string FilePath, SymbolHandle Handle, Symbol Callable, FunctionDeclaration Decl, FunctionBlockBody Body, Scope BodyScope, TypeRef ReturnType, string Name)>(dirtyEntries.Count);
+        var prepared = new List<(string? FilePath, SymbolHandle Handle, Symbol Callable, FunctionDeclaration Decl, FunctionBlockBody Body, Scope BodyScope, TypeRef ReturnType, string Name)>(dirtyEntries.Count);
         var discoveryPass = new SymbolDiscoveryPass();
 
         foreach (var entry in dirtyEntries)
@@ -309,8 +309,8 @@ internal sealed class Resolver
             var oldBodySpan = entry.OldBodySpan;
             var newBody = (FunctionBlockBody)entry.NewDecl.Body!;
 
-            if (oldSource is not null)
-                cached.ClearCallableBodyState(entry.Handle, oldSource, oldBodySpan, entry.NewTree.FilePath);
+            if (oldSource is not null && entry.NewTree.FilePath is { } clearPath)
+                cached.ClearCallableBodyState(entry.Handle, oldSource, oldBodySpan, clearPath);
 
             var ownedScope = entry.Callable.EnclosingScope.ChildScopes.TryGetValue(entry.Handle, out var sc)
                 ? sc

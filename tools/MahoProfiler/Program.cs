@@ -258,12 +258,12 @@ static List<ProjectEntry> LoadWorkspaceProjects(string workspaceDir, string mrws
         if (!Directory.Exists(projDir))
             continue;
 
-        string? mhpr = Directory.GetFiles(projDir, "*.mhpr", SearchOption.TopDirectoryOnly).FirstOrDefault();
+        string? mrpr = Directory.GetFiles(projDir, "*.mrpr", SearchOption.TopDirectoryOnly).FirstOrDefault();
         string name = Path.GetFileName(projDir);
         var refs = new List<string>();
-        if (mhpr is not null)
+        if (mrpr is not null)
         {
-            string text = File.ReadAllText(mhpr);
+            string text = File.ReadAllText(mrpr);
             var nameMatch = Regex.Match(text, @"Name\s*:\s*""([^""]+)""");
             if (nameMatch.Success)
                 name = nameMatch.Groups[1].Value;

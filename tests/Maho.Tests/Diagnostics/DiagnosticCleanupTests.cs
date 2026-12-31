@@ -9,7 +9,7 @@ public sealed class DiagnosticCleanupTests
         {
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
             intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -27,16 +27,16 @@ public sealed class DiagnosticCleanupTests
             public struct Slice<T, D : int = 1>;
 
             [IntrinsicType("Metadata")]
-            public struct Metadata<T> where T : Layout;
+            public struct Metadata<T> where T : ?Sized, ?Managed;
 
             [IntrinsicType("Reference")]
-            public struct Reference<T> where T : Layout { raw: NUInt; metadata: Metadata<T>; }
+            public struct Reference<T> where T : ?Sized, !Managed { raw: NUInt; metadata: Metadata<T>; }
 
             [IntrinsicType("Str")]
             public struct Str { data: UInt8[]; }
 
             [IntrinsicType("Pointer")]
-            public struct Pointer<T> where T : Layout { addr: NUInt; metadata: Metadata<T>; }
+            public struct Pointer<T> where T : ?Sized, ?Managed { addr: NUInt; metadata: Metadata<T>; }
 
             [IntrinsicType("Struct")]
             public struct Struct;
@@ -172,7 +172,7 @@ public sealed class DiagnosticCleanupTests
             {
                 [IntrinsicType("Layout")] public trait Layout;
                 [IntrinsicType("Sized")] public trait Sized : Layout;
-                [IntrinsicType("Unsized")] public trait Unsized : Layout;
+                [IntrinsicType("Managed")] public trait Managed : Layout;
 
                 intrinsic attribute IntrinsicType(name: Str&);
                 intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -182,10 +182,10 @@ public sealed class DiagnosticCleanupTests
                 [IntrinsicType("Int8")] public struct MyInt8;
                 [IntrinsicType("NUInt")] public struct MyNUInt;
                 [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-                [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-                [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: MyNUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+                [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: MyNUInt; metadata: Metadata<T>; }
                 [IntrinsicType("Str")] public struct Str { data: MyUInt8[]; }
-                [IntrinsicType("Pointer")] public struct Pointer<T> where T : Layout { addr: MyNUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Pointer")] public struct Pointer<T> where T : ?Sized, ?Managed { addr: MyNUInt; metadata: Metadata<T>; }
                 [IntrinsicType("Struct")] public struct Struct;
 
                 [IntrinsicType("Int32")] public struct MyInt32;

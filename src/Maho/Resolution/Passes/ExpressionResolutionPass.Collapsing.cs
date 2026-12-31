@@ -259,7 +259,8 @@ internal sealed partial class ExpressionResolutionPass
                 // Re-resolve member call (e.g. 10.Abs()) against the collapsed target type when the receiver itself is an uncollapsed literal;
                 // built-in const literal methods (e.g. 42.ToConstStr()) preserve the literal receiver and convert only the returned literal.
                 if (call.Callee is MemberAccessExpression access &&
-                    context.GetExpressionType(access.Expression) is { IsLiteral: true } recvLitType)
+                    context.GetExpressionType(access.Expression) is { } rawRecvType &&
+                    (inference.HasActiveState ? inference.UnwrapLiteralTag(rawRecvType) : rawRecvType) is { IsLiteral: true } recvLitType)
                 {
                     if (KnownIntrinsics.TryGetBuiltInConstLiteralMethodReturn(
                             recvLitType.AsLiteral!.LiteralKind,
@@ -919,9 +920,9 @@ internal sealed partial class ExpressionResolutionPass
 
                 Dictionary<SymbolHandle, TypeRef>? typeArgs = BuildOperandGenericSubstitutions(from, to, operandTypeSym, opHandle, unwrapReferenceOperand: includePointeeOperands);
 
-                var candidateScopes = new List<(Scope Scope, Dictionary<SymbolHandle, TypeRef>? TypeArgs)>(1 + targetConfs.Count)
+                var candidateScopes = new List<(Scope Scope, Dictionary<SymbolHandle, TypeRef>? TypeArgs, IReadOnlyList<SymbolHandle>? ExtGenericParams)>(1 + targetConfs.Count)
                 {
-                    (ownedScope, typeArgs),
+                    (ownedScope, typeArgs, null),
                 };
                 for (int tci = 0; tci < targetConfs.Count; tci++)
                 {
@@ -936,17 +937,17 @@ internal sealed partial class ExpressionResolutionPass
                         if (ext.GenericParameters.Count > 0)
                         {
                             scratchExtSubs.Clear();
-                            if (!TryUnifyExtensionTarget(ext.TargetTypeRef, operandType, ext.GenericParameters, scratchExtSubs))
+                            if (!TryUnifyExtensionTargetCore(context, ext.TargetTypeRef, operandType, ext.GenericParameters, scratchExtSubs))
                                 continue;
                             extTypeArgs = new Dictionary<SymbolHandle, TypeRef>(scratchExtSubs);
                         }
-                        candidateScopes.Add((ext.Scope, extTypeArgs));
+                        candidateScopes.Add((ext.Scope, extTypeArgs, ext.GenericParameters.Count > 0 ? ext.GenericParameters : null));
                     }
                 }
 
                 for (int csi = 0; csi < candidateScopes.Count; csi++)
                 {
-                    var (scope, scopeTypeArgs) = candidateScopes[csi];
+                    var (scope, scopeTypeArgs, extGenericParams) = candidateScopes[csi];
                     var castMethods = GetIndexedCastMethods(scope);
                     for (int mi = 0; mi < castMethods.Count; mi++)
                     {
@@ -963,9 +964,27 @@ internal sealed partial class ExpressionResolutionPass
                         var effectiveReturn = scopeTypeArgs is not null ? SubstituteTypeRef(method.ReturnType, scopeTypeArgs) : method.ReturnType;
 
                         bool paramMatches = MatchesCastParameter(effectiveParam, from, paramSym, includePointeeOperands);
-                        bool returnMatches = to.Equals(effectiveReturn) || to.IsAssignableFrom(effectiveReturn, context);
+                        if (!paramMatches)
+                            continue;
 
-                        if (paramMatches && returnMatches)
+                        bool returnMatches = to.Equals(effectiveReturn) || to.IsAssignableFrom(effectiveReturn, context);
+                        if (extGenericParams is not null && scopeTypeArgs is not null)
+                        {
+                            var finalExtArgs = scopeTypeArgs;
+                            if (!returnMatches && scopeTypeArgs.Count < extGenericParams.Count)
+                            {
+                                finalExtArgs = new Dictionary<SymbolHandle, TypeRef>(scopeTypeArgs);
+                                if (TryUnifyExtensionTargetCore(context, method.ReturnType, to, extGenericParams, finalExtArgs))
+                                {
+                                    effectiveReturn = SubstituteTypeRef(method.ReturnType, finalExtArgs);
+                                    returnMatches = to.Equals(effectiveReturn) || to.IsAssignableFrom(effectiveReturn, context);
+                                }
+                            }
+                            if (returnMatches && !ValidateExtensionTargetConstraints(context, extGenericParams, finalExtArgs))
+                                returnMatches = false;
+                        }
+
+                        if (returnMatches)
                         {
                             castMethodHandle = methodH;
                             castMethod = method;

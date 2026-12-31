@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("MutableManagedReference")]
-public managed struct MutManagedReference<T> where T : Object
+public managed struct MutManagedReference<T> : ManagedArrow<ref mut T>, ManagedDeref<ref mut T> where T : Object
 {
     address: NUInt;
 
@@ -10,4 +10,10 @@ public managed struct MutManagedReference<T> where T : Object
         get(this) => address;
         unsafeonly set(this mut*) => address = value;
     }
+
+    [IntrinsicFunction("MutableManagedReference.Deref()")]
+    func ManagedDeref.Deref(ref this) -> ref mut T;
+
+    [IntrinsicFunction("MutableManagedReference.Arrow()")]
+    func ManagedArrow.Arrow(ref this) -> ref mut T;
 }

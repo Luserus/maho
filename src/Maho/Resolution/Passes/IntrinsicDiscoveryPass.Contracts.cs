@@ -114,36 +114,30 @@ internal sealed partial class IntrinsicDiscoveryPass
                 context.DiscoveredIntrinsics.Register(KnownIntrinsics.Layout, entry.Handle, entry.Span, entry.Source);
         }
 
-        foreach (string name in (ReadOnlySpan<string>)[KnownIntrinsics.Sized, KnownIntrinsics.Unsized])
+        if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Sized, out var sizedList) &&
+            sizedList.Count == 1 &&
+            !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Sized))
         {
-            if (typesByIntrinsic.TryGetValue(name, out var list) &&
-                list.Count == 1 &&
-                !context.DiscoveredIntrinsics.Contains(name))
-            {
-                var entry = list[0];
-                if (ValidateMarkerTraitContract(entry.Symbol, name, requireLayoutBase: true))
-                    context.DiscoveredIntrinsics.Register(name, entry.Handle, entry.Span, entry.Source);
-            }
+            var entry = sizedList[0];
+            if (ValidateMarkerTraitContract(entry.Symbol, KnownIntrinsics.Sized, requireLayoutBase: true))
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Sized, entry.Handle, entry.Span, entry.Source);
         }
     }
 
     /// <summary>
-    /// Validates and registers optional <c>Managed</c>, <c>Unmanaged</c>, <c>Object</c>, and <c>Class</c> intrinsics.
+    /// Validates and registers optional <c>Managed</c>, <c>Object</c>, and <c>Class</c> intrinsics.
     /// </summary>
     private void ValidateManagedAndHierarchyIntrinsics(Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
     {
         bool hasLayout = context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Layout);
 
-        foreach (string name in (ReadOnlySpan<string>)[KnownIntrinsics.Managed, KnownIntrinsics.Unmanaged])
+        if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Managed, out var managedList) &&
+            managedList.Count == 1 &&
+            !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.Managed))
         {
-            if (typesByIntrinsic.TryGetValue(name, out var list) &&
-                list.Count == 1 &&
-                !context.DiscoveredIntrinsics.Contains(name))
-            {
-                var entry = list[0];
-                if (ValidateMarkerTraitContract(entry.Symbol, name, requireLayoutBase: hasLayout))
-                    context.DiscoveredIntrinsics.Register(name, entry.Handle, entry.Span, entry.Source);
-            }
+            var entry = managedList[0];
+            if (ValidateMarkerTraitContract(entry.Symbol, KnownIntrinsics.Managed, requireLayoutBase: hasLayout))
+                context.DiscoveredIntrinsics.Register(KnownIntrinsics.Managed, entry.Handle, entry.Span, entry.Source);
         }
 
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.Object, out var objList) &&

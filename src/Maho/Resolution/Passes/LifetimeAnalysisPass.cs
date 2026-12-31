@@ -363,10 +363,21 @@ internal sealed class LifetimeAnalysisPass : ResolutionPass
             return facts;
         }
 
-        var moveFacts = new MoveAnalysis(context, body, sharedOwnership).Analyze();
-        new BorrowAnalysis(context, body).Analyze();
-        new BorrowEscapeAnalysis(context, body, sharedOwnership).Analyze();
-        new DropElaborator(context, moveFacts, sharedOwnership).Elaborate();
-        return moveFacts;
+        var pushedImp = context.PushActiveImpliedBounds(body.ContainingSymbol);
+        try
+        {
+            var moveFacts = new MoveAnalysis(context, body, sharedOwnership).Analyze();
+            var regionSolver = new RegionSolver(context, body);
+            regionSolver.Solve();
+            new BorrowAnalysis(context, body, regionSolver.DeadOnFallthrough).Analyze();
+            new BorrowEscapeAnalysis(context, body, sharedOwnership).Analyze();
+            new DropElaborator(context, moveFacts, sharedOwnership).Elaborate();
+            new DropChecker(context, body, sharedOwnership).Check();
+            return moveFacts;
+        }
+        finally
+        {
+            ResolutionContext.PopActiveImpliedBounds(pushedImp);
+        }
     }
 }

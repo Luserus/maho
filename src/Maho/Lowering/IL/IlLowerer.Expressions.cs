@@ -233,16 +233,51 @@ internal sealed partial class IlLowerer
                 {
                     if (unary.OperatorToken.Kind == TokenKind.Ampersand)
                     {
+                        if (!res.ResolvedTree.TryGetReference(unary, out var addrHandle))
+                        {
+                            s.Ctx.Diagnostics.ReportMissingLoweringTarget($"address-of operator '{unary.OperatorToken.Value}'", unary.OperatorToken.Span, unary.GetSource());
+                            return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                        }
+
                         var targetPlace = LowerToPlace(s, ref bb, unary.Operand, out _);
-                        uint ptrVar = s.AllocTemp(bb);
-                        s.Body.EmitBorrow(bb, unary.IsMutableAddressOf, EilPlace.Var(ptrVar), targetPlace, EilBorrowKind.AliasOrRef);
-                        TrackBorrow(s, ptrVar);
-                        return EilOperand.MoveVar(ptrVar);
+                        if (TryGetIntrinsicFuncKind(res, addrHandle, out var addrKind) &&
+                            addrKind is IntrinsicFunctionKind.StructAddressOf or IntrinsicFunctionKind.StructAddressOfMut)
+                        {
+                            uint ptrVar = s.AllocTemp(bb);
+                            s.Body.EmitBorrow(bb, unary.IsMutableAddressOf, EilPlace.Var(ptrVar), targetPlace, EilBorrowKind.AliasOrRef);
+                            TrackBorrow(s, ptrVar);
+                            return EilOperand.MoveVar(ptrVar);
+                        }
+
+                        uint recvPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, unary.IsMutableAddressOf, EilPlace.Var(recvPtr), targetPlace, EilBorrowKind.EphemeralCall);
+                        var addrRetType = res.GetExpressionType(unary);
+                        uint addrDst = addrRetType.HasValue ? s.AllocTemp(bb, addrRetType.Value) : s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(addrDst), addrHandle, [EilOperand.MoveVar(recvPtr)], ExtractGenericTypeArgs(res, unary.Operand));
+                        s.Body.EmitBorrowEnd(bb, recvPtr);
+                        return EilOperand.MoveVar(addrDst);
                     }
                     if (unary.OperatorToken.Kind == TokenKind.Asterisk)
                     {
-                        var derefPlace = LowerToPlace(s, ref bb, unary, out var derefType);
-                        return s.ReadPlace(derefPlace, derefType);
+                        if (!res.ResolvedTree.TryGetReference(unary, out var derefHandle))
+                        {
+                            s.Ctx.Diagnostics.ReportMissingLoweringTarget("dereference operator '*'", unary.OperatorToken.Span, unary.GetSource());
+                            return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                        }
+
+                        if (TryGetIntrinsicFuncKind(res, derefHandle, out var derefKind) && IsIntrinsicDerefKind(derefKind))
+                        {
+                            var derefPlace = LowerToPlace(s, ref bb, unary, out var derefType);
+                            return s.ReadPlace(derefPlace, derefType);
+                        }
+
+                        var dOperand = LowerExpr(s, ref bb, unary.Operand);
+                        if (s.Body.IsBlockTerminated(bb))
+                            return dOperand;
+                        var dRetType = res.GetExpressionType(unary);
+                        uint dDst = dRetType.HasValue ? s.AllocTemp(bb, dRetType.Value) : s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(dDst), derefHandle, [dOperand], ExtractGenericTypeArgs(res, unary.Operand));
+                        return EilOperand.MoveVar(dDst);
                     }
 
                     var operand = LowerExpr(s, ref bb, unary.Operand);
@@ -251,51 +286,31 @@ internal sealed partial class IlLowerer
 
                     if (res.ResolvedTree.TryGetReference(unary, out var uHandle))
                     {
-                        List<TypeRef>? uTypeArgs = null;
-                        if (res.GetExpressionType(unary.Operand) is { } uOpType)
-                        {
-                            var cur = uOpType;
-                            if (cur.SpecialType is ReferenceSemanticType rr)
-                                cur = rr.ElementType;
-                            if (cur.SpecialType is OptionalSemanticType opt)
-                                uTypeArgs = [opt.ElementType];
-                            else if (cur.SpecialType is GenericSemanticType ug && ug.TypeArguments.Count > 0)
-                                uTypeArgs = [.. ug.TypeArguments];
-                        }
                         var uRetType = res.GetExpressionType(unary);
                         uint tmp = uRetType.HasValue ? s.AllocTemp(bb, uRetType.Value) : s.AllocTemp(bb);
-                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), uHandle, [operand], uTypeArgs);
+                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), uHandle, [operand], ExtractGenericTypeArgs(res, unary.Operand));
                         return EilOperand.MoveVar(tmp);
                     }
 
-                    if (unary.OperatorToken.Kind == TokenKind.ExclamationMark)
-                    {
-                        uint tmp = s.AllocTemp(bb);
-                        s.Body.EmitCmpIsNull(bb, EilPlace.Var(tmp), operand);
-                        return EilOperand.MoveVar(tmp);
-                    }
-
-                    uint opId = unary.OperatorToken.Kind switch
-                    {
-                        TokenKind.Minus => EilIntrinsicOps.NegWrap,
-                        TokenKind.Tilde => EilIntrinsicOps.BitNot,
-                        _ => EilIntrinsicOps.None
-                    };
-                    if (opId != EilIntrinsicOps.None && s.Ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var fnTok))
-                    {
-                        uint tmp = s.AllocTemp(bb);
-                        s.Body.EmitCall(bb, EilPlace.Var(tmp), fnTok, [operand]);
-                        return EilOperand.MoveVar(tmp);
-                    }
-                    return operand;
+                    s.Ctx.Diagnostics.ReportMissingLoweringTarget($"unary operator '{unary.OperatorToken.Value}'", unary.OperatorToken.Span, unary.GetSource());
+                    return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
                 }
 
             case BinaryExpression bin:
                 {
-                    // Short-circuit logical && and ||
-                    if (bin.OperatorToken.Kind is TokenKind.AmpersandAmpersand or TokenKind.VerticalBarVerticalBar)
+                    if (!res.ResolvedTree.TryGetReference(bin, out var opHandle))
                     {
-                        bool isAnd = bin.OperatorToken.Kind == TokenKind.AmpersandAmpersand;
+                        s.Ctx.Diagnostics.ReportMissingLoweringTarget($"binary operator '{bin.OperatorToken.Value}'", bin.OperatorToken.Span, bin.GetSource());
+                        return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
+                    }
+
+                    // C++ semantics: short-circuit ONLY for intrinsic Bool.LogicalAnd / Bool.LogicalOr.
+                    // User-defined LogicalAnd / LogicalOr are eager method calls, and bitwise & / | NEVER short-circuit.
+                    if (bin.OperatorToken.Kind is TokenKind.AmpersandAmpersand or TokenKind.VerticalBarVerticalBar &&
+                        TryGetIntrinsicFuncKind(res, opHandle, out var logKind) &&
+                        logKind is IntrinsicFunctionKind.BoolLogicalAnd or IntrinsicFunctionKind.BoolLogicalOr)
+                    {
+                        bool isAnd = logKind == IntrinsicFunctionKind.BoolLogicalAnd;
                         var lhs = LowerExpr(s, ref bb, bin.LeftExpression);
                         if (s.Body.IsBlockTerminated(bb))
                             return lhs;
@@ -331,53 +346,10 @@ internal sealed partial class IlLowerer
                     if (s.Body.IsBlockTerminated(bb))
                         return right;
 
-                    // Preferred path: per-site resolved operator overload from ResolvedTree.
-                    if (res.ResolvedTree.TryGetReference(bin, out var opHandle))
-                    {
-                        uint tmp = s.AllocTemp(bb);
-                        EmitResolvedCall(s, bb, EilPlace.Var(tmp), opHandle, [left, right]);
-                        return EilOperand.MoveVar(tmp);
-                    }
-
-                    // Fallback: canonical intrinsic op ID if available.
-                    uint opId = bin.OperatorToken.Kind switch
-                    {
-                        TokenKind.Plus => EilIntrinsicOps.AddWrap,
-                        TokenKind.Minus => EilIntrinsicOps.SubWrap,
-                        TokenKind.Asterisk => EilIntrinsicOps.MulWrap,
-                        TokenKind.ForwardSlash => EilIntrinsicOps.DivS,
-                        TokenKind.Percentage => EilIntrinsicOps.RemS,
-                        TokenKind.Ampersand => EilIntrinsicOps.BitAnd,
-                        TokenKind.VerticalBar => EilIntrinsicOps.BitOr,
-                        TokenKind.Caret => EilIntrinsicOps.BitXor,
-                        TokenKind.LessThanLessThanSigns => EilIntrinsicOps.Shl,
-                        TokenKind.GreaterThanGreaterThanSigns => EilIntrinsicOps.ShrA,
-                        TokenKind.EqualsEquals => EilIntrinsicOps.IEq,
-                        TokenKind.ExclamationEquals => EilIntrinsicOps.INe,
-                        TokenKind.LessThanSign => EilIntrinsicOps.SLt,
-                        TokenKind.LessThanEquals => EilIntrinsicOps.SLe,
-                        TokenKind.GreaterThanSign => EilIntrinsicOps.SGt,
-                        TokenKind.GreaterThanEquals => EilIntrinsicOps.SGe,
-                        _ => EilIntrinsicOps.None
-                    };
-                    if (opId != EilIntrinsicOps.None)
-                    {
-                        if (!s.Ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var intrFn))
-                        {
-                            // Synthesize a local intrinsic stub when the operator binding (e.g. enum `==`/`!=` -> IEq/INe)
-                            // isn't declared in the current module.
-                            var lhsTy = res.GetExpressionType(bin.LeftExpression) ?? TypeRef.Unresolved;
-                            var retTy = res.GetExpressionType(bin) ?? TypeRef.Unresolved;
-                            intrFn = GetOrCreateSyntheticBinaryIntrinsic(s.Ctx, opId, lhsTy, retTy);
-                        }
-                        if (!intrFn.IsNull)
-                        {
-                            uint tmp = s.AllocTemp(bb);
-                            s.Body.EmitCall(bb, EilPlace.Var(tmp), intrFn, [left, right]);
-                            return EilOperand.MoveVar(tmp);
-                        }
-                    }
-                    return left;
+                    var binRetType = res.GetExpressionType(bin);
+                    uint tmp = binRetType.HasValue ? s.AllocTemp(bb, binRetType.Value) : s.AllocTemp(bb);
+                    EmitResolvedCall(s, bb, EilPlace.Var(tmp), opHandle, [left, right]);
+                    return EilOperand.MoveVar(tmp);
                 }
 
             case AssignmentExpression assign:
@@ -665,6 +637,30 @@ internal sealed partial class IlLowerer
 
                     if (TryLowerPlace(s, ref bb, ma, out var p, out var pt))
                         return s.ReadPlace(p, pt);
+
+                    // Named variant read on an untagged structural union: `u.i`
+                    var uExprType = res.GetExpressionType(ma.Expression) ?? TypeRef.Unresolved;
+                    var uInner = uExprType;
+                    while (uInner.SpecialType is AliasSemanticType alU)
+                        uInner = alU.TargetType;
+                    if (uInner.SpecialType is UntaggedSemanticType untagU)
+                        uInner = untagU.InnerType;
+                    if (uInner.SpecialType is UnionSemanticType uSem)
+                    {
+                        foreach (var nv in uSem.NamedVariants)
+                        {
+                            if (string.Equals(nv.Name, ma.Identifier.Value, StringComparison.Ordinal))
+                            {
+                                var uOp = LowerExpr(s, ref bb, ma.Expression);
+                                if (s.Body.IsBlockTerminated(bb))
+                                    return uOp;
+                                var nvTok = ResolveTypeRefToken(s.Ctx, nv.Type, s.IsOpenGeneric);
+                                uint dst = s.AllocTemp(bb, nv.Type);
+                                s.Body.EmitCast(bb, EilOpCode.CastBit, EilPlace.Var(dst), uOp, nvTok);
+                                return EilOperand.MoveVar(dst);
+                            }
+                        }
+                    }
 
                     s.Ctx.Diagnostics.ReportMissingLoweringTarget($"member access '.{ma.Identifier.Value}'", ma.GetSpan() ?? default, ma.GetSource());
                     return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
@@ -1141,6 +1137,12 @@ internal sealed partial class IlLowerer
             case ForExpression forExpr:
                 return LowerForExpr(s, ref bb, forExpr);
 
+            case AwaitExpression awaitExpr:
+                return LowerAwaitExpr(s, ref bb, awaitExpr);
+
+            case ExtensionQualifiedExpression extQual:
+                return LowerExpr(s, ref bb, extQual.Target);
+
             case MatchExpression matchExpr:
                 return LowerMatchExpr(s, ref bb, matchExpr);
 
@@ -1466,9 +1468,21 @@ internal sealed partial class IlLowerer
             }
             if (callHandle.Kind is SymbolKind.Function)
             {
+                if (TryGetIntrinsicFuncKind(res, callHandle, out var callIntr) &&
+                    callIntr == IntrinsicFunctionKind.MemoryZeroed)
+                {
+                    var zeroRetType = res.GetExpressionType(call) ?? TypeRef.Unresolved;
+                    var zeroTok = zeroRetType.IsResolved
+                        ? ResolveTypeRefToken(s.Ctx, zeroRetType, s.IsOpenGeneric)
+                        : GetUnitTypeToken(s.Ctx);
+                    uint zDst = s.AllocTemp(bb, zeroRetType);
+                    s.Body.EmitAssignInit(bb, EilPlace.Var(zDst), EilOperand.Constant(EilConst.Init(EilConstInitKind.ZeroInit, zeroTok)));
+                    return EilOperand.MoveVar(zDst);
+                }
+
                 var callTypeArgs = CollectCallTypeArgs(res, call, callHandle, boundRecvType);
                 uint dst = s.AllocTemp(bb);
-                EmitResolvedCall(s, bb, EilPlace.Var(dst), callHandle, args, callTypeArgs);
+                EmitResolvedCall(s, bb, EilPlace.Var(dst), callHandle, args, callTypeArgs, isDynReceiver: recvIsFatTraitRef);
                 if (ephemeralArgBorrows is not null)
                 {
                     foreach (uint bp in ephemeralArgBorrows)
@@ -1712,21 +1726,29 @@ internal sealed partial class IlLowerer
 
         if (res.ResolvedTree.TryGetAllocationOperatorReference(ctorCall, out var allocOp))
         {
-            var allocArgs = new List<EilOperand>();
-            if (ctorCall.AllocationArguments is { Count: > 0 } aa)
+            if (TryGetIntrinsicFuncKind(res, allocOp, out var allocKind) && allocKind == IntrinsicFunctionKind.ClassNew)
             {
-                foreach (var a in aa)
-                    allocArgs.Add(LowerExpr(s, ref bb, a));
+                s.Body.EmitAllocGcObj(bb, EilPlace.Var(objVar), typeTok);
             }
-            EmitResolvedCall(s, bb, EilPlace.Var(objVar), allocOp, allocArgs);
-        }
-        else if (isClass)
-        {
-            s.Body.EmitAllocGcObj(bb, EilPlace.Var(objVar), typeTok);
+            else if (TryGetIntrinsicFuncKind(res, allocOp, out var structAllocKind) && structAllocKind == IntrinsicFunctionKind.StructNew)
+            {
+                s.Body.EmitAggStruct(bb, EilPlace.Var(objVar), typeTok, []);
+            }
+            else
+            {
+                var allocArgs = new List<EilOperand>();
+                if (ctorCall.AllocationArguments is { Count: > 0 } aa)
+                {
+                    foreach (var a in aa)
+                        allocArgs.Add(LowerExpr(s, ref bb, a));
+                }
+                EmitResolvedCall(s, bb, EilPlace.Var(objVar), allocOp, allocArgs);
+            }
         }
         else
         {
-            s.Body.EmitAggStruct(bb, EilPlace.Var(objVar), typeTok, []);
+            s.Ctx.Diagnostics.ReportMissingLoweringTarget("'new' allocation operator", ctorCall.GetSpan() ?? default, ctorCall.GetSource());
+            return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
         }
 
         var args = new List<EilOperand>(ctorCall.Arguments.Count + 1);
@@ -1738,18 +1760,26 @@ internal sealed partial class IlLowerer
             args.Add(av);
         }
 
-        if (res.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && ctorHandle.Kind is SymbolKind.Function or SymbolKind.Function)
+        if (res.ResolvedTree.TryGetReference(ctorCall, out var ctorHandle) && ctorHandle.Kind == SymbolKind.Function)
         {
-            List<TypeRef>? ctorTypeArgs = res.ResolvedTree.TryGetResolvedType(ctorCall.Type, out var cTypeRef) &&
-                                          cTypeRef.SpecialType is GenericSemanticType cGen && cGen.TypeArguments.Count > 0
-                ? new List<TypeRef>(cGen.TypeArguments)
-                : null;
-            uint ctorPtr = s.AllocTemp(bb);
-            s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(ctorPtr), EilPlace.Var(objVar), EilBorrowKind.EphemeralCall);
-            args.Insert(0, EilOperand.MoveVar(ctorPtr));
-            uint ignored = s.AllocTemp(bb);
-            EmitResolvedCall(s, bb, EilPlace.Var(ignored), ctorHandle, args, ctorTypeArgs);
-            s.Body.EmitBorrowEnd(bb, ctorPtr);
+            if (TryGetIntrinsicFuncKind(res, ctorHandle, out var ctorKind) &&
+                ctorKind is IntrinsicFunctionKind.StructDefaultInit or IntrinsicFunctionKind.ClassDefaultInit)
+            {
+                EmitDefaultInit(s, ref bb, objVar, typeTok, res.ResolvedTree.TryGetResolvedType(ctorCall.Type, out var initTy) ? initTy : TypeRef.Unresolved, isClass);
+            }
+            else
+            {
+                List<TypeRef>? ctorTypeArgs = res.ResolvedTree.TryGetResolvedType(ctorCall.Type, out var cTypeRef) &&
+                                              cTypeRef.SpecialType is GenericSemanticType cGen && cGen.TypeArguments.Count > 0
+                    ? new List<TypeRef>(cGen.TypeArguments)
+                    : null;
+                uint ctorPtr = s.AllocTemp(bb);
+                s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(ctorPtr), EilPlace.Var(objVar), EilBorrowKind.EphemeralCall);
+                args.Insert(0, EilOperand.MoveVar(ctorPtr));
+                uint ignored = s.AllocTemp(bb);
+                EmitResolvedCall(s, bb, EilPlace.Var(ignored), ctorHandle, args, ctorTypeArgs);
+                s.Body.EmitBorrowEnd(bb, ctorPtr);
+            }
         }
 
         if (ctorCall.WithClause is { } wc)
@@ -1936,56 +1966,94 @@ internal sealed partial class IlLowerer
         {
             EilIntrinsicOps.AddWrap when !s.Ctx.USizeAddFuncToken.IsNull => s.Ctx.USizeAddFuncToken,
             EilIntrinsicOps.SubWrap when !s.Ctx.USizeSubFuncToken.IsNull => s.Ctx.USizeSubFuncToken,
-            _ => s.Ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var fallback) ? fallback : MetaToken.Null
+            _ => MetaToken.Null
         };
-        if (!fnTok.IsNull)
+        if (fnTok.IsNull)
         {
-            uint dst = s.AllocTemp(bb);
-            s.Body.EmitCall(bb, EilPlace.Var(dst), fnTok, [lhs, rhs]);
-            return EilOperand.MoveVar(dst);
+            s.Ctx.Diagnostics.ReportMissingLoweringTarget(
+                opId == EilIntrinsicOps.AddWrap ? "NUInt.Add(NUInt)" : "NUInt.Subtract(NUInt)",
+                default);
+            return EilOperand.Constant(EilConst.Null(s.Ctx.USizeTypeToken));
         }
-        return lhs;
+        uint dst = s.AllocTemp(bb);
+        s.Body.EmitCall(bb, EilPlace.Var(dst), fnTok, [lhs, rhs]);
+        return EilOperand.MoveVar(dst);
     }
 
-    private static MetaToken GetOrCreateSyntheticBinaryIntrinsic(LoweringContext ctx, uint opId, TypeRef lhsType, TypeRef retType)
+    private static bool TryGetIntrinsicFuncKind(ResolutionContext res, SymbolHandle handle, out IntrinsicFunctionKind kind)
     {
-        if (ctx.IntrinsicFuncsByOpId.TryGetValue(opId, out var existing))
-            return existing;
+        kind = IntrinsicFunctionKind.None;
+        if (res.GetFunctionSymbol(handle) is { } fn && fn.IntrinsicSignature is { } sig)
+            return KnownIntrinsics.TryGetIntrinsicFunctionKind(sig, out kind);
+        return false;
+    }
 
-        if (!retType.IsResolved && opId is >= EilIntrinsicOps.IEq and <= EilIntrinsicOps.PtrGe &&
-            ctx.Resolution.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Bool, out var boolH))
+    private static bool IsIntrinsicDerefKind(IntrinsicFunctionKind kind) =>
+        kind is IntrinsicFunctionKind.ReferenceDeref
+            or IntrinsicFunctionKind.MutableReferenceDeref
+            or IntrinsicFunctionKind.PointerDeref
+            or IntrinsicFunctionKind.MutablePointerDeref
+            or IntrinsicFunctionKind.ManagedReferenceDeref
+            or IntrinsicFunctionKind.MutableManagedReferenceDeref;
+
+    private static List<TypeRef>? ExtractGenericTypeArgs(ResolutionContext res, Expression operandExpr)
+    {
+        if (res.GetExpressionType(operandExpr) is not { } uOpType)
+            return null;
+        var cur = uOpType;
+        if (cur.SpecialType is ReferenceSemanticType rr)
+            cur = rr.ElementType;
+        if (cur.SpecialType is OptionalSemanticType opt)
+            return [opt.ElementType];
+        if (cur.SpecialType is GenericSemanticType ug && ug.TypeArguments.Count > 0)
+            return [.. ug.TypeArguments];
+        return null;
+    }
+
+    private static void EmitDefaultInit(LowerState s, ref uint bb, uint objVar, MetaToken typeTok, TypeRef typeRef, bool isClass)
+    {
+        if (!isClass)
+            s.Body.EmitAssignInit(bb, EilPlace.Var(objVar), EilOperand.Constant(EilConst.Init(EilConstInitKind.ZeroInit, typeTok)));
+
+        var res = s.Ctx.Resolution;
+        if (typeRef.Handle is not { } th || res.GetTypeSymbol(res.UnwrapAlias(th)) is not ProductTypeSymbol ts)
+            return;
+
+        foreach (var fh in ts.Fields)
         {
-            retType = TypeRef.Resolved(boolH);
+            if (res.GetFieldSymbol(fh) is not { } fs || fs.Flags.HasFlag(VariableFlags.Static))
+                continue;
+
+            var fieldTok = ResolveFieldToken(s.Ctx, fh);
+            var fieldPlace = EilPlace.Var(objVar).WithProj(EilPlaceProj.Field(fieldTok));
+            if (fs.Syntax?.Declarator.Initializer?.Initializer is { } fieldInit)
+            {
+                var initVal = LowerExpr(s, ref bb, fieldInit);
+                if (!s.Body.IsBlockTerminated(bb))
+                    s.Body.EmitAssignInit(bb, fieldPlace, initVal);
+            }
+            else if (fs.Type.Handle is { } fth &&
+                     res.GetTypeSymbol(res.UnwrapAlias(fth)) is ProductTypeSymbol fts)
+            {
+                // Run nested field's non-default zero-arg Constructor<>.Init if explicitly defined on the type.
+                foreach (var fCtorH in fts.Methods)
+                {
+                    if (res.GetFunctionSymbol(fCtorH) is { } fm &&
+                        ResolutionContext.IsConstructorMethod(res, fm) &&
+                        fm.Parameters.Count == 1 &&
+                        !(fm.IntrinsicSignature is { } fsig && KnownIntrinsics.TryGetIntrinsicFunctionKind(fsig, out var fk) &&
+                          fk is IntrinsicFunctionKind.StructDefaultInit or IntrinsicFunctionKind.ClassDefaultInit))
+                    {
+                        uint fPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(fPtr), fieldPlace, EilBorrowKind.EphemeralCall);
+                        uint ignored = s.AllocTemp(bb);
+                        EmitResolvedCall(s, bb, EilPlace.Var(ignored), fCtorH, [EilOperand.MoveVar(fPtr)]);
+                        s.Body.EmitBorrowEnd(bb, fPtr);
+                        break;
+                    }
+                }
+            }
         }
-
-        var b = ctx.Builder;
-        var enc = new TypeSignatureEncoder();
-        enc.Function(
-            EishoCodec.CallingConventionKind.Default,
-            [
-                e => MetadataLowerer.WriteType(ctx, e, lhsType, isMethod: false),
-                e => MetadataLowerer.WriteType(ctx, e, lhsType, isMethod: false)
-            ],
-            r => MetadataLowerer.WriteType(ctx, r, retType, isMethod: false));
-        uint sigBlob = b.Blobs.Add(enc.ToBytes());
-
-        var fnTok = b.FuncDefs.Add(new FuncDefRow
-        {
-            NameStr = b.Strings.Add($"<intrinsic:{opId:x4}>"),
-            Owner = MetaToken.Make(TableId.Namespace, 0),
-            PackedFlags = FuncDefRow.Pack(EishoCodec.FuncFlags.Static | EishoCodec.FuncFlags.Intrinsic),
-            SignatureBlob = sigBlob,
-            FirstGenericParam = (uint)b.GenericParamDefs.Count,
-            FirstParam = (uint)b.ParamDefs.Count,
-            BodyRow = EishoFormat.NoneIndex
-        });
-        b.IntrinsicBindings.Add(new IntrinsicBindingRow
-        {
-            Target = fnTok,
-            OpOrSysId = opId
-        });
-        ctx.IntrinsicFuncsByOpId[opId] = fnTok;
-        return fnTok;
     }
 
     private static bool IsFatSliceType(ResolutionContext res, TypeRef type)

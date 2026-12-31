@@ -1,9 +1,9 @@
-Name: "Std.Numerics"
+Name: "StdAsync"
 OutputType: lib
 ImplicitTopLevel: false
 References: [
     "../Core",
-    "../Memory",
-    "../Collections"
+    "../Runtime",
+    "../Memory"
 ]
 

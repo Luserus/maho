@@ -11,9 +11,8 @@ namespace Miryo.Build;
 /// </summary>
 public sealed class MahoProject
 {
+    /// <summary> Canonical module name passed to <c>mahoc --module-name</c>. </summary>
     public string ProjectName { get; }
-    /// <summary> Canonical PascalCase module symbol identity passed to <c>mahoc --module-name</c>. </summary>
-    public string ModuleName { get; }
     /// <summary> Output binary/artifact filename on disk handled by Miryo. </summary>
     public string ArtifactName { get; }
     public string ProjectDirectory { get; }
@@ -58,7 +57,6 @@ public sealed class MahoProject
         bool globalUnsafeEnabled,
         IReadOnlyList<string> projectsReferenced,
         IReadOnlyDictionary<string, string> globalAliases,
-        string? moduleName = null,
         string? artifactName = null,
         string? version = null,
         string? toolchainVersion = null,
@@ -78,7 +76,6 @@ public sealed class MahoProject
         MiryoEmitConfiguration? emitConfiguration = null)
     {
         ProjectName = !string.IsNullOrWhiteSpace(configuration.Name) ? configuration.Name! : projectName;
-        ModuleName = NormalizeModuleIdentifier(moduleName ?? configuration.ModuleName ?? ProjectName);
         ArtifactName = !string.IsNullOrWhiteSpace(artifactName ?? configuration.ArtifactName)
             ? (artifactName ?? configuration.ArtifactName)!
             : ToKebabCase(ProjectName);
@@ -177,7 +174,7 @@ public static class MiryoBuildSystem
 
     /// <summary>
     /// Resolves a project reference target string against <paramref name="baseDirectory"/>, unwrapping
-    /// unique <c>.mhpr</c> manifests when the target resolves to a directory.
+    /// unique <c>.mrpr</c> manifests when the target resolves to a directory.
     /// </summary>
     public static string ResolveProjectReferencePath(string baseDirectory, string referencePath)
     {
@@ -353,7 +350,7 @@ public static class MiryoBuildSystem
                 }
             }
 
-            // Exclude source files owned by a nested sub-project (any intermediate directory containing its own .mrpr/.mhpr).
+            // Exclude source files owned by a nested sub-project (any intermediate directory containing its own .mrpr).
             string normalizedProjectDir = Path.GetFullPath(projectDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string? curDir = Path.GetDirectoryName(fullFilePath);
             while (!string.IsNullOrEmpty(curDir))
@@ -361,8 +358,7 @@ public static class MiryoBuildSystem
                 string normCur = Path.GetFullPath(curDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 if (string.Equals(normCur, normalizedProjectDir, StringComparison.Ordinal))
                     break;
-                if (Directory.EnumerateFiles(normCur, "*.mhpr", SearchOption.TopDirectoryOnly).Any() ||
-                    Directory.EnumerateFiles(normCur, "*.mrpr", SearchOption.TopDirectoryOnly).Any())
+                if (Directory.EnumerateFiles(normCur, "*.mrpr", SearchOption.TopDirectoryOnly).Any())
                 {
                     return true;
                 }
@@ -383,13 +379,12 @@ public static class MiryoBuildSystem
         return filePath.StartsWith(normalizedDir, StringComparison.Ordinal);
     }
 
-    /// <summary> Returns whether <paramref name="extension"/> is a Miryo project manifest (<c>.mrpr</c> or legacy <c>.mhpr</c>). </summary>
+    /// <summary> Returns whether <paramref name="extension"/> is a Miryo project manifest (<c>.mrpr</c>). </summary>
     public static bool IsProjectFileExtension(string? extension) =>
-        string.Equals(extension, ".mrpr", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(extension, ".mhpr", StringComparison.OrdinalIgnoreCase);
+        string.Equals(extension, ".mrpr", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Searches a directory for a unique <c>.mrpr</c> (or legacy <c>.mhpr</c>) project file.
+    /// Searches a directory for a unique <c>.mrpr</c> project file.
     /// </summary>
     public static string? FindProjectFile(string directoryPath)
     {
@@ -397,9 +392,7 @@ public static class MiryoBuildSystem
         if (!Directory.Exists(fullDirPath))
             return null;
 
-        string[] mrprFiles = Directory.GetFiles(fullDirPath, "*.mrpr");
-        string[] mhprFiles = Directory.GetFiles(fullDirPath, "*.mhpr");
-        string[] projectFiles = [.. mrprFiles, .. mhprFiles];
+        string[] projectFiles = Directory.GetFiles(fullDirPath, "*.mrpr");
         if (projectFiles.Length == 1)
             return projectFiles[0];
 
@@ -474,7 +467,7 @@ public static class MiryoBuildSystem
     }
 
     /// <summary>
-    /// Loads a domain-specific <c>.mhpr</c> project file, parses its configuration, and discovers source files.
+    /// Loads a domain-specific <c>.mrpr</c> project file, parses its configuration, and discovers source files.
     /// </summary>
     public static MahoProject LoadProject(string projectFilePath)
     {

@@ -121,7 +121,9 @@ public sealed class LoadedModule
         var (lo, hi) = (globalIdLo != 0 || globalIdHi != 0)
             ? (globalIdLo, globalIdHi)
             : EishoFormat.ComputeModuleGlobalId128(originScope, ModuleName, moduleVersion, abiVersion);
-        cachedIdentitySegment = $"{ModuleName}_{lo:x16}{hi:x16}";
+        cachedIdentitySegment = string.IsNullOrEmpty(ModuleName)
+            ? $"_{lo:x16}{hi:x16}"
+            : $"{ModuleName}_{lo:x16}{hi:x16}";
         return cachedIdentitySegment;
     }
 
@@ -418,8 +420,8 @@ public sealed class LoadedModule
         if (Meta.HasTable(TableId.FuncDef))
         {
             var funcs = Meta.FuncDefs;
-            // Compute deterministic overload suffixes for any (owner, name) group with >1 FuncDef.
-            var grouped = new Dictionary<(MetaToken Owner, string Name), List<int>>();
+            // Compute deterministic overload suffixes for any colliding base LLVM symbol name (including distinct ExtensionDefs targeting the same type).
+            var grouped = new Dictionary<string, List<int>>(StringComparer.Ordinal);
             for (int i = 0; i < funcs.Length; i++)
             {
                 if (funcs[i].SpecialKind == SpecialFunctionKind.ModuleInit ||
@@ -428,9 +430,9 @@ public sealed class LoadedModule
                     continue;
                 string name = GetString(funcs[i].NameStr);
                 if (string.IsNullOrEmpty(name)) continue;
-                var key = (funcs[i].Owner, name);
-                if (!grouped.TryGetValue(key, out var list))
-                    grouped[key] = list = [];
+                string baseName = GetFullFuncLlvmName(i);
+                if (!grouped.TryGetValue(baseName, out var list))
+                    grouped[baseName] = list = [];
                 list.Add(i);
             }
 
@@ -696,7 +698,9 @@ public sealed class ModuleGraph
             for (int i = 0; i < refs.Length; i++)
             {
                 string depName = cur.GetString(refs[i].CanonicalNameStr);
-                if (string.IsNullOrEmpty(depName) || graph.ByName.ContainsKey(depName))
+                if (string.IsNullOrEmpty(depName))
+                    throw new InvalidDataException($"Module '{cur.Path}' references an unnamed module dependency (ModuleRef[{i}].CanonicalNameStr == 0). Referenced modules must have a module name.");
+                if (graph.ByName.ContainsKey(depName))
                     continue;
 
                 LoadedModule? depMod = null;
@@ -761,7 +765,9 @@ public sealed class ModuleGraph
             for (int i = 0; i < refs.Length; i++)
             {
                 string depName = cur.GetString(refs[i].CanonicalNameStr);
-                if (string.IsNullOrEmpty(depName) || graph.ByName.ContainsKey(depName))
+                if (string.IsNullOrEmpty(depName))
+                    throw new InvalidDataException($"Module '{cur.Path}' references an unnamed module dependency (ModuleRef[{i}].CanonicalNameStr == 0). Referenced modules must have a module name.");
+                if (graph.ByName.ContainsKey(depName))
                     continue;
                 if (!availableByModuleName.TryGetValue(depName, out string? depPath) &&
                     !availableByModuleName.TryGetValue(NormalizeModuleKey(depName), out depPath))
@@ -1505,10 +1511,8 @@ public sealed class ModuleGraph
         byte[] ilBytes = meta.HasIl ? meta.Il.ToArray() : [];
 
         string modName = meta.ModuleDefs.Length > 0
-            ? meta.Strings.GetString(meta.ModuleDefs[0].NameStr)
+            ? (meta.ModuleDefs[0].NameStr != 0 ? meta.Strings.GetString(meta.ModuleDefs[0].NameStr) : string.Empty)
             : System.IO.Path.GetFileNameWithoutExtension(sourceName);
-        if (string.IsNullOrEmpty(modName))
-            modName = System.IO.Path.GetFileNameWithoutExtension(sourceName);
 
         var loaded = new LoadedModule
         {

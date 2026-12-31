@@ -9,8 +9,8 @@ public sealed class OptionalAndPostfixOperatorTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -33,10 +33,10 @@ public sealed class OptionalAndPostfixOperatorTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -49,7 +49,7 @@ public sealed class OptionalAndPostfixOperatorTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             addr: nuint;
             metadata: Metadata<T>;

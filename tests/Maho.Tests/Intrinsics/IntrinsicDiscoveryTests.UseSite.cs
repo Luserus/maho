@@ -160,7 +160,7 @@ public sealed partial class IntrinsicDiscoveryTests
             {
                 [IntrinsicType("Layout")] public trait Layout;
                 [IntrinsicType("Sized")] public trait Sized : Layout;
-                [IntrinsicType("Unsized")] public trait Unsized : Layout;
+                [IntrinsicType("Managed")] public trait Managed : Layout;
 
                 intrinsic attribute IntrinsicType(name: MyStr&);
 
@@ -178,17 +178,17 @@ public sealed partial class IntrinsicDiscoveryTests
                 public struct Slice<T, D : int = 1>;
 
                 [IntrinsicType("Metadata")]
-                public struct Metadata<T> where T : Layout;
+                public struct Metadata<T> where T : ?Sized, ?Managed;
 
                 [IntrinsicType("Reference")]
-                public struct Reference<T> where T : Layout
+                public struct Reference<T> where T : ?Sized, !Managed
                 {
                     addr: usize;
                     metadata: Metadata<T>;
                 }
 
                 [IntrinsicType("Pointer")]
-                public struct Pointer<T> where T : Layout
+                public struct Pointer<T> where T : ?Sized, ?Managed
                 {
                     addr: usize;
                     metadata: Metadata<T>;

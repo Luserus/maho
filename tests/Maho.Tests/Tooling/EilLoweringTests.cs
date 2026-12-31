@@ -648,6 +648,56 @@ public sealed class EilLoweringTests
         Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
 
         _ = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
-        Assert.Contains(comp.Context.Diagnostics.Diagnostics, d => d.DiagnosticCode == "EI0005");
+        Assert.DoesNotContain(comp.Context.Diagnostics.Diagnostics, d => d.DiagnosticCode == "EI0005");
+    }
+
+    [Fact]
+    public void SlicePattern_LowersCleanly()
+    {
+        string src = CompilerTestBed.FullPrelude + """
+            public func RunSlice() -> int32
+            {
+                let arr: int32[4] = [3, 4, 5, 6];
+                return match (arr)
+                {
+                    [x, y, ...] => x,
+                    _ => 0
+                };
+            }
+            """;
+        var comp = MahoCompiler.CompileSource(src, "SlicePat.mh", options: new CompilationOptions { ModuleName = "SlicePat" });
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var module = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
+        Assert.NotNull(module);
+        Assert.DoesNotContain(comp.Context.Diagnostics.Diagnostics, d => d.DiagnosticCode == "EI0005");
+    }
+
+    [Fact]
+    public void DynMultiBound_CallsSecondaryTrait()
+    {
+        string src = CompilerTestBed.FullPrelude + """
+            public unsealed trait HasCode { func Code(this&) -> int32; }
+            public unsealed trait HasBonus { func Bonus(this&) -> int32; }
+            public struct Gadget : HasCode, HasBonus
+            {
+                public base: int32;
+                func HasCode.Code(this&) -> int32 { return this->base; }
+                func HasBonus.Bonus(this&) -> int32 { return this->base; }
+            }
+            public func RunDyn() -> int32
+            {
+                let g = new Gadget { base = 7 };
+                let dynRef: (HasCode + HasBonus)& = &g;
+                let a = dynRef.Code();
+                let b = dynRef.Bonus();
+                let _ = a;
+                return b;
+            }
+            """;
+        var comp = MahoCompiler.CompileSource(src, "DynMulti.mh", options: new CompilationOptions { ModuleName = "DynMulti" });
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(x => $"{x.Code}: {x.Message}")));
+        var module = Lowerer.Lower(comp, EishoEmitOptions.AotJit);
+        Assert.NotNull(module);
     }
 }

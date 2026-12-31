@@ -590,7 +590,14 @@ internal sealed partial class ExpressionResolutionPass
             if (current.SpecialType is PointerSemanticType p)
                 return TypeRef.Pointer(Replace(p.ElementType), p.IsMutable);
             if (current.SpecialType is DynSemanticType d)
-                return TypeRef.Dyn(Replace(d.TargetType), d.IsExplicitDyn);
+                return d.ComposedTypes.Count > 0 || d.NegativeBounds.Count > 0 || d.AssociatedBindings.Count > 0
+                    ? TypeRef.Dyn(
+                        Replace(d.TargetType),
+                        d.ComposedTypes.Select(Replace).ToList(),
+                        d.NegativeBounds.Select(Replace).ToList(),
+                        d.AssociatedBindings.Select(b => new AssociatedTypeBinding(b.Name, Replace(b.Type))).ToList(),
+                        d.IsExplicitDyn)
+                    : TypeRef.Dyn(Replace(d.TargetType), d.IsExplicitDyn);
             if (current.SpecialType is AliasSemanticType a)
                 return TypeRef.Alias(Replace(a.TargetType), a.IsMutable, lifetime: a.Lifetime, isUnsafe: a.IsUnsafe, isRValue: a.IsRValue);
 

@@ -499,6 +499,14 @@ internal sealed class OwnershipLowerer
         }
     }
 
+    private bool ImplementsPureDeref(TypeRef type)
+    {
+        if (!context.DiscoveredIntrinsics.TryGet(KnownIntrinsics.PureDeref, out var pureH))
+            return false;
+        var solver = new Inference.TraitSolver(context);
+        return solver.ProvePositive(type, pureH) == Inference.TraitSolveStatus.Satisfied;
+    }
+
     /// <summary>Returns all <see cref="LocalVariableSymbol"/> instances bound to <paramref name="declaration"/> in O(1).</summary>
     private IReadOnlyList<LocalVariableSymbol> GetDeclaredLocals(VariableDeclaration declaration)
     {
@@ -1254,6 +1262,11 @@ internal sealed class OwnershipLowerer
                 }
             }
         }
+        else if (context.ResolvedTree.TryGetReference(assignment.LhsExpression, out var lhsH) &&
+                 context.GetSymbol(lhsH) is GlobalVariableSymbol globalTarget)
+        {
+            Emit(OwnershipStatementKind.Assign, new Place(globalTarget), assignment.LhsExpression.GetSpan() ?? default, assignment.GetSource(), origin: assignment);
+        }
     }
 
     /// <summary>
@@ -1267,6 +1280,12 @@ internal sealed class OwnershipLowerer
     private void LowerCall(CallExpression call, Scope scope)
     {
         IReadOnlyList<ParameterSymbol> parameters = GetCallParameters(call);
+        Place? twoPhaseRecvPlace = null;
+        Place? twoPhaseOwner = null;
+        TextSpan twoPhaseSpan = default;
+        SourceText? twoPhaseSource = null;
+        SyntaxNode? twoPhaseOrigin = null;
+
         if (context.ResolvedTree.TryGetReference(call, out var callOpHandle) &&
             context.GetSymbol(callOpHandle) is FunctionSymbol callOpMethod &&
             callOpMethod.Parameters.Count > 0 &&
@@ -1300,7 +1319,25 @@ internal sealed class OwnershipLowerer
                     else if (recvParam.ReceiverKind is ReceiverKind.Reference or ReceiverKind.MutReference or ReceiverKind.Alias or ReceiverKind.MutAlias or ReceiverKind.ManagedReference or ReceiverKind.MutManagedReference)
                     {
                         bool isMut = recvParam.ReceiverKind is ReceiverKind.MutReference or ReceiverKind.MutAlias or ReceiverKind.MutManagedReference;
-                        EmitEphemeralBorrow(member.Expression, member, isMut, scope);
+                        if (isMut && call.Arguments.Count > 0 && TryGetPlace(member.Expression, scope, out var tpPlace))
+                        {
+                            // Two-phase borrow: reserve mutably before evaluating arguments (allowing shared reads),
+                            // then activate exclusively at call entry.
+                            var resolvedTp = ResolveKnownReferent(tpPlace);
+                            twoPhaseSpan = member.GetSpan() ?? call.GetSpan() ?? default;
+                            twoPhaseSource = member.GetSource();
+                            twoPhaseOrigin = member;
+                            var owner = CreateTemporaryPlace(member, context.GetRequiredExpressionType(member.Expression), scope);
+                            Emit(OwnershipStatementKind.StorageLive, owner, twoPhaseSpan, twoPhaseSource, origin: member);
+                            Emit(OwnershipStatementKind.Assign, owner, twoPhaseSpan, twoPhaseSource, origin: member);
+                            Emit(OwnershipStatementKind.Borrow, resolvedTp, twoPhaseSpan, twoPhaseSource, borrowKind: BorrowKind.Reserved, loanOwner: owner.Root, origin: member);
+                            twoPhaseRecvPlace = resolvedTp;
+                            twoPhaseOwner = owner;
+                        }
+                        else
+                        {
+                            EmitEphemeralBorrow(member.Expression, member, isMut, scope);
+                        }
                     }
                     else
                     {
@@ -1337,6 +1374,13 @@ internal sealed class OwnershipLowerer
         }
 
         LowerCallArguments(call.Arguments, parameters, scope, callTempOwners);
+
+        if (twoPhaseOwner is { } tpOwner && twoPhaseRecvPlace is { } tpActivate)
+        {
+            Emit(OwnershipStatementKind.Use, tpOwner, twoPhaseSpan, twoPhaseSource, useKind: OwnershipUseKind.Read, origin: twoPhaseOrigin);
+            Emit(OwnershipStatementKind.StorageDead, tpOwner, twoPhaseSpan, twoPhaseSource, origin: twoPhaseOrigin);
+            Emit(OwnershipStatementKind.Borrow, tpActivate, twoPhaseSpan, twoPhaseSource, borrowKind: BorrowKind.Mutable, origin: twoPhaseOrigin);
+        }
     }
 
     /// <summary>
@@ -2102,8 +2146,17 @@ internal sealed class OwnershipLowerer
                 return true;
 
             case IndexExpression index when TryGetPlace(index.Expression, scope, out var indexed):
-                place = indexed.ProjectIndex();
+            {
+                int constIdx = -1;
+                if (index.Arguments.Count == 1)
+                {
+                    var folded = Passes.ConstantFoldingPass.Evaluate(index.Arguments[0], context);
+                    if (folded.Kind == ConstantValueKind.Int && folded.AsInt >= 0 && folded.AsInt <= int.MaxValue)
+                        constIdx = (int)folded.AsInt;
+                }
+                place = indexed.ProjectIndex(constIdx);
                 return true;
+            }
 
             case GenericIndexExpression genIdx when TryGetPlace(genIdx.Expression, scope, out var genIndexed):
                 place = genIndexed.ProjectIndex();
@@ -2119,16 +2172,21 @@ internal sealed class OwnershipLowerer
                 return true;
 
             case UnaryExpression unary when unary.OperatorToken.Kind == TokenKind.Asterisk:
+            {
                 // A raw pointer dereference deliberately crosses the safe lifetime boundary.
                 // Do not manufacture a tracked place from it; unsafe code owns that risk.
-                if (TypeRef.UnwrapDyn(context.GetRequiredExpressionType(unary.Operand)).SpecialType is PointerSemanticType)
+                var opType = TypeRef.UnwrapDyn(context.GetRequiredExpressionType(unary.Operand));
+                if (opType.SpecialType is PointerSemanticType)
                     break;
                 if (TryGetPlace(unary.Operand, scope, out var pointer))
                 {
-                    place = pointer.Dereference();
+                    bool isBuiltIn = opType.SpecialType is ReferenceSemanticType or AliasSemanticType or ManagedReferenceSemanticType;
+                    bool isPureDeref = isBuiltIn || ImplementsPureDeref(opType);
+                    place = pointer.Dereference(isCustomDeref: !isPureDeref);
                     return true;
                 }
                 break;
+            }
 
             default:
                 break;

@@ -512,19 +512,6 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 {
                     CheckCallableUnsafeOnly(unaryOpSym, unary.OperatorToken.Span, isAssignmentLhs: false, isOperator: true);
                 }
-                else if (unary.OperatorToken.Kind == TokenKind.Asterisk &&
-                         context.GetExpressionType(unary.Operand)?.SpecialType is PointerSemanticType)
-                {
-                    // Built-in pointer dereference fallback when no explicit Deref operator overload was bound
-                    if (unsafeDepth == 0)
-                    {
-                        context.Diagnostics.ReportUnsafeOnlyRequiresUnsafeContext(
-                            unary.OperatorToken.Span,
-                            "operator",
-                            "dereference '*'",
-                            unary.GetSource() ?? currentSource);
-                    }
-                }
 
                 CheckExpression(unary.Operand, isAssignmentLhs: false);
                 break;
@@ -684,7 +671,19 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
             case MatchExpression matchExpr:
                 CheckExpression(matchExpr.Expression, isAssignmentLhs: false);
                 foreach (var arm in matchExpr.Arms)
+                {
+                    if (arm.GuardExpression is not null)
+                        CheckExpression(arm.GuardExpression, isAssignmentLhs: false);
                     CheckExpression(arm.Expression, isAssignmentLhs: false);
+                }
+                break;
+
+            case AwaitExpression awaitExpr:
+                CheckExpression(awaitExpr.Operand, isAssignmentLhs: false);
+                break;
+
+            case ExtensionQualifiedExpression extQual:
+                CheckExpression(extQual.Target, isAssignmentLhs: false);
                 break;
 
             case TryExpression tryExpr:
@@ -776,8 +775,14 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
                 break;
 
             case VariantCreationExpression variantExpr:
+                CheckExpression(variantExpr.Target, isAssignmentLhs: false);
                 foreach (var entry in variantExpr.Initializer.Expressions)
                     CheckExpression(entry is AssignmentExpression a ? a.RhsExpression : entry, isAssignmentLhs: false);
+                break;
+
+            case MultiTermExpression multiTerm:
+                foreach (var term in multiTerm.Terms)
+                    CheckExpression(term, isAssignmentLhs: false);
                 break;
 
             case NamedArgumentExpression namedArg:

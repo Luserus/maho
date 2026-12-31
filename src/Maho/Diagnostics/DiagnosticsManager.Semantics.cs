@@ -1275,6 +1275,15 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, "invalid module attribute", source)
             .Report();
 
+    /// <summary> Reports invalid placement for a <c>[field: ...]</c> attribute. </summary>
+    public void ReportFieldAttributePlacement(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0168", message, span, source)
+            .WithPrimaryLabel(span, "invalid field attribute target", source)
+            .Report();
+
     /// <summary> Reports invalid usage or argument on <c>[CallingConvention(...)]</c>. </summary>
     public void ReportInvalidCallingConvention(
         TextSpan span,
@@ -1313,6 +1322,62 @@ internal sealed partial class DiagnosticsManager
         builder.Report();
     }
 
+    /// <summary> Reports an invalid polarity modifier (<c>?</c> or <c>!</c>) applied to a non-trait type or invalid position. </summary>
+    public void ReportInvalidPolarityBound(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0631", message, span, source)
+            .WithPrimaryLabel(span, "invalid polarity bound", source)
+            .Report();
+
+    /// <summary> Reports contradictory polarity bounds on the same generic parameter or base clause (e.g. <c>Sized</c> and <c>!Sized</c>). </summary>
+    public void ReportContradictoryPolarityBounds(
+        TextSpan span,
+        string message,
+        SourceText? source = null) =>
+        BuildError("MH0632", message, span, source)
+            .WithPrimaryLabel(span, "contradictory trait bounds", source)
+            .Report();
+
+    /// <summary> Reports an infinite / cyclic type inferred during local type unification (occurs check failure). </summary>
+    public void ReportInfiniteType(
+        TextSpan span,
+        string name,
+        string typeDisplay,
+        SourceText? source = null) =>
+        BuildError("MH0633", $"infinite type inferred for '{name}': '{typeDisplay}' contains itself", span, source)
+            .WithPrimaryLabel(span, "cyclic type inference", source)
+            .Report();
+
+    /// <summary> Reports that recursive trait solving exceeded the deterministic depth limit. </summary>
+    public void ReportTraitSolverRecursionLimit(
+        TextSpan span,
+        string goalDescription,
+        SourceText? source = null) =>
+        BuildError("MH0634", $"trait solver recursion limit exceeded while evaluating '{goalDescription}'", span, source)
+            .WithPrimaryLabel(span, "recursive trait obligation", source)
+            .Report();
+
+    /// <summary> Reports a cyclic associated type projection (e.g. <c>alias A = self.B; alias B = self.A;</c>). </summary>
+    public void ReportCyclicAssociatedType(
+        TextSpan span,
+        string assocName,
+        SourceText? source = null) =>
+        BuildError("MH0635", $"cyclic associated type definition involving '{assocName}'", span, source)
+            .WithPrimaryLabel(span, "cyclic associated type projection", source)
+            .Report();
+
+    /// <summary> Reports a trait that is not object-safe when used as a dynamic trait object (<c>Trait&amp;</c>, <c>Box&lt;Trait&gt;</c>). </summary>
+    public void ReportTraitNotObjectSafe(
+        TextSpan span,
+        string traitName,
+        string reason,
+        SourceText? source = null) =>
+        BuildError("MH0636", $"trait '{traitName}' cannot be made into a trait object: {reason}", span, source)
+            .WithPrimaryLabel(span, "trait is not object-safe", source)
+            .Report();
+
     /// <summary> Reports unreachable or dead code after an unconditional control transfer. </summary>
     public void ReportUnreachableCode(TextSpan span, SourceText? source = null) =>
         BuildWarning("MH3004", "unreachable code detected", span, source)
@@ -1346,6 +1411,94 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(redundantSpan, $"can be simplified to '{simplifiedName}'", source)
             .WithHelp($"simplify to '{simplifiedName}'")
             .WithSuggestion($"simplify to '{simplifiedName}'", redundantSpan, string.Empty, source)
+            .Report();
+
+    /// <summary> Reports <c>await</c> or <c>for await</c> used outside an <c>async</c> function or method. </summary>
+    public void ReportAwaitOutsideAsync(TextSpan span, string construct, SourceText? source = null) =>
+        BuildError("MH0650", $"'{construct}' may only be used inside an 'async' function or method", span, source)
+            .WithPrimaryLabel(span, $"'{construct}' requires an enclosing 'async' callable", source).Report();
+
+    /// <summary> Reports <c>await</c> applied to a type that does not implement <c>Future</c>. </summary>
+    public void ReportAwaitRequiresFuture(TextSpan span, string typeName, SourceText? source = null) =>
+        BuildError("MH0651", $"cannot 'await' expression of type '{typeName}' because it does not implement 'Future'", span, source)
+            .WithPrimaryLabel(span, $"type '{typeName}' does not implement 'Future'", source).Report();
+
+    /// <summary> Reports <c>for await</c> applied to a type that does not implement <c>AsyncIterator</c>. </summary>
+    public void ReportForAwaitRequiresAsyncIterator(TextSpan span, string typeName, SourceText? source = null) =>
+        BuildError("MH0652", $"cannot 'for await' over type '{typeName}' because it does not implement 'AsyncIterator'", span, source)
+            .WithPrimaryLabel(span, $"type '{typeName}' does not implement 'AsyncIterator'", source).Report();
+
+    /// <summary> Reports <c>ob.&lt;extension ...&gt;</c> without a trailing <c>.Member</c> or <c>.&lt;Trait&gt;</c> access. </summary>
+    public void ReportDanglingExtensionQualification(TextSpan span, SourceText? source = null) =>
+        BuildError("MH0653", "extension qualification '<extension ...>' must be followed by '.Member' or '.<Trait>.Member'", span, source)
+            .WithPrimaryLabel(span, "expected trailing '.Member' or '.<Trait>.Member'", source).Report();
+
+    /// <summary> Reports a selective <c>using extension Ns for Type;</c> import matching no visible extensions. </summary>
+    public void ReportSelectiveExtensionImportEmpty(TextSpan span, string nsName, string targetName, SourceText? source = null) =>
+        BuildError("MH0654", $"no visible extensions for '{targetName}' were found in namespace '{nsName}'", span, source)
+            .WithPrimaryLabel(span, $"no extensions for '{targetName}' in '{nsName}'", source).Report();
+
+    /// <summary> Reports mismatched variable bindings across alternatives of an <c>or</c> pattern. </summary>
+    public void ReportOrPatternBindingMismatch(TextSpan span, string detail, SourceText? source = null) =>
+        BuildError("MH0643", detail, span, source).WithPrimaryLabel(span, "incompatible 'or' pattern bindings", source).Report();
+
+    /// <summary> Reports a variable binding inside a <c>not</c> pattern. </summary>
+    public void ReportNotPatternBindingDisallowed(TextSpan span, string name, SourceText? source = null) =>
+        BuildError("MH0644", $"variable binding '{name}' is not allowed inside a 'not' pattern", span, source)
+            .WithPrimaryLabel(span, "remove binding from negated pattern", source).Report();
+
+    /// <summary> Reports a duplicate variable binding inside an <c>and</c> pattern. </summary>
+    public void ReportAndPatternDuplicateBinding(TextSpan span, string name, SourceText? source = null) =>
+        BuildError("MH0645", $"variable '{name}' is bound more than once in an 'and' pattern", span, source)
+            .WithPrimaryLabel(span, "duplicate binding in 'and' pattern", source).Report();
+
+    /// <summary> Reports an invalid or empty range pattern. </summary>
+    public void ReportInvalidRangePattern(TextSpan span, string detail, SourceText? source = null) =>
+        BuildError("MH0646", detail, span, source).WithPrimaryLabel(span, "invalid range pattern", source).Report();
+
+    /// <summary> Reports an invalid rest/slice/tuple pattern (multiple <c>...</c> or length mismatch). </summary>
+    public void ReportInvalidRestOrSlicePattern(TextSpan span, string detail, SourceText? source = null) =>
+        BuildError("MH0647", detail, span, source).WithPrimaryLabel(span, "invalid slice/tuple pattern", source).Report();
+
+    /// <summary> Reports a duplicate variant name with conflicting types in a named structural union. </summary>
+    public void ReportDuplicateNamedUnionVariant(TextSpan span, string name, SourceText? source = null) =>
+        BuildError("MH0648", $"structural union declares variant '{name}' more than once with conflicting types", span, source)
+            .WithPrimaryLabel(span, $"conflicting variant '{name}'", source).Report();
+
+    /// <summary> Reports a drop-check (<c>dropck</c>) violation where a value with a custom destructor may observe an already-dropped borrow. </summary>
+    public void ReportDropCheckViolation(TextSpan span, string droppedName, string borrowedName, SourceText? source = null) =>
+        BuildError("MH0640", $"cannot drop '{droppedName}' because its destructor may access borrowed value '{borrowedName}' which has already been dropped", span, source)
+            .WithPrimaryLabel(span, $"'{borrowedName}' does not live long enough for destructor of '{droppedName}'", source)
+            .Report();
+
+    /// <summary> Reports <c>[MayDangle]</c> used on a symbol without the required <c>unsafe</c> modifier. </summary>
+    public void ReportMayDangleRequiresUnsafe(TextSpan span, string symbolName, SourceText? source = null) =>
+        BuildError("MH0641", $"attribute '[MayDangle]' on '{symbolName}' requires the 'unsafe' modifier on the annotated declaration", span, source)
+            .WithPrimaryLabel(span, "missing 'unsafe' modifier for '[MayDangle]'", source)
+            .Report();
+
+    /// <summary> Reports a non-<c>'static</c> local borrow escaping into global or static storage. </summary>
+    public void ReportBorrowEscapesGlobal(TextSpan span, string localName, string globalName, SourceText? source = null) =>
+        BuildError("MH0642", $"borrowed local value '{localName}' cannot escape into global/static storage '{globalName}'", span, source)
+            .WithPrimaryLabel(span, $"'{localName}' does not have 'static lifetime", source)
+            .Report();
+
+    /// <summary> Reports a region/lifetime constraint failure detected by the origin-aware region solver. </summary>
+    public void ReportRegionOutlivesError(TextSpan span, string detail, SourceText? source = null) =>
+        BuildError("MH0638", detail, span, source)
+            .WithPrimaryLabel(span, "borrowed value does not live long enough", source)
+            .Report();
+
+    /// <summary> Reports a higher-ranked lifetime (<c>for&lt;'a&gt;</c>) placeholder leak error. </summary>
+    public void ReportHigherRankedLifetimeLeak(TextSpan span, string detail, SourceText? source = null) =>
+        BuildError("MH0639", detail, span, source)
+            .WithPrimaryLabel(span, "higher-ranked lifetime cannot escape its binder", source)
+            .Report();
+
+    /// <summary> Reports an unsatisfied <c>where A is B</c> associated-type equality constraint at an instantiation site. </summary>
+    public void ReportTypeEqualityConstraintViolated(TextSpan span, string leftType, string rightType, SourceText? source = null) =>
+        BuildError("MH0637", $"type equality constraint '{leftType} is {rightType}' is not satisfied", span, source)
+            .WithPrimaryLabel(span, $"'{leftType}' is not equal to '{rightType}'", source)
             .Report();
 
     /// <summary> Reports an unnecessary <c>using</c> directive that is unused, duplicated, or already covered by an enclosing namespace (Hint severity). </summary>

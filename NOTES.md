@@ -40,23 +40,6 @@ Currently, `GlobalAllocator` (`Samples/TestStd/src/Memory/GlobalAllocator.mh`) d
   - Support linker-script, `-nostdlib`, and `-ffreestanding` flags in `Miryo`.
 - **Direct stack allocation (`StackAlloc`):** Lower call-site `alloca <T>, i64 %count` returning a slice/pointer in `LlvmFunctionEmitter.cs`. Guard dynamic `alloca` inside loops with `@llvm.stacksave`/`@llvm.stackrestore` (and prefer fixed-size stack arrays on small kernel stacks).
 
-## Selective Extension Imports / Direct Qualified Extension Calls
-
-Currently, calling an extension method in Maho requires importing the entire namespace with `using <Namespace>;`, which pulls in unrelated symbols and offers no escape hatch when only a single extension is needed.
-
-### Todo (compiler frontend)
-- Support selective extension import (e.g. importing a single extension or target type's extension set without importing the whole namespace), and/or
-- Support direct qualified invocation of extension members without a `using` directive (so domain-specific extensions in `Std.Text`, `Std.IO`, etc. can be called explicitly without polluting scope).
-- Keep inherent primitive extensions in the target type's namespace (e.g. `namespace Std;`), and domain-specific extensions in their category namespace (`Std.Text`, `Std.IO`, `Std.Net`).
-
-## Yielding Generators Inside `try`/`catch`/`finally`
-
-Currently, `yield` / `yield break` inside `try`, `catch`, or `finally` blocks emits a lowering error (`EI0005`), because suspending out of an active exception-handling region requires state-aware unwinding/cleanup transitions.
-
-### Todo
-- Track active exception-handling region IDs alongside generator suspension states in `GeneratorLowerer.cs`.
-- Synthesize cleanup edges on early `Drop` and exception propagation so `finally` blocks execute on suspend-abort and `catch` blocks stay isolated per state range.
-
 ## LLVM IR Layout & Optimization Pass (Enums, Sum Types, ABI)
 
 Single-payload scalar enums (including `Optional<T>` for `i1`, `i8`, `i16`, `i32`, `i64`, `float`, `double`, `ptr`) now lower to typed `{ i32, T }` via `TargetLayoutEngine.MakeTaggedPayloadLayout` with direct `insertvalue` in `AggVariant` and alignment-aware payload offsets (`4` vs `8`), enabling LLVM `SROA`/`ScalarEvolution` to fold simple iterator loops (e.g. `0..10000` sum folded to constant `49995000` and ASCII digits under `-O3`).
@@ -104,51 +87,17 @@ During the C# frontend optimization pass, converting `Token` directly into an in
   - Retained symbol/metadata table arena (`TableId` + row index, matching the existing `SymbolHandle`/`EishoCodec` relational design) evicted per project.
 - Keep `SourceText` strictly UTF-8 eager byte buffers with byte-offset `TextSpan`s and flat per-file trivia arrays.
 
-## Remaining Features (Lifetimes & Trait Solving)
+## Architectural Design Note: No Global Orphan Rule
 
-### Lifetimes & Borrow Checking
-- **Region-inference / constraint solver (NLL / Polonius-style):** Replace declared-only `LifetimeOutlives` DFS with per-program-point region variables, `outlives` constraints propagated across assignments/control flow/loops, and fixed-point minimal region solving.
-- **Lifetime subtyping & variance on `TypeRef`:** Enforce lifetime-position variance (covariant `&'a T` / `T`, invariant `&'a mut T`, contravariant function parameters) to prevent smuggling shorter lifetimes through invariant containers (e.g. `&mut &'static T`).
-- **Higher-ranked trait/function bounds (HRTBs / `for<'a>`):** Represent universally quantified lifetimes in function types and trait bounds.
-- **Two-phase borrows, nested reborrow stacks & finer disjointness:** Support `vec.Push(vec.Len())`-style two-phase mutable borrows, nested reborrows (`&mut *r` temporarily freezing `r`), and element-disjoint slice splitting where practical.
-- **Implied bounds from well-formedness:** Automatically infer `T : 'a` / `'a : 'b` from signature types like `struct Foo<'a, T : 'a>` without repeating bounds in every `where` clause.
-- **Full `T : 'a` / drop-check (`dropck`) reasoning:** Verify destructors cannot observe borrowed fields already dropped earlier in the same scope/graph (plus an opt-out like `#[may_dangle]` if needed).
-- **Escape tracking across arbitrary aggregates, collections, `dyn` & indirect calls:** Extend beyond direct `Return`/`Throw`, `ReferentMap`, and known-callee parameter→return linkage.
-- **`async` / generator self-referential borrow verification:** Validate borrows held across suspension points (`yield` / `await`) across generated state-machine states.
-
-### Trait Solving & Generic Constraints
-- **Intentional design — NO global orphan rule:** Maho allows multiple modules to independently implement traits/extensions for foreign types because callers can disambiguate via `Module::` scoped extension member invocation (and separate `private` extensions remain allowed within a module). Keep conflict detection per-module / ambiguity-driven at lookup time rather than adding a global orphan rule. *(Check non-handle target types like tuples/slices/pointers in `ValidateModuleConformanceUniqueness` if stricter intra-module checking is desired.)*
-- **Goal-directed / backtracking trait solver (with cycle handling):** Move beyond direct forward lookup in `CheckGenericConstraint` to support inductive/coinductive cycle handling, backtracking across conditional blanket impls, and deferred obligations while type variables are still unknown.
-- **Multi-hop conditional blanket-impl solving & overlap detection:** Prove arbitrarily nested `where` chains (`impl<T : A> B for T`, `impl<T : B> C for T`, ...) and diagnose overlapping non-private blanket impls within a module.
-- **Negative impls & structural auto traits:** Support explicit opt-outs (e.g. `!Send`) and compiler-synthesized recursive marker traits propagated through fields.
-- **Full generic associated types (GATs) & higher-ranked projection bounds:** Support lending-iterator-style `type Item<'a> where Self : 'a;` and `for<'a> I.Item<'a> : Display`.
-- **Associated-type projection equality / canonicalization:** Unify nested/generic projections (`T.Item == U.Item`, `<<T as A>::B as C>::D`) inside generic bodies during inference.
-- **Type-inference ↔ trait-bound feedback loop:** Allow trait-impl selection to constrain and infer unknown type variables via a shared unification table.
-- **Full `dyn Trait` object-safety & upcasting integration:** Enforce object-safety rules and associated-type-constrained trait objects (`dyn Iterator<Item = i32>`) uniformly through the solver.
-
-### Lazy `let x;` Type Inference (Deferred Type Slots)
-Currently, unannotated uninitialized declarations (`let x;`) are rejected with `MH2008` (`ReportCannotInferType`). Do **not** implement this by naively collapsing on the first assignment, because that makes literal typing and control flow order-dependent (e.g. `let x; x = 10; Foo(x)` where `Foo` expects `UInt64`, conflicting `if`/`else` branches, or `let r = &x;` before assignment).
-
-When adding deferred local inference later:
-- **Allocate a per-body inference variable (`?T_i`)** when `let x;` has no type annotation and no initializer (keeping `MH2008` or switching to an unused-local warning only after constraint solving is wired).
-- **Collect constraints across the whole callable body** before collapsing:
-  - Assignments (`x = expr`) constrain `?T_i` with the RHS type (retaining uncollapsed literal kinds rather than forcing `Int32` early).
-  - Typed uses (`Foo(x)`, `return x`, binary/cast contexts, `let y: U = x`) push expected-type constraints onto `?T_i`.
-  - Unify across branches (`if`/`else`, `match`, loops) so conflicting concrete types report a clear mismatch instead of depending on statement order.
-- **Solve & finalize at the end of `ExpressionResolutionPass` (per body):**
-  - Substitute the unified concrete type back into `LocalVariableSymbol.Type` and all recorded `ResolvedTree` expression entries referencing `x`.
-  - If `?T_i` is constrained only by literal kinds, collapse using the normal literal-defaulting rules (`Int` → `Int32`, `Float` → `Float64`, etc.).
-  - If `?T_i` has **no** constraints (completely unused `let x;`), either keep `MH2008` or emit an unused-local warning and skip storage allocation.
-  - Because resolution finishes with concrete `TypeRef`s on every local, `LifetimeAnalysisPass`, `Ownership`, and `IlLowerer` require no changes.
+Maho intentionally has **no global orphan rule**: multiple modules may independently implement traits/extensions for foreign types because callers can disambiguate via `Module::` / `ob.<extension Ns>.Member` scoped extension invocation (and separate `private` extensions remain allowed within a module). Keep conflict detection per-module / ambiguity-driven at lookup time rather than adding a global orphan rule. *(Check non-handle target types like tuples/slices/pointers in `ValidateModuleConformanceUniqueness` if stricter intra-module checking is desired.)*
 
 ## Production-Grade Gaps (Remaining Roadmap)
 
-*(Cross-references already detailed above: Package Manager, Self-Hosted General-Purpose Allocator, Bare-Metal / Freestanding, Selective Extension Imports, `yield` in `try`/`catch`/`finally`, Enum/Sum-Type ABI & `sret`, Lifetimes & Trait Solving, and Lazy `let x;`.)*
+*(Cross-references already detailed above: Package Manager, Self-Hosted General-Purpose Allocator, Bare-Metal / Freestanding, and Enum/Sum-Type ABI & `sret`.)*
 
-### Language & Type System
-- **Richer pattern matching:** Add match guards (`Some(x) if x > 0 =>`), or-patterns (`A | B =>`), range patterns (`'a'..='z' =>`), slice patterns (`[head, ..tail] =>`), and nested tuple/rest patterns (`(a, ..)`).
-- **Const generics / compile-time evaluation maturity:** Full parity across `const` functions, array lengths, and generic specialization diagnostics.
-- **`async`/`await`:** Language-level async state machines and executor/runtime integration.
+### Language & Runtime
+- **`async`/`await` runtime & coroutine state machines:** Frontend semantics (`Future`, `AsyncIterator`, `for await`) and inline polling lowering are implemented; remaining work is heap/frame-based non-blocking coroutine state-machine lowering (plus suspension-state borrow verification) and an executor/runtime.
+- **Collection spread fast-paths:** Currently designed around `Iterable`/`Iterator`; optional `SizeHint`/`CopyTo` fast-paths can be added later in stdlib/lowering.
 
 ### Codegen, ABI & Low-Level Systems
 - **Debug info (DWARF / PDB):** Emit `DISubprogram`, `DIFile`, `DILocation`, and `!dbg` metadata in `src/Eil2LlvmIr/` so `--debug` builds step and inspect locals in `gdb`/`lldb`.

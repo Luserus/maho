@@ -210,13 +210,15 @@ internal sealed partial class Parser
         return attributes;
     }
 
-    /// <summary> Parses one bracketed attribute list with an optional <c>module:</c> target specifier. </summary>
+    /// <summary> Parses one bracketed attribute list with an optional <c>module:</c> or <c>field:</c> target specifier. </summary>
     private AttributeListSyntax ParseAttributeList()
     {
         Token openBracket = Consume();
         Token? targetToken = null;
         Token? colonToken = null;
-        if (CurrentToken.Kind is TokenKind.Identifier && CurrentToken.Matches("module"u8) && Peek().Kind is TokenKind.Colon)
+        if (CurrentToken.Kind is TokenKind.Identifier &&
+            (CurrentToken.Matches("module"u8) || CurrentToken.Matches("field"u8)) &&
+            Peek().Kind is TokenKind.Colon)
         {
             targetToken = Consume();
             colonToken = Consume();
@@ -274,6 +276,33 @@ internal sealed partial class Parser
                 visibilityModifier = Consume();
             }
 
+            Token? unsafeModifier = null;
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Unsafe)
+            {
+                unsafeModifier = Consume();
+            }
+
+            Token? polarityToken = null;
+            var polarity = EishoCodec.TraitBoundPolarity.Positive;
+            if (CurrentToken.Kind is TokenKind.ExclamationMark or TokenKind.QuestionMark)
+            {
+                polarityToken = Consume();
+                polarity = polarityToken.Kind == TokenKind.ExclamationMark
+                    ? EishoCodec.TraitBoundPolarity.Negative
+                    : EishoCodec.TraitBoundPolarity.Relaxed;
+
+                while (CurrentToken.Kind is TokenKind.ExclamationMark or TokenKind.QuestionMark)
+                {
+                    var dup = Consume();
+                    diagnostics.ReportUnexpectedToken(dup.Span, GetTokenDisplay(dup), dup.Source);
+                }
+
+                if (polarity == EishoCodec.TraitBoundPolarity.Relaxed)
+                {
+                    diagnostics.ReportUnexpectedToken(polarityToken.Span, GetTokenDisplay(polarityToken), polarityToken.Source);
+                }
+            }
+
             if (CurrentToken.Kind is not TokenKind.Identifier)
             {
                 diagnostics.ReportExpectedIdentifier(CurrentToken.Span, GetTokenDisplay(CurrentToken), "for the type");
@@ -281,7 +310,7 @@ internal sealed partial class Parser
             }
 
             TypeSyntax type = ParseTypeSyntax();
-            nodesAndSeparators.Add(new BaseTypeItemSyntax(visibilityModifier, type));
+            nodesAndSeparators.Add(new BaseTypeItemSyntax(visibilityModifier, type, polarityToken, polarity, unsafeModifier));
 
             if (CurrentToken.Kind is TokenKind.Comma)
                 nodesAndSeparators.Add(Consume());
@@ -294,13 +323,21 @@ internal sealed partial class Parser
         return new TypeBaseClause(colon, baseTypes);
     }
 
-    /// <summary> Parses a <c>where T : ...</c> type/lifetime constraint clause or a single <c>where N >= 0</c> value constraint clause. </summary>
+    /// <summary> Parses a <c>where T : ...</c> type/lifetime constraint clause, a <c>where A.Item is B.Item</c> type-equality clause, or a <c>where N >= 0</c> value constraint clause. </summary>
     private TypeConstraintClause ParseTypeConstraintClause()
     {
         var whereKeyword = Consume();
 
         if (CurrentToken.Kind is not TokenKind.Lifetime && TokenAt(current + 1).Kind is not TokenKind.Colon)
         {
+            if (IsTopLevelTypeEqualityClause())
+            {
+                var left = ParseTypeSyntax();
+                var isKw = Consume();
+                var right = ParseTypeSyntax();
+                return new TypeConstraintClause(whereKeyword, null, null, new SeparatedSyntaxList<TypeConstraint>([new TypeEqualityConstraint(left, isKw, right)]));
+            }
+
             var expr = ParseExpression();
             return new TypeConstraintClause(whereKeyword, null, null, new SeparatedSyntaxList<TypeConstraint>([new ValueConstraint(expr)]));
         }
@@ -330,11 +367,58 @@ internal sealed partial class Parser
         return new TypeConstraintClause(whereKeyword, type, colon, typeConstraints);
     }
 
-    /// <summary> Parses a single lifetime or type constraint item within a <c>where</c> clause. </summary>
-    private TypeConstraint ParseTypeConstraint() =>
-        CurrentToken.Kind is TokenKind.Lifetime
-            ? new LifetimeConstraint(Consume())
-            : new TypeTypeConstraint(ParseTypeSyntax());
+    /// <summary>Returns true if the current <c>where</c> clause has a top-level <c>Type is Type</c> equality constraint.</summary>
+    private bool IsTopLevelTypeEqualityClause()
+    {
+        int i = current;
+        int paren = 0;
+        int bracket = 0;
+        while (true)
+        {
+            var tok = TokenAt(i);
+            if (tok.Kind is TokenKind.EndToken or TokenKind.Semicolon or TokenKind.LeftBrace or TokenKind.Equals or TokenKind.EqualsGreaterThan or TokenKind.Comma)
+                return false;
+            if (tok.MatchingKind is MatchingKeywordKind.Where)
+                return false;
+            if (tok.Kind is TokenKind.LeftParen) { paren++; i++; continue; }
+            if (tok.Kind is TokenKind.RightParen) { if (paren > 0) paren--; i++; continue; }
+            if (tok.Kind is TokenKind.LeftBracket) { bracket++; i++; continue; }
+            if (tok.Kind is TokenKind.RightBracket) { if (bracket > 0) bracket--; i++; continue; }
+            if (paren == 0 && bracket == 0)
+            {
+                if (tok.Kind is TokenKind.EqualsEquals or TokenKind.ExclamationEquals or TokenKind.LessThanEquals or TokenKind.GreaterThanEquals)
+                    return false;
+                if (tok.MatchingKind is MatchingKeywordKind.Is)
+                    return i > current;
+            }
+            i++;
+        }
+    }
+
+    /// <summary> Parses a single lifetime or type constraint item (with optional <c>?</c> or <c>!</c> polarity) within a <c>where</c> clause. </summary>
+    private TypeConstraint ParseTypeConstraint()
+    {
+        if (CurrentToken.Kind is TokenKind.Lifetime)
+            return new LifetimeConstraint(Consume());
+
+        Token? polarityToken = null;
+        var polarity = EishoCodec.TraitBoundPolarity.Positive;
+        if (CurrentToken.Kind is TokenKind.QuestionMark or TokenKind.ExclamationMark)
+        {
+            polarityToken = Consume();
+            polarity = polarityToken.Kind == TokenKind.QuestionMark
+                ? EishoCodec.TraitBoundPolarity.Relaxed
+                : EishoCodec.TraitBoundPolarity.Negative;
+
+            while (CurrentToken.Kind is TokenKind.QuestionMark or TokenKind.ExclamationMark)
+            {
+                var dup = Consume();
+                diagnostics.ReportUnexpectedToken(dup.Span, GetTokenDisplay(dup), dup.Source);
+            }
+        }
+
+        return new TypeTypeConstraint(ParseTypeSyntax(), polarityToken, polarity);
+    }
 
     /// <summary> Parses a constructor <c>: BaseType(args)</c> base initializer clause. </summary>
     private BaseInitializerClause ParseBaseInitializerClause()
@@ -1710,6 +1794,24 @@ internal sealed partial class Parser
     /// <summary> Parses a core type syntax without prefix or postfix type modifiers. </summary>
     private TypeSyntax ParseUnmodifiedType()
     {
+        if (CurrentToken.MatchingKind is MatchingKeywordKind.For && Peek().Kind is TokenKind.LessThanSign)
+        {
+            var forKw = Consume();
+            var lt = Consume();
+            var items = new List<SyntaxNode>();
+            while (CurrentToken.Kind is TokenKind.Lifetime)
+            {
+                items.Add(new LifetimeTypeSyntax(Consume()));
+                if (CurrentToken.Kind is TokenKind.Comma)
+                    items.Add(Consume());
+                else
+                    break;
+            }
+            var gt = ExpectToken(TokenKind.GreaterThanSign, "'>'", "to close higher-ranked lifetime binder");
+            var inner = ParseTypeSyntax();
+            return new ForallLifetimeTypeSyntax(forKw, lt, new SeparatedSyntaxList<LifetimeTypeSyntax>(items), gt, inner);
+        }
+
         if (CurrentToken.MatchingKind is MatchingKeywordKind.Const && IsLiteralTypeKeyword(Peek().MatchingKind))
         {
             var constKw = Consume();
@@ -1798,14 +1900,53 @@ internal sealed partial class Parser
 
         var firstType = ParseTypeSyntax();
 
-        if (firstName is null && CurrentToken.Kind is TokenKind.VerticalBar)
+        if (firstName is null && CurrentToken.Kind is TokenKind.Plus)
         {
+            var additional = new List<AdditionalTraitBound>();
+            while (CurrentToken.Kind is TokenKind.Plus)
+            {
+                var plusTok = Consume();
+                Token? polTok = null;
+                var pol = EishoCodec.TraitBoundPolarity.Positive;
+                if (CurrentToken.Kind is TokenKind.ExclamationMark or TokenKind.QuestionMark)
+                {
+                    polTok = Consume();
+                    pol = polTok.Kind == TokenKind.ExclamationMark
+                        ? EishoCodec.TraitBoundPolarity.Negative
+                        : EishoCodec.TraitBoundPolarity.Relaxed;
+
+                    if (pol == EishoCodec.TraitBoundPolarity.Relaxed)
+                        diagnostics.ReportUnexpectedToken(polTok.Span, GetTokenDisplay(polTok), polTok.Source);
+                }
+
+                var nextType = ParseTypeSyntax();
+                additional.Add(new AdditionalTraitBound(plusTok, polTok, pol, nextType));
+            }
+
+            var combCloseParen = ExpectToken(TokenKind.RightParen, "')'", "to close the trait combination type");
+            return new TraitCombinationType(openParen, firstType, additional, combCloseParen);
+        }
+
+        if (CurrentToken.Kind is TokenKind.VerticalBar)
+        {
+            var namedElements = new List<UnionTypeElement> { new(firstName, firstColon, firstType) };
             nodesAndSeparators.Add(firstType);
             nodesAndSeparators.Add(Consume());
 
             while (CurrentToken.Kind is not TokenKind.RightParen and not TokenKind.EndToken)
             {
+                Token? elemName = null;
+                Token? elemColon = null;
+                if (CurrentToken.Kind is TokenKind.Identifier &&
+                    CanBeDeclaredIdentifier(CurrentToken.MatchingKind) &&
+                    Peek().Kind is TokenKind.Colon &&
+                    !LooksLikeColonColonAt(1))
+                {
+                    elemName = Consume();
+                    elemColon = Consume();
+                }
                 var nextType = ParseTypeSyntax();
+                namedElements.Add(new UnionTypeElement(elemName, elemColon, nextType));
                 nodesAndSeparators.Add(nextType);
 
                 if (CurrentToken.Kind is TokenKind.VerticalBar)
@@ -1815,7 +1956,12 @@ internal sealed partial class Parser
             }
 
             var closeParen = ExpectToken(TokenKind.RightParen, "')'", "to close the union type");
-            return new UnionType(openParen, new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators), closeParen);
+            bool hasAnyName = false;
+            for (int i = 0; i < namedElements.Count; i++)
+            {
+                if (namedElements[i].Name is not null) { hasAnyName = true; break; }
+            }
+            return new UnionType(openParen, new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators), closeParen, hasAnyName ? namedElements : null);
         }
 
         if (firstName is null && CurrentToken.MatchingKind is MatchingKeywordKind.As)

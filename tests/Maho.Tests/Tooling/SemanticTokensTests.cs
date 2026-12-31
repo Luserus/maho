@@ -8,7 +8,7 @@ namespace Maho.Tests;
 public sealed class SemanticTokensTests
 {
     private static string GetIntegrationDemoProjectPath() =>
-        TestWorkspaceHelper.GetFile("IntegrationDemo", "IntegrationDemo.mhpr");
+        TestWorkspaceHelper.GetFile("IntegrationDemo", "IntegrationDemo.mrpr");
 
     private static Compilation CompileIntegrationDemo()
     {

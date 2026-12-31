@@ -161,7 +161,7 @@ public sealed class ManagedAndClassHierarchyTests
         try
         {
             string mhFile = Path.Combine(tempDir, "Program.mh");
-            string projFile = Path.Combine(tempDir, "App.mhpr");
+            string projFile = Path.Combine(tempDir, "App.mrpr");
             File.WriteAllText(mhFile, CompilerTestBed.FullPrelude + "\npublic class A {}\npublic func Main() -> () { let a = new A(); }\n");
             File.WriteAllText(projFile, """
                 Name: "App";
@@ -193,12 +193,23 @@ public sealed class ManagedAndClassHierarchyTests
             .Replace("[IntrinsicType(\"Unmanaged\")]\npublic trait Unmanaged : Layout;", "")
             .Replace("[IntrinsicType(\"Object\")]\npublic unsealed class Object;", "")
             .Replace("[IntrinsicType(\"Class\")]\npublic unsealed class Class : Object;", "")
+            .Replace("public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Class\n{\n    [IntrinsicFunction(\"Class.New()\")]\n    func ManagedNew.New() -> T;\n\n    [IntrinsicFunction(\"Class.DefaultInit()\")]\n    func ManagedConstructor.Init(ref mut this) -> ();\n}", "")
+            .Replace("public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized\n{\n    [IntrinsicFunction(\"Class.New()\")]\n    func ManagedNew.New() -> T;\n\n    [IntrinsicFunction(\"Class.DefaultInit()\")]\n    func ManagedConstructor.Init(ref mut this) -> ();\n}", "")
+            .Replace("public managed struct ManagedReference<T> : ManagedArrow<ref T>, ManagedDeref<ref T> where T : Object", "public managed struct ManagedReference<T> where T : ?Sized, ?Managed")
+            .Replace("public managed struct MutManagedReference<T> : ManagedArrow<ref mut T>, ManagedDeref<ref mut T> where T : Object", "public managed struct MutManagedReference<T> where T : ?Sized, ?Managed")
+            .Replace("[IntrinsicFunction(\"ManagedReference.Deref()\")]\n    func ManagedDeref.Deref(ref this) -> ref T;", "")
+            .Replace("[IntrinsicFunction(\"ManagedReference.Arrow()\")]\n    func ManagedArrow.Arrow(ref this) -> ref T;", "")
+            .Replace("[IntrinsicFunction(\"MutableManagedReference.Deref()\")]\n    func ManagedDeref.Deref(ref this) -> ref mut T;", "")
+            .Replace("[IntrinsicFunction(\"MutableManagedReference.Arrow()\")]\n    func ManagedArrow.Arrow(ref this) -> ref mut T;", "")
             .Replace("public struct Struct : Object, AddressOf<self&>, AddressOfMut<self mut&>", "public struct Struct")
             .Replace("public struct Struct : Object;", "public struct Struct;")
-            .Replace("where T : Layout, Struct, Unmanaged", "where T : Layout, Struct")
+            .Replace("where T : Struct, !Managed, Sized", "where T : Struct, ?Managed, Sized")
+            .Replace("where T : ?Sized, !Managed", "where T : ?Sized")
             .Replace("where T : Struct, Unmanaged", "where T : Struct")
-            .Replace("where T : Layout, Unmanaged", "where T : Layout")
-            .Replace("where T : Object", "where T : Layout");
+            .Replace("where TReturn : ?Managed", "where TReturn : Sized")
+            .Replace("where T : ?Managed", "where T : ?Sized")
+            .Replace("where T : Object", "where T : ?Sized")
+            .Replace(", ?Managed", "");
 
         var okUnmanaged = Compilation.FromSource(minimalPrelude + """
             public struct Plain { public x: int32; }
@@ -458,7 +469,7 @@ public sealed class ManagedAndClassHierarchyTests
                 b.Mutate();
             }
             """);
-        Assert.Contains(mutErr.Diagnostics, d => d.Code == "MH2038" && d.Labels.Any(l => l.Message?.Contains("ref this") == true));
+        Assert.Contains(mutErr.Diagnostics, d => d.Code == "MH2038" && d.Message.Contains("immutable"));
         Assert.Contains(mutErr.Diagnostics, d => d.Code == "MH2038" && d.Message.Contains("ref mut this"));
 
         // Invalid managed operator placements / signatures report MH0560
@@ -535,17 +546,17 @@ public sealed class ManagedAndClassHierarchyTests
                 let r: T& = &v;
             }
 
-            public func UnmanagedStructT<T>(mut v: T) -> () where T : Struct, Unmanaged
+            public func UnmanagedStructT<T>(mut v: T) -> () where T : Struct, !Managed
             {
                 let r: T& = &v;
             }
 
-            public func CategoryStructOnly<T>(mut v: T) -> () where T : Struct
+            public func CategoryStructOnly<T>(mut v: T) -> () where T : Struct, ?Managed
             {
                 let r = &v;
             }
 
-            public func CategoryStructRefType<T>(r: T&) -> () where T : Struct {}
+            public func CategoryStructRefType<T>(r: T&) -> () where T : Struct, ?Managed {}
 
             public func TestCallers() -> ()
             {

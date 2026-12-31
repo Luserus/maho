@@ -30,7 +30,7 @@ internal static class MetadataContextBuilder
 
         var options = (baseOptions ?? CompilationOptions.Default) with
         {
-            ModuleName = CompilationOptions.NormalizeModuleIdentifier(header.ModuleName),
+            ModuleName = !string.IsNullOrWhiteSpace(header.ModuleName) ? CompilationOptions.NormalizeModuleIdentifier(header.ModuleName) : null,
             AllowManaged = header.AllowManaged,
             GlobalAliases = header.GlobalAliases is not null
                 ? new Dictionary<string, string>(header.GlobalAliases, StringComparer.Ordinal)

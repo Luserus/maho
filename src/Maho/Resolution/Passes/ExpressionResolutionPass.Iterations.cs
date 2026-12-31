@@ -19,6 +19,49 @@ internal sealed partial class ExpressionResolutionPass
     {
         var forScope = context.GetSyntaxScope(forExpr, scope);
 
+        if (forExpr.IsAwait)
+        {
+            var enclosingFn = context.GetFunctionSymbol(containingFunction);
+            if (enclosingFn is null || !enclosingFn.Flags.HasFlag(FunctionFlags.Async))
+            {
+                context.Diagnostics.ReportAwaitOutsideAsync(
+                    forExpr.AwaitKeyword?.Span ?? forExpr.Keyword.Span,
+                    "for await",
+                    forExpr.GetSource());
+            }
+
+            var asyncCol = ResolveExpression(forExpr.Collection, scope, containingFunction);
+            TypeRef asyncItemType = TypeRef.Unresolved;
+            if (!asyncCol.IsError && !asyncCol.IsUnresolved &&
+                !TryExtractAsyncTraitTypeArg(asyncCol, IntrinsicTypeKind.AsyncIterator, out asyncItemType))
+            {
+                context.Diagnostics.ReportForAwaitRequiresAsyncIterator(
+                    forExpr.Collection.GetSpan() ?? forExpr.Keyword.Span,
+                    asyncCol.ToDisplayString(context),
+                    forExpr.GetSource());
+                asyncItemType = TypeRef.Error;
+            }
+            else if (asyncCol.IsError || asyncCol.IsUnresolved)
+            {
+                asyncItemType = asyncCol;
+            }
+
+            if (forExpr.Declaration is not null)
+            {
+                var loopVarName = context.GetScopedSymbolName(forExpr.Declaration.Declarator.Identifier).Last;
+                foreach (var entry in forScope.GetLocalSymbols(loopVarName))
+                {
+                    if (entry.Symbol is LocalVariableSymbol lvs)
+                    {
+                        lvs.Type = asyncItemType;
+                        break;
+                    }
+                }
+            }
+            ResolveExpression(forExpr.Body, forScope, containingFunction);
+            return voidType;
+        }
+
         // 1. Resolve the collection expression
         var colType = ResolveExpression(forExpr.Collection, scope, containingFunction);
         var unwrappedCol = colType;

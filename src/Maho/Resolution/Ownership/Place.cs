@@ -54,13 +54,13 @@ internal readonly struct Place : IEquatable<Place>
     public Place ProjectTupleElement(int elementIndex) => Append(PlaceProjection.ForTupleElement(elementIndex));
 
     /// <summary>
-    /// Extends this place with an index projection. The index expression itself is evaluated by the
-    /// lowerer before this abstract, index-value-independent projection is created.
+    /// Extends this place with an index projection. Passing a non-negative <paramref name="constantIndex"/>
+    /// enables disjointness proofs (e.g. <c>arr[0]</c> vs <c>arr[1]</c>); <c>-1</c> stays conservative.
     /// </summary>
-    public Place ProjectIndex() => Append(PlaceProjection.Index());
+    public Place ProjectIndex(int constantIndex = -1) => Append(PlaceProjection.Index(constantIndex));
 
-    /// <summary>Extends this place through a safe reference dereference.</summary>
-    public Place Dereference() => Append(PlaceProjection.Dereference());
+    /// <summary>Extends this place through a reference dereference (<paramref name="isCustomDeref"/> marks overloaded smart-pointer deref).</summary>
+    public Place Dereference(bool isCustomDeref = false) => Append(PlaceProjection.Dereference(isCustomDeref));
 
     /// <summary>Determines whether this place has the same root symbol and projection sequence as <paramref name="other"/>.</summary>
     public bool Equals(Place other)
@@ -107,7 +107,7 @@ internal readonly struct Place : IEquatable<Place>
 }
 
 /// <summary>One field, tuple element, index, or dereference step below a place root.</summary>
-internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, SymbolHandle? Field, int TupleElementIndex = -1)
+internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, SymbolHandle? Field, int TupleElementIndex = -1, int ConstantIndex = -1, bool IsCustomDeref = false)
 {
     /// <summary>Creates a field-access projection for <paramref name="field"/>.</summary>
     public static PlaceProjection ForField(SymbolHandle field) => new(PlaceProjectionKind.Field, field);
@@ -115,18 +115,18 @@ internal readonly record struct PlaceProjection(PlaceProjectionKind Kind, Symbol
     /// <summary>Creates a 0-based tuple-element projection.</summary>
     public static PlaceProjection ForTupleElement(int index) => new(PlaceProjectionKind.TupleElement, null, index);
 
-    /// <summary>Creates an abstract element-index projection.</summary>
-    public static PlaceProjection Index() => new(PlaceProjectionKind.Index, null);
+    /// <summary>Creates an element-index projection, optionally tagged with a compile-time constant index.</summary>
+    public static PlaceProjection Index(int constantIndex = -1) => new(PlaceProjectionKind.Index, null, -1, constantIndex);
 
     /// <summary>Creates a pointer or reference dereference projection.</summary>
-    public static PlaceProjection Dereference() => new(PlaceProjectionKind.Dereference, null);
+    public static PlaceProjection Dereference(bool isCustomDeref = false) => new(PlaceProjectionKind.Dereference, null, -1, -1, isCustomDeref);
 
     /// <inheritdoc />
     public override string ToString() => Kind switch
     {
         PlaceProjectionKind.Field => $".{Field}",
         PlaceProjectionKind.TupleElement => $".item{TupleElementIndex + 1}",
-        PlaceProjectionKind.Index => "[]",
+        PlaceProjectionKind.Index => ConstantIndex >= 0 ? $"[{ConstantIndex}]" : "[]",
         PlaceProjectionKind.Dereference => "*",
         _ => string.Empty
     };

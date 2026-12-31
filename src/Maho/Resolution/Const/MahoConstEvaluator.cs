@@ -1433,7 +1433,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         return ConstVal.UnitVal;
     }
 
-    /// <summary> Evaluates a <c>match</c> expression against its arms in order and returns the first matching arm's value. </summary>
+    /// <summary> Evaluates a <c>match</c> expression against its arms in order (including guards and Phase 6 patterns) and returns the first matching arm's value. </summary>
     private ConstVal EvalMatch(MatchExpression matchExpr, EvalEnv env, out FlowControl flow)
     {
         flow = FlowControl.None;
@@ -1444,19 +1444,38 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
         foreach (var arm in matchExpr.Arms)
         {
             var armScope = new EvalEnv(env);
-            if (TryBindPattern(arm.Pattern, scrutinee, armScope))
-                return EvalExpr(arm.Expression, armScope, out flow);
+            if (!TryBindPattern(arm.Pattern, scrutinee, armScope))
+                continue;
+
+            if (arm.GuardExpression is not null)
+            {
+                var guardVal = EvalExpr(arm.GuardExpression, armScope, out flow).Deref();
+                if (aborted || flow != FlowControl.None)
+                    return ConstVal.NoneVal;
+                if (guardVal.Kind != ConstValKind.Bool || !guardVal.BoolVal)
+                    continue;
+            }
+
+            return EvalExpr(arm.Expression, armScope, out flow);
         }
 
         return ConstVal.NoneVal;
     }
 
-    /// <summary> Attempts to match a value against a wildcard, variable, or literal pattern and bind variables in <paramref name="env"/>. </summary>
+    /// <summary> Attempts to match a value against any Phase 6 pattern and bind variables in <paramref name="env"/>. </summary>
     private bool TryBindPattern(PatternSyntax pattern, ConstVal value, EvalEnv env)
     {
         switch (pattern)
         {
             case WildcardPattern:
+                return true;
+
+            case RestPattern rp:
+                if (rp.Binding is not null)
+                {
+                    var h = context.ResolvedTree.TryGetReference(rp, out var rh) ? rh : default;
+                    env.SetBinding(h, rp.Binding.Name.Value, new ConstCell(value));
+                }
                 return true;
 
             case VariablePattern vp:
@@ -1466,15 +1485,115 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
                     return true;
                 }
 
+            case EnumVariantPattern ev when ev.TypeQualifier is null && ev.SubPatterns is null && ev.FieldPatterns is null:
+                {
+                    if (context.ResolvedTree.TryGetReference(ev, out var evH) && evH.Kind == SymbolKind.EnumVariant)
+                        return false;
+                    var bindH = context.ResolvedTree.TryGetReference(ev, out var vh) ? vh : default;
+                    env.SetBinding(bindH, ev.Name.ToString() ?? "", new ConstCell(value));
+                    return true;
+                }
+
             case LiteralPattern lp:
                 {
                     var pv = EvalExpr(lp.Literal, env, out _).Deref();
                     return pv.ToConstantValue().Equals(value.ToConstantValue()) && pv.Kind != ConstValKind.None;
                 }
 
+            case RangePattern rng:
+                {
+                    var lo = EvalExpr(rng.Start, env, out _).Deref();
+                    var hi = EvalExpr(rng.End, env, out _).Deref();
+                    if (lo.Kind == ConstValKind.Int && hi.Kind == ConstValKind.Int && value.Kind == ConstValKind.Int)
+                        return value.IntVal >= lo.IntVal && (rng.IsInclusive ? value.IntVal <= hi.IntVal : value.IntVal < hi.IntVal);
+                    if (lo.Kind == ConstValKind.Char && hi.Kind == ConstValKind.Char && value.Kind == ConstValKind.Char)
+                        return value.CharVal >= lo.CharVal && (rng.IsInclusive ? value.CharVal <= hi.CharVal : value.CharVal < hi.CharVal);
+                    if (lo.Kind == ConstValKind.Float && hi.Kind == ConstValKind.Float && value.Kind == ConstValKind.Float)
+                        return value.FloatVal >= lo.FloatVal && (rng.IsInclusive ? value.FloatVal <= hi.FloatVal : value.FloatVal < hi.FloatVal);
+                    return false;
+                }
+
+            case OrPattern orPat:
+                {
+                    var leftScope = new EvalEnv(env);
+                    if (TryBindPattern(orPat.Left, value, leftScope))
+                        return TryBindPattern(orPat.Left, value, env);
+                    return TryBindPattern(orPat.Right, value, env);
+                }
+
+            case AndPattern andPat:
+                return TryBindPattern(andPat.Left, value, env) &&
+                       TryBindPattern(andPat.Right, value, env);
+
+            case NotPattern notPat:
+                return !TryBindPattern(notPat.Inner, value, new EvalEnv(env));
+
+            case SlicePattern slicePat when value.Kind is ConstValKind.Array or ConstValKind.Tuple && value.Elements is { } elems:
+                return TryBindSequencePattern(slicePat.Elements, elems, env, allowSliceRest: true);
+
+            case TuplePattern tupPat when value.Kind is ConstValKind.Tuple && value.Elements is { } elems:
+                return TryBindSequencePattern(tupPat.Elements, elems, env, allowSliceRest: false);
+
             default:
                 return false;
         }
+    }
+
+    private bool TryBindSequencePattern(
+        SeparatedSyntaxList<PatternSyntax> patterns,
+        List<ConstCell> elems,
+        EvalEnv env,
+        bool allowSliceRest)
+    {
+        int restIdx = -1;
+        for (int i = 0; i < patterns.Count; i++)
+        {
+            if (patterns[i] is RestPattern)
+            {
+                if (restIdx >= 0) return false;
+                restIdx = i;
+            }
+        }
+
+        if (restIdx < 0)
+        {
+            if (elems.Count != patterns.Count) return false;
+            for (int i = 0; i < patterns.Count; i++)
+            {
+                if (!TryBindPattern(patterns[i], elems[i].Value.Deref(), env))
+                    return false;
+            }
+            return true;
+        }
+
+        int prefixLen = restIdx;
+        int suffixLen = patterns.Count - restIdx - 1;
+        if (elems.Count < prefixLen + suffixLen)
+            return false;
+
+        for (int i = 0; i < prefixLen; i++)
+        {
+            if (!TryBindPattern(patterns[i], elems[i].Value.Deref(), env))
+                return false;
+        }
+
+        if (allowSliceRest && patterns[restIdx] is RestPattern rp && rp.Binding is not null)
+        {
+            int restCount = elems.Count - prefixLen - suffixLen;
+            var sliceItems = new List<ConstCell>(restCount);
+            for (int i = 0; i < restCount; i++)
+                sliceItems.Add(elems[prefixLen + i]);
+            var h = context.ResolvedTree.TryGetReference(rp, out var rh) ? rh : default;
+            env.SetBinding(h, rp.Binding.Name.Value, new ConstCell(ConstVal.Array(sliceItems)));
+        }
+
+        for (int i = 0; i < suffixLen; i++)
+        {
+            int elemIdx = elems.Count - suffixLen + i;
+            if (!TryBindPattern(patterns[restIdx + 1 + i], elems[elemIdx].Value.Deref(), env))
+                return false;
+        }
+        return true;
     }
 
     /// <summary> Evaluates an array creation expression from an explicit element initializer or single constant size. </summary>

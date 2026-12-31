@@ -1,0 +1,10 @@
+Name: "StdDiagnostics"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "../Text",
+    "../IO"
+]
+

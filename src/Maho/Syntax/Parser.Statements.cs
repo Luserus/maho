@@ -173,7 +173,7 @@ internal sealed partial class Parser
     /// <returns> The local variable declaration statement node. </returns>
     private LocalVariableDeclarationStatement ParseLocalVariableDeclarationStatement(IReadOnlyList<AttributeListSyntax>? attributes = null, IReadOnlyList<Token>? modifiers = null)
     {
-        var variableDeclaration = ParseVariableDeclaration(attributes, modifiers);
+        var variableDeclaration = ParseVariableDeclaration(attributes, modifiers, requireTypeOrInitializer: false);
         var semicolon = ExpectToken(TokenKind.Semicolon, "';'", "after the local variable declaration", MissingTokenAnchor.AfterPrevious);
 
         return new LocalVariableDeclarationStatement(variableDeclaration, semicolon);

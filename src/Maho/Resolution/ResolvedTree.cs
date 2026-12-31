@@ -26,7 +26,22 @@ internal sealed class ResolvedTree
     private readonly Dictionary<IfExpression, bool> constIfBranchDecisions = [];
     private readonly Dictionary<ForExpression, IReadOnlyList<ConstantValue>> constForElements = [];
     private readonly Dictionary<ForExpression, ForLoopLoweringInfo> forLoopInfos = [];
+    private readonly Dictionary<RangePattern, (SymbolHandle GeMethod, SymbolHandle HiMethod)> rangePatternOps = [];
     private readonly Dictionary<IsExpression, IsCheckInfo> isCheckInfos = [];
+
+    /// <summary>Records resolved <c>&gt;=</c> and <c>&lt;=</c>/<c>&lt;</c> operator methods for a range pattern.</summary>
+    public void SetRangePatternOps(RangePattern rangePattern, SymbolHandle geMethod, SymbolHandle hiMethod)
+    {
+        if (IsParallel) { lock (gate) rangePatternOps[rangePattern] = (geMethod, hiMethod); return; }
+        rangePatternOps[rangePattern] = (geMethod, hiMethod);
+    }
+
+    /// <summary>Attempts to retrieve resolved <c>&gt;=</c> and <c>&lt;=</c>/<c>&lt;</c> operator methods for a range pattern.</summary>
+    public bool TryGetRangePatternOps(RangePattern rangePattern, out (SymbolHandle GeMethod, SymbolHandle HiMethod) ops)
+    {
+        if (IsParallel) { lock (gate) return rangePatternOps.TryGetValue(rangePattern, out ops); }
+        return rangePatternOps.TryGetValue(rangePattern, out ops);
+    }
 
     /// <summary>Resolved semantic and lowering info for an <c>is</c> expression.</summary>
     internal sealed record IsCheckInfo(

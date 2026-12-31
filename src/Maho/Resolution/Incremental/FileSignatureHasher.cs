@@ -39,11 +39,12 @@ internal static class FileSignatureHasher
     /// <summary>Computes the signature fingerprint and eligible callable body hashes for <paramref name="tree"/>.</summary>
     public static FileFingerprint Compute(SyntaxTree tree)
     {
+        string treePath = tree.FilePath ?? string.Empty;
         var candidates = new List<BodyCandidate>();
         var ordinals = new Dictionary<(string Container, string Name, int GenArity, int ParamCount), int>(
             new OrdinalKeyComparer());
 
-        CollectTopLevels(tree.FilePath, "", tree.Root.Members, candidates, ordinals);
+        CollectTopLevels(treePath, "", tree.Root.Members, candidates, ordinals);
 
         var source = tree.SourceText;
         var maskSpans = new List<TextSpan>(candidates.Count);
@@ -65,7 +66,7 @@ internal static class FileSignatureHasher
         maskSpans.Sort(static (a, b) => a.Start.CompareTo(b.Start));
         string signatureHash = HashMaskedSource(source, maskSpans);
 
-        return new FileFingerprint(tree.FilePath, signatureHash, callables, HasUnsafeTopLevelChange: false);
+        return new FileFingerprint(treePath, signatureHash, callables, HasUnsafeTopLevelChange: false);
     }
 
     /// <summary>Checks whether a function block body contains local declarations that alter symbol discovery or types.</summary>

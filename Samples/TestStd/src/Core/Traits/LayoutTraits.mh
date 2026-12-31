@@ -6,11 +6,5 @@ public trait Layout;
 [IntrinsicType("Sized")]
 public trait Sized : Layout;
 
-[IntrinsicType("Unsized")]
-public trait Unsized : Layout;
-
 [IntrinsicType("Managed")]
 public trait Managed : Layout;
-
-[IntrinsicType("Unmanaged")]
-public trait Unmanaged : Layout;

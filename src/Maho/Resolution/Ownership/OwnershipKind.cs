@@ -41,5 +41,7 @@ internal enum OwnershipUseKind : byte
 internal enum BorrowKind : byte
 {
     Shared,
-    Mutable
+    Mutable,
+    /// <summary>Two-phase mutable borrow reservation: blocks mutation/mutable borrows while allowing shared reads until activation.</summary>
+    Reserved
 }

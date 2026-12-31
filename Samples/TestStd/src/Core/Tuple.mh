@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Tuple")]
-public struct Tuple<TElements...>
+public struct Tuple<TElements...> : Struct
 {
     public item...: TElements...;
 }

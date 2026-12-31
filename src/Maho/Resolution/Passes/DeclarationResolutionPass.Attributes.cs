@@ -81,7 +81,7 @@ internal sealed partial class DeclarationResolutionPass
         foreach (var type in context.TypeSymbols)
             RejectMisplacedAttributes(type.Syntax?.Attributes, type.EnclosingScope, "type");
         foreach (var prop in context.PropertySymbols)
-            RejectMisplacedAttributes(prop.Syntax?.Attributes, prop.EnclosingScope, "property");
+            RejectMisplacedAttributes(prop.Syntax?.Attributes, prop.EnclosingScope, "property", allowFieldTarget: true);
         foreach (var field in context.FieldSymbols)
             RejectMisplacedAttributes(field.Syntax?.Attributes, field.EnclosingScope, "field");
         foreach (var global in context.GlobalVariableSymbols)
@@ -100,7 +100,7 @@ internal sealed partial class DeclarationResolutionPass
         }
     }
 
-    private void RejectMisplacedAttributes(IReadOnlyList<AttributeListSyntax>? lists, Scope scope, string targetKind)
+    private void RejectMisplacedAttributes(IReadOnlyList<AttributeListSyntax>? lists, Scope scope, string targetKind, bool allowFieldTarget = false)
     {
         if (lists is null || lists.Count == 0)
             return;
@@ -113,6 +113,14 @@ internal sealed partial class DeclarationResolutionPass
                 context.Diagnostics.ReportModuleAttributePlacement(
                     list.TargetToken?.Span ?? list.OpenBracket.Span,
                     "'[module: ...]' attributes can only appear at the top of a source file before declarations",
+                    list.GetSource());
+                continue;
+            }
+            if (list.IsFieldTarget && !allowFieldTarget)
+            {
+                context.Diagnostics.ReportFieldAttributePlacement(
+                    list.TargetToken?.Span ?? list.OpenBracket.Span,
+                    $"'[field: ...]' can only be applied to a property with a backing field, not a {targetKind}",
                     list.GetSource());
                 continue;
             }
@@ -163,6 +171,14 @@ internal sealed partial class DeclarationResolutionPass
                 context.Diagnostics.ReportModuleAttributePlacement(
                     list.TargetToken?.Span ?? list.OpenBracket.Span,
                     "'[module: ...]' attributes can only appear at the top of a source file before declarations",
+                    list.GetSource());
+                continue;
+            }
+            if (list.IsFieldTarget)
+            {
+                context.Diagnostics.ReportFieldAttributePlacement(
+                    list.TargetToken?.Span ?? list.OpenBracket.Span,
+                    "'[field: ...]' can only be applied to a property with a backing field, not a function or method",
                     list.GetSource());
                 continue;
             }

@@ -668,7 +668,20 @@ internal sealed partial class DeclarationResolutionPass
             }
         }
 
-        symbol.Attributes = ResolveAttributes(symbol.Syntax.Attributes, symbol.EnclosingScope);
+        List<AttributeListSyntax>? propAttrLists = null;
+        List<AttributeListSyntax>? fieldAttrLists = null;
+        for (int i = 0; i < symbol.Syntax.Attributes.Count; i++)
+        {
+            var list = symbol.Syntax.Attributes[i];
+            if (list.IsFieldTarget)
+                (fieldAttrLists ??= []).Add(list);
+            else
+                (propAttrLists ??= []).Add(list);
+        }
+
+        symbol.Attributes = propAttrLists is null
+            ? []
+            : ResolveAttributes(propAttrLists, symbol.EnclosingScope);
         symbol.Type = ResolveType(symbol.Syntax.Type, propScope);
         CheckNoAnyGenericParameterInType(symbol.Type, symbol.Syntax.Type, "as a property type");
 
@@ -709,18 +722,50 @@ internal sealed partial class DeclarationResolutionPass
                 backingSym.ExtensionAccessibility = Accessibility.Private;
                 backingSym.Flags = VariableFlags.Private | (symbol.Flags.HasFlag(FunctionFlags.Static) ? VariableFlags.Static : VariableFlags.None);
                 backingSym.Type = symbol.Type;
+                if (fieldAttrLists is not null)
+                {
+                    backingSym.Attributes = ResolveAttributes(fieldAttrLists, symbol.EnclosingScope);
+                    backingSym.BackingFieldAttributeLists = fieldAttrLists;
+                }
                 symbol.BackingField = backingHandle;
+            }
+            else if (fieldAttrLists is not null && context.GetFieldSymbol(symbol.BackingField.Value) is { } existingBacking)
+            {
+                existingBacking.Attributes = ResolveAttributes(fieldAttrLists, symbol.EnclosingScope);
+                existingBacking.BackingFieldAttributeLists = fieldAttrLists;
             }
         }
         else
         {
             symbol.HasBacking = false;
+            if (fieldAttrLists is not null)
+            {
+                foreach (var fieldList in fieldAttrLists)
+                {
+                    context.Diagnostics.ReportFieldAttributePlacement(
+                        fieldList.TargetToken?.Span ?? fieldList.OpenBracket.Span,
+                        $"'[field: ...]' can only be applied to a property with a backing field ('{symbol.Name.Text}' has no backing field)",
+                        fieldList.GetSource());
+                }
+            }
         }
 
         foreach (var accessor in symbol.Syntax.Body.Accessors)
         {
             if (accessor.Body is not FunctionEmptyBody)
                 CheckNoUnescapedFieldShadowing(accessor.Body);
+
+            for (int ai = 0; ai < accessor.Attributes.Count; ai++)
+            {
+                var accList = accessor.Attributes[ai];
+                if (accList.IsFieldTarget)
+                {
+                    context.Diagnostics.ReportFieldAttributePlacement(
+                        accList.TargetToken?.Span ?? accList.OpenBracket.Span,
+                        "'[field: ...]' must be placed on the property declaration, not on an accessor",
+                        accList.GetSource());
+                }
+            }
 
             var scope = context.GetSyntaxScope(accessor.Body, symbol.EnclosingScope);
             var attributes = ResolveAttributes(accessor.Attributes, symbol.EnclosingScope);

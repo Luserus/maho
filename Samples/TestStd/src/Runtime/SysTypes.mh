@@ -1,6 +1,8 @@
+using Std;
+
 namespace Std.Runtime;
 
-public enum SysError with UInt32
+public enum SysError with UInt32 : Equality<Bool, SysError>, Inequality<Bool, SysError>
 {
     Ok = 0,
     Unknown = 1,
@@ -18,7 +20,34 @@ public enum SysError with UInt32
     NotSupported = 13,
     IoError = 14,
     NoSpace = 15,
-    NameTooLong = 16
+    NameTooLong = 16,
+
+    func Code(this) -> UInt32 => match (this)
+    {
+        Ok => 0,
+        Unknown => 1,
+        InvalidArgument => 2,
+        InvalidHandle => 3,
+        AccessDenied => 4,
+        NotFound => 5,
+        AlreadyExists => 6,
+        BrokenPipe => 7,
+        OutOfMemory => 8,
+        WouldBlock => 9,
+        Interrupted => 10,
+        IsDirectory => 11,
+        NotDirectory => 12,
+        NotSupported => 13,
+        IoError => 14,
+        NoSpace => 15,
+        NameTooLong => 16
+    };
+
+    func Equality.Equality(this, rhs: SysError) -> Bool =>
+        this.Code() == rhs.Code();
+
+    func Inequality.Inequality(this, rhs: SysError) -> Bool =>
+        this.Code() != rhs.Code();
 }
 
 public enum StreamKind with UInt32

@@ -1321,7 +1321,8 @@ internal sealed class ConstAnalysisPass : ResolutionPass
 
         return KnownIntrinsics.IsIntegerKind(kind) ||
                KnownIntrinsics.IsFloatKind(kind) ||
-               kind is IntrinsicTypeKind.Bool or IntrinsicTypeKind.Char or IntrinsicTypeKind.Str;
+               kind is IntrinsicTypeKind.Bool or IntrinsicTypeKind.Char or IntrinsicTypeKind.Str
+                    or IntrinsicTypeKind.Reference or IntrinsicTypeKind.MutableReference or IntrinsicTypeKind.Struct;
     }
 
     /// <summary>Returns <see langword="true"/> if <paramref name="prop"/> is a built-in compile-time-evaluable length property.</summary>

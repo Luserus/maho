@@ -12,6 +12,7 @@ internal sealed class ExtensionSymbol : Symbol
     public SymbolHandle? TargetTypeHandle { get; internal set; }
     public IReadOnlyList<SymbolHandle> GenericParameters { get; internal set; }
     public List<TypeRef> BaseTraits { get; internal set; }
+    public List<TypeRef> NegativeBases { get; internal set; }
     public List<SymbolHandle> Methods { get; } = [];
     public List<SymbolHandle> Properties { get; } = [];
     public Scope Scope { get; }
@@ -33,6 +34,7 @@ internal sealed class ExtensionSymbol : Symbol
         Syntax = syntax;
         GenericParameters = [];
         BaseTraits = [];
+        NegativeBases = [];
     }
 }
 

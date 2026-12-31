@@ -1,9 +1,12 @@
-Name: "Std.Text"
+Name: "StdNet"
 OutputType: lib
 ImplicitTopLevel: false
 References: [
     "../Core",
     "../Runtime",
     "../Memory",
-    "../Collections"
+    "../Collections",
+    "../Text",
+    "../IO"
 ]
+

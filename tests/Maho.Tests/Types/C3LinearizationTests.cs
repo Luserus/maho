@@ -13,8 +13,8 @@ public sealed class C3LinearizationTests
             public trait Layout;
             [IntrinsicType("Sized")]
             public trait Sized : Layout;
-            [IntrinsicType("Unsized")]
-            public trait Unsized : Layout;
+            [IntrinsicType("Managed")]
+            public trait Managed : Layout;
 
             intrinsic attribute IntrinsicType(name: Str&);
 
@@ -29,10 +29,10 @@ public sealed class C3LinearizationTests
             public struct Slice<T, D : int = 1>;
 
             [IntrinsicType("Metadata")]
-            public struct Metadata<T> where T : Layout;
+            public struct Metadata<T> where T : ?Sized, ?Managed;
 
             [IntrinsicType("Reference")]
-            public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
 
             [IntrinsicType("Str")]
             public struct Str { data: uint8[]; }

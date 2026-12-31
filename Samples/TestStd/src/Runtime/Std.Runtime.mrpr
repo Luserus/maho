@@ -1,7 +1,7 @@
-Name: "Std.Math"
+Name: "StdRuntime"
 OutputType: lib
 ImplicitTopLevel: false
 References: [
-    "../Core"
+    "../Core",
+    "./Platform"
 ]
-

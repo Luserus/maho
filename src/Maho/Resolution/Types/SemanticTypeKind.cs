@@ -23,5 +23,6 @@ internal enum SemanticTypeKind : byte
     Lifetime,
     PackIndex,
     Self,
-    Projection
+    Projection,
+    Forall
 }

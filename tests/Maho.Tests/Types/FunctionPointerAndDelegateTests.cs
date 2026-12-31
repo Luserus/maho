@@ -10,8 +10,8 @@ public sealed class FunctionPointerAndDelegateTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
 
@@ -39,10 +39,10 @@ public sealed class FunctionPointerAndDelegateTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -55,7 +55,7 @@ public sealed class FunctionPointerAndDelegateTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -183,14 +183,14 @@ public sealed class FunctionPointerAndDelegateTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Int32")] public struct int32;
@@ -311,15 +311,15 @@ public sealed class FunctionPointerAndDelegateTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Struct")] public struct Struct;
@@ -341,15 +341,15 @@ public sealed class FunctionPointerAndDelegateTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Struct")]
@@ -371,15 +371,15 @@ public sealed class FunctionPointerAndDelegateTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
 
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Int8")] public struct int8;
             [IntrinsicType("Int64")] public struct int64;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
-            [IntrinsicType("Reference")] public struct Reference<T> where T : Layout { raw: nuint; metadata: Metadata<T>; }
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
+            [IntrinsicType("Reference")] public struct Reference<T> where T : ?Sized, !Managed { raw: nuint; metadata: Metadata<T>; }
             [IntrinsicType("Str")] public struct Str { data: uint8[]; }
             [IntrinsicType("NUInt")] public struct nuint;
             [IntrinsicType("Int32")] public struct int32;

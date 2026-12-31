@@ -28,10 +28,10 @@
         "id": "maho-project",
         "aliases": [
           "Maho Project",
-          "mhpr"
+          "mrpr"
         ],
         "extensions": [
-          ".mhpr",
+          ".mrpr",
           ".mrws"
         ],
         "configuration": "./language-configuration.json"
@@ -45,8 +45,8 @@
       },
       {
         "language": "maho-project",
-        "scopeName": "source.mhpr",
-        "path": "./syntaxes/mhpr.tmLanguage.json"
+        "scopeName": "source.mrpr",
+        "path": "./syntaxes/mrpr.tmLanguage.json"
       }
     ],
     "semanticTokenTypes": [

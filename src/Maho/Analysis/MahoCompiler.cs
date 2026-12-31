@@ -7,7 +7,7 @@ namespace Maho;
 
 /// <summary>
 /// Unified compiler entrypoint and orchestration engine for Maho.
-/// Supports single source compilation, multi-file batch compilation, domain-specific project files (.mhpr),
+/// Supports single source compilation, multi-file batch compilation, domain-specific project files
 /// interactive REPL sessions, and compilation querying.
 /// </summary>
 public static class MahoCompiler
@@ -41,11 +41,11 @@ public static class MahoCompiler
     /// Compiles an in-memory source string and returns a <see cref="Compilation"/>.
     /// </summary>
     /// <param name="source">The in-memory Maho source code.</param>
-    /// <param name="filePath">The virtual or physical source file path.</param>
+    /// <param name="filePath">Optional virtual or physical source file path.</param>
     /// <param name="options">Optional compilation configuration options.</param>
     /// <param name="cachedCompilation">Optional previously resolved compilation to reuse unchanged AST and semantics.</param>
     /// <returns>An immutable <see cref="Compilation"/> instance.</returns>
-    public static Compilation CompileSource(string source, string filePath = "source.mh", CompilationOptions? options = null, Compilation? cachedCompilation = null) =>
+    public static Compilation CompileSource(string source, string? filePath = null, CompilationOptions? options = null, Compilation? cachedCompilation = null) =>
         Compilation.FromSource(source, filePath, options, cachedCompilation: cachedCompilation);
 
     /// <summary>

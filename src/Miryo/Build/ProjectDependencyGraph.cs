@@ -23,7 +23,7 @@ public sealed class ProjectDependencyGraph
 
     /// <summary>
     /// Builds the dependency graph for <paramref name="projects"/>, optionally loading out-of-workspace
-    /// referenced <c>.mhpr</c> projects from disk, validates acyclicity, and computes topological tiers.
+    /// referenced <c>.mrpr</c> projects from disk, validates acyclicity, and computes topological tiers.
     /// </summary>
     public ProjectDependencyGraph(IEnumerable<MahoProject> projects, bool resolveExternalReferences = false)
     {
@@ -65,7 +65,7 @@ public sealed class ProjectDependencyGraph
 
     /// <summary>
     /// Builds a complete dependency graph rooted at a single project by recursively loading
-    /// all referenced <c>.mhpr</c> dependencies on disk, validating acyclicity, and computing tiers.
+    /// all referenced <c>.mrpr</c> dependencies on disk, validating acyclicity, and computing tiers.
     /// </summary>
     public static ProjectDependencyGraph BuildFromRoot(MahoProject rootProject)
     {
@@ -97,7 +97,7 @@ public sealed class ProjectDependencyGraph
         return new ProjectDependencyGraph(loaded.Values, resolveExternalReferences: false);
     }
 
-    /// <summary> Recursively loads referenced <c>.mhpr</c> files outside the initial workspace project list when present on disk. </summary>
+    /// <summary> Recursively loads referenced <c>.mrpr</c> files outside the initial workspace project list when present on disk. </summary>
     private void ExpandExternalDependencies(List<MahoProject> all)
     {
         var queue = new Queue<MahoProject>(all);

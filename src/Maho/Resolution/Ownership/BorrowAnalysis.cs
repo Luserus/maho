@@ -19,13 +19,15 @@ internal sealed class BorrowAnalysis
     private readonly Dictionary<OwnershipBlock, HashSet<Loan>> outgoing = [];
     private readonly Dictionary<OwnershipBlock, HashSet<Symbol>> liveIn = [];
     private readonly Dictionary<OwnershipBlock, HashSet<Symbol>> liveOut = [];
+    private readonly HashSet<(int BlockId, Symbol Owner)>? deadOnFallthrough;
     private HashSet<Symbol>?[][] liveAfter = [];
 
     /// <summary>Initializes borrow exclusivity analysis for a lowered ownership body.</summary>
-    public BorrowAnalysis(ResolutionContext context, OwnershipBody body)
+    public BorrowAnalysis(ResolutionContext context, OwnershipBody body, HashSet<(int BlockId, Symbol Owner)>? deadOnFallthrough = null)
     {
         this.context = context;
         this.body = body;
+        this.deadOnFallthrough = deadOnFallthrough;
     }
 
     /// <summary>
@@ -95,7 +97,14 @@ internal sealed class BorrowAnalysis
     {
         var result = new HashSet<Loan>();
         foreach (var predecessor in block.Predecessors)
-            result.UnionWith(Get(outgoing, predecessor));
+        {
+            foreach (var loan in Get(outgoing, predecessor))
+            {
+                if (deadOnFallthrough is not null && deadOnFallthrough.Contains((block.Id, loan.Owner)))
+                    continue;
+                result.Add(loan);
+            }
+        }
         return result;
     }
 
@@ -155,9 +164,11 @@ internal sealed class BorrowAnalysis
                     {
                         if (!Overlaps(loan.Referent, statement.Place))
                             continue;
-                        bool conflicts = kind == BorrowKind.Mutable || loan.Kind == BorrowKind.Mutable;
+                        bool conflicts = kind == BorrowKind.Mutable ||
+                            loan.Kind == BorrowKind.Mutable ||
+                            (kind == BorrowKind.Reserved && loan.Kind == BorrowKind.Reserved);
                         if (conflicts)
-                            ReportConflict(statement, loan, kind == BorrowKind.Mutable ? "mutably borrow" : "borrow");
+                            ReportConflict(statement, loan, kind == BorrowKind.Shared ? "borrow" : "mutably borrow");
                     }
                 }
 
@@ -324,6 +335,16 @@ internal sealed class BorrowAnalysis
             {
                 if (pLeft.TupleElementIndex != pRight.TupleElementIndex)
                     return false; // Distinct tuple slots do not overlap!
+            }
+            else if (pLeft.Kind == PlaceProjectionKind.Index && pRight.Kind == PlaceProjectionKind.Index)
+            {
+                if (pLeft.ConstantIndex >= 0 && pRight.ConstantIndex >= 0 && pLeft.ConstantIndex != pRight.ConstantIndex)
+                    return false; // Distinct constant array indices do not overlap!
+            }
+            else if (pLeft.Kind == PlaceProjectionKind.Dereference && pRight.Kind == PlaceProjectionKind.Dereference)
+            {
+                if (pLeft.IsCustomDeref || pRight.IsCustomDeref)
+                    return true; // Non-PureDeref custom deref aliases the entire smart pointer!
             }
             else if (pLeft.Kind != pRight.Kind)
             {

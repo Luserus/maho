@@ -88,6 +88,43 @@ internal sealed class BorrowEscapeAnalysis
                 ReportEscapingReferents(thrown, referents, "enclosing function (via throw)");
         }
 
+        // 3.5. Safe borrows of automatic locals cannot escape into global/static storage
+        for (int bi = 0; bi < body.Blocks.Count; bi++)
+        {
+            var stmts = body.Blocks[bi].Statements;
+            for (int si = 0; si < stmts.Count; si++)
+            {
+                var stmt = stmts[si];
+                if (stmt.Kind == OwnershipStatementKind.Borrow &&
+                    stmt.LoanOwner is GlobalVariableSymbol globalOwner &&
+                    stmt.Place.Root is LocalVariableSymbol localEsc)
+                {
+                    context.Diagnostics.ReportBorrowEscapesGlobal(
+                        stmt.Span,
+                        localEsc.Name.Text,
+                        globalOwner.Name.Text,
+                        stmt.Source);
+                }
+                else if (stmt.Kind == OwnershipStatementKind.Assign &&
+                         stmt.Place.Root is GlobalVariableSymbol globalSym &&
+                         stmt.Origin is AssignmentExpression assignExpr &&
+                         TryFindReferents(assignExpr.RhsExpression, out var globalRefs))
+                {
+                    for (int ri = 0; ri < globalRefs.Count; ri++)
+                    {
+                        if (globalRefs[ri].Root is LocalVariableSymbol localEsc2)
+                        {
+                            context.Diagnostics.ReportBorrowEscapesGlobal(
+                                stmt.Span,
+                                localEsc2.Name.Text,
+                                globalSym.Name.Text,
+                                stmt.Source);
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Verify explicit lifetime constraints ('static / 'a : 'b) at call sites and assignments
         VerifyExplicitLifetimeConstraintsInBody();
     }

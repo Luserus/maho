@@ -402,7 +402,7 @@ public sealed class LlvmFunctionEmitter
                 for (int i = 1; i < inst.Operands.Length; i++)
                     extraArgs.Add(EvalOperand(ir, hdr, inst.Operands[i], slotInfo, slotType, ssaValues, nextTemp));
                 var retTy = ResolveTraitMethodReturnType(inst.Token, inst.Slot);
-                EmitDynCallCore(ir, hdr, inst.Dst, fatVal, fatTy, inst.Slot, extraArgs, retTy, slotInfo, slotType, ssaValues, nextTemp);
+                EmitDynCallCore(ir, hdr, inst.Dst, fatVal, fatTy, inst.Token, inst.Slot, extraArgs, retTy, slotInfo, slotType, ssaValues, nextTemp);
                 return false;
             }
 
@@ -1434,7 +1434,9 @@ public sealed class LlvmFunctionEmitter
                     if (!evaluated.Type.IsZst && evaluated.Type.Align > payloadAlign)
                         payloadAlign = evaluated.Type.Align;
                 }
-                var vTy = TargetLayoutEngine.MakeTaggedBufferLayout(tagTy, payloadBytes, payloadAlign);
+                var vTy = inst.Operands.Length == 1 && payload is { Type.IsZst: false } singlePay
+                    ? TargetLayoutEngine.MakeTaggedPayloadLayout(singlePay.Type, tagTy)
+                    : TargetLayoutEngine.MakeTaggedBufferLayout(tagTy, payloadBytes, payloadAlign);
                 if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
                     (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0) &&
                     slotType.TryGetValue(inst.Dst.VarIndex, out var knownDstTy) &&
@@ -1980,7 +1982,7 @@ public sealed class LlvmFunctionEmitter
                     var tLayout = new TargetLayoutEngine(layout.Target, rf.Module, graph);
                     var tSig = tLayout.ResolveFuncSignature(rf.FuncRow);
                     var restArgs = args.GetRange(1, args.Count - 1);
-                    EmitDynCallCore(ir, hdr, inst.Dst, args[0].Value, args[0].Type, slot, restArgs, tSig.ReturnType, slotInfo, slotType, ssaValues, nextTemp);
+                    EmitDynCallCore(ir, hdr, inst.Dst, args[0].Value, args[0].Type, rf.Row.Owner, slot, restArgs, tSig.ReturnType, slotInfo, slotType, ssaValues, nextTemp);
                     return false;
                 }
             }
@@ -2202,6 +2204,27 @@ public sealed class LlvmFunctionEmitter
                 {
                     elemTy = aet;
                     isSlice = false;
+                }
+                else if (slotType.TryGetValue(place.VarIndex, out var arrSt) && arrSt.LlvmType.StartsWith('[') && arrSt.LlvmType.EndsWith(']'))
+                {
+                    int xPos = arrSt.LlvmType.IndexOf(" x ", StringComparison.Ordinal);
+                    if (xPos > 1)
+                    {
+                        string inner = arrSt.LlvmType[(xPos + 3)..^1].Trim();
+                        elemTy = inner switch
+                        {
+                            "i1" => new LlvmTypeInfo("i1", 1, 1),
+                            "i8" => new LlvmTypeInfo("i8", 1, 1),
+                            "i16" => new LlvmTypeInfo("i16", 2, 2, IsSigned: true),
+                            "i32" => new LlvmTypeInfo("i32", 4, 4, IsSigned: true),
+                            "i64" => new LlvmTypeInfo("i64", 8, 8, IsSigned: true),
+                            "float" => new LlvmTypeInfo("float", 4, 4),
+                            "double" => new LlvmTypeInfo("double", 8, 8),
+                            "ptr" => layout.PtrType,
+                            _ => null
+                        };
+                        isSlice = false;
+                    }
                 }
             }
             return;
@@ -2915,9 +2938,19 @@ public sealed class LlvmFunctionEmitter
                 }
                 case EilPlaceProjKind.TupleElem:
                 {
-                    string next = nextTemp();
-                    ir.Line($"{next} = getelementptr inbounds i8, ptr {addr}, i64 {proj.Index * (uint)layout.Target.PointerBytes}");
-                    addr = next;
+                    if (projIdx == 0 &&
+                        place.RootKind == EilPlaceRootKind.Var &&
+                        slotType.TryGetValue(place.VarIndex, out var tupTy) &&
+                        tupTy.LlvmType.StartsWith("{ ") && tupTy.LlvmType.EndsWith(" }"))
+                    {
+                        string next = nextTemp();
+                        ir.Line($"{next} = getelementptr inbounds {tupTy.LlvmType}, ptr {addr}, i32 0, i32 {proj.Index}");
+                        addr = next;
+                        break;
+                    }
+                    string nextFallback = nextTemp();
+                    ir.Line($"{nextFallback} = getelementptr inbounds i8, ptr {addr}, i64 {proj.Index * (uint)layout.Target.PointerBytes}");
+                    addr = nextFallback;
                     break;
                 }
                 case EilPlaceProjKind.Index:
@@ -3631,6 +3664,7 @@ public sealed class LlvmFunctionEmitter
         EilPlace dst,
         string fatVal,
         LlvmTypeInfo fatTy,
+        MetaToken traitTok,
         int slot,
         List<(string Value, LlvmTypeInfo Type)> extraArgs,
         LlvmTypeInfo retTy,
@@ -3649,6 +3683,26 @@ public sealed class LlvmFunctionEmitter
         string vtPtr = nextTemp();
         ir.Line($"{dataPtr} = extractvalue {layout.DynType.LlvmType} {loadedFat}, 0");
         ir.Line($"{vtPtr} = extractvalue {layout.DynType.LlvmType} {loadedFat}, 1");
+
+        // Resolve secondary trait vtable dynamically for multi-bound trait objects `(A + B)&`.
+        if (vtables is not null && vtables.HasTraitMap && !traitTok.IsNull)
+        {
+            ulong targetTraitId = vtables.GetTypeId(module, traitTok);
+            if (targetTraitId != 0)
+            {
+                string tiPtr = nextTemp();
+                string actualId = nextTemp();
+                string foundVt = nextTemp();
+                string hasFound = nextTemp();
+                string selVt = nextTemp();
+                ir.Line($"{tiPtr} = load ptr, ptr {vtPtr}, align {layout.Target.PointerBytes}");
+                ir.Line($"{actualId} = load i64, ptr {tiPtr}, align 8");
+                ir.Line($"{foundVt} = call ptr @__eisho_rt_find_trait(i64 {actualId}, i64 {unchecked((long)targetTraitId)})");
+                ir.Line($"{hasFound} = icmp ne ptr {foundVt}, null");
+                ir.Line($"{selVt} = select i1 {hasFound}, ptr {foundVt}, ptr {vtPtr}");
+                vtPtr = selVt;
+            }
+        }
 
         // Apply vtable header data_offset (+0x10 on 64-bit) to recover true object start.
         string offPtr = nextTemp();
@@ -4182,20 +4236,24 @@ public sealed class LlvmFunctionEmitter
                 }
                 else if (inst.OpCode == EilOpCode.AggVariant && inst.Dst.RootKind == EilPlaceRootKind.Var)
                 {
+                    LlvmTypeInfo? singlePay = null;
                     int payloadBytes = 8;
                     int payloadAlign = 1;
-                    if (inst.Operands.Length > 0 &&
-                        inst.Operands[0].Kind != EilOperandKind.Const &&
-                        inst.Operands[0].Place.RootKind == EilPlaceRootKind.Var &&
-                        slotType.TryGetValue(inst.Operands[0].Place.VarIndex, out var payTy) &&
-                        !payTy.IsZst)
+                    if (inst.Operands.Length > 0 && inst.Operands[0].Kind != EilOperandKind.Const)
                     {
-                        if (payTy.Size > payloadBytes)
-                            payloadBytes = payTy.Size;
-                        if (payTy.Align > payloadAlign)
-                            payloadAlign = payTy.Align;
+                        var payTy = ResolvePlaceType(inst.Operands[0].Place, slotType);
+                        if (!payTy.IsZst)
+                        {
+                            singlePay = payTy;
+                            if (payTy.Size > payloadBytes)
+                                payloadBytes = payTy.Size;
+                            if (payTy.Align > payloadAlign)
+                                payloadAlign = payTy.Align;
+                        }
                     }
-                    var cand = TargetLayoutEngine.MakeTaggedBufferLayout(ResolveEnumTagType(inst.Token), payloadBytes, payloadAlign);
+                    var cand = inst.Operands.Length == 1 && singlePay is { } sp
+                        ? TargetLayoutEngine.MakeTaggedPayloadLayout(sp, ResolveEnumTagType(inst.Token))
+                        : TargetLayoutEngine.MakeTaggedBufferLayout(ResolveEnumTagType(inst.Token), payloadBytes, payloadAlign);
                     if (!slotType.TryGetValue(inst.Dst.VarIndex, out var curSlotTy) ||
                         (TryParseTaggedEnum(curSlotTy, out _, out _, out bool curIsRaw, out _, out _, out _) && curIsRaw && cand.Size > curSlotTy.Size))
                     {

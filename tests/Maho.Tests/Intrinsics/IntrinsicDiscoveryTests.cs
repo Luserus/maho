@@ -12,9 +12,9 @@ public sealed partial class IntrinsicDiscoveryTests
 
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
 
         [IntrinsicType("Struct")]
         public struct Struct;
@@ -32,17 +32,17 @@ public sealed partial class IntrinsicDiscoveryTests
         public struct NUInt;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> where T : Layout
+        public struct Reference<T> where T : ?Sized, !Managed
         {
             address: NUInt;
             metadata: Metadata<T>;
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             address: NUInt;
             metadata: Metadata<T>;
@@ -264,7 +264,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -296,7 +296,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -326,7 +326,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -358,7 +358,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;
@@ -391,7 +391,7 @@ public sealed partial class IntrinsicDiscoveryTests
         var compilation = Compilation.FromSource("""
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             intrinsic attribute IntrinsicType(name: Str&);
             [IntrinsicType("UInt8")] public struct UInt8;
             [IntrinsicType("Int8")] public struct Int8;

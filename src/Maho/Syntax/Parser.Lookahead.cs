@@ -84,6 +84,19 @@ internal sealed partial class Parser
                 LookaheadConsume();
                 LookaheadConsume();
             }
+            else if (LookaheadCurrentToken.Kind is TokenKind.Identifier &&
+                     LookaheadCurrentToken.MatchingKind is not MatchingKeywordKind.Self &&
+                     LookaheadPeek().Kind is TokenKind.Equals)
+            {
+                LookaheadConsume();
+                LookaheadConsume();
+                var (_, boundOk, _) = LookaheadParseTypeSyntax();
+                if (!boundOk)
+                {
+                    lookaheadCurrent = saved;
+                    return (false, LookaheadResultContext.FailedParseTypeSyntax);
+                }
+            }
             else
             {
                 var (_, success, _) = LookaheadParseTypeSyntax();
@@ -551,6 +564,17 @@ internal sealed partial class Parser
                 nodesAndSeparators.Add(new LifetimeTypeSyntax(LookaheadConsume()));
             else if (LookaheadCurrentToken.Kind is TokenKind.Identifier &&
                      LookaheadCurrentToken.MatchingKind is not MatchingKeywordKind.Self &&
+                     LookaheadPeek().Kind is TokenKind.Equals)
+            {
+                var name = LookaheadConsume();
+                var eq = LookaheadConsume();
+                var (boundType, bOk, _) = LookaheadParseTypeSyntax();
+                if (!bOk)
+                    return (new SeparatedSyntaxList<TypeSyntax>(nodesAndSeparators), false);
+                nodesAndSeparators.Add(new AssociatedTypeBindingSyntax(name, eq, boundType));
+            }
+            else if (LookaheadCurrentToken.Kind is TokenKind.Identifier &&
+                     LookaheadCurrentToken.MatchingKind is not MatchingKeywordKind.Self &&
                      LookaheadPeek().Kind is TokenKind.Comma or TokenKind.GreaterThanSign)
                 nodesAndSeparators.Add(new NamedExpressionGenericArgument(new IdentifierNameExpression(LookaheadConsume())));
             else
@@ -803,6 +827,26 @@ internal sealed partial class Parser
     /// <summary> Speculatively parses a type before postfix modifiers or leading prefix modifiers are applied. </summary>
     private (TypeSyntax Type, bool Success) LookaheadParseUnmodifiedType()
     {
+        if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.For && LookaheadPeek().Kind is TokenKind.LessThanSign)
+        {
+            var forKw = LookaheadConsume();
+            var lt = LookaheadConsume();
+            var items = new List<SyntaxNode>();
+            while (LookaheadCurrentToken.Kind is TokenKind.Lifetime)
+            {
+                items.Add(new LifetimeTypeSyntax(LookaheadConsume()));
+                if (LookaheadCurrentToken.Kind is TokenKind.Comma)
+                    items.Add(LookaheadConsume());
+                else
+                    break;
+            }
+            if (LookaheadCurrentToken.Kind is not TokenKind.GreaterThanSign)
+                return (new ForallLifetimeTypeSyntax(forKw, lt, new SeparatedSyntaxList<LifetimeTypeSyntax>(items), LookaheadCurrentToken, new SimpleType(LookaheadCurrentToken)), false);
+            var gt = LookaheadConsume();
+            var (inner, innerOk, _) = LookaheadParseTypeSyntax();
+            return (new ForallLifetimeTypeSyntax(forKw, lt, new SeparatedSyntaxList<LifetimeTypeSyntax>(items), gt, inner), innerOk);
+        }
+
         if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Const && IsLiteralTypeKeyword(LookaheadPeek().MatchingKind))
         {
             var constKw = LookaheadConsume();
@@ -1183,6 +1227,7 @@ internal sealed partial class Parser
                 case MatchingKeywordKind.Override:
                 case MatchingKeywordKind.Unsealed:
                 case MatchingKeywordKind.Closed:
+                case MatchingKeywordKind.Auto:
                 case MatchingKeywordKind.NonInherit:
                 case MatchingKeywordKind.Unsafe:
                 case MatchingKeywordKind.UnsafeOnly:

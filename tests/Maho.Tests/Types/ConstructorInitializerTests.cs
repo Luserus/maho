@@ -7,8 +7,8 @@ public sealed class ConstructorInitializerTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -27,7 +27,7 @@ public sealed class ConstructorInitializerTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         public trait Arrow<TReturn>
         {
@@ -36,7 +36,7 @@ public sealed class ConstructorInitializerTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -46,7 +46,7 @@ public sealed class ConstructorInitializerTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> : Arrow<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -62,7 +62,7 @@ public sealed class ConstructorInitializerTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> where T : Layout
+        public struct Pointer<T> where T : ?Sized, ?Managed
         {
             addr: nuint;
             metadata: Metadata<T>;

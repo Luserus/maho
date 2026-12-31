@@ -3,11 +3,29 @@ namespace Std;
 [IntrinsicType("Struct")]
 public struct Struct : Object;
 
-public extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : Layout, Struct, Unmanaged
+public extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : ?Sized, !Managed
 {
     [IntrinsicFunction("Struct.AddressOf()")]
     func AddressOf.AddressOf(this&) -> T&;
 
     [IntrinsicFunction("Struct.AddressOfMut()")]
     func AddressOfMut.AddressOf(this mut&) -> T mut&;
+}
+
+public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+{
+    [IntrinsicFunction("Struct.New()")]
+    func New.New() -> T;
+
+    [IntrinsicFunction("Struct.DefaultInit()")]
+    func Constructor.Init(this mut&) -> ();
+}
+
+public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized
+{
+    [IntrinsicFunction("Class.New()")]
+    func ManagedNew.New() -> T;
+
+    [IntrinsicFunction("Class.DefaultInit()")]
+    func ManagedConstructor.Init(ref mut this) -> ();
 }

@@ -218,7 +218,7 @@ public sealed class CommandLineTests
             string sourceFile = Path.Combine(projectDir, "Program.mh");
             File.WriteAllText(sourceFile, "some syntax error ;");
 
-            string projectFile = Path.Combine(projectDir, "Test.mhpr");
+            string projectFile = Path.Combine(projectDir, "Test.mrpr");
             File.WriteAllText(projectFile, "EntryFile : \"Program.mh\";\nSources : [\"Program.mh\"];\n");
 
             using var sw = new StringWriter();
@@ -256,7 +256,7 @@ public sealed class CommandLineTests
             string sourceFile = Path.Combine(projectDir, "Program.mh");
             File.WriteAllText(sourceFile, "some syntax error ;");
 
-            string projectFile = Path.Combine(projectDir, "Test.mhpr");
+            string projectFile = Path.Combine(projectDir, "Test.mrpr");
             File.WriteAllText(projectFile, "EntryFile : \"Program.mh\";\nSources : [\"Program.mh\"];\n");
 
             using var sw = new StringWriter();
@@ -294,7 +294,7 @@ public sealed class CommandLineTests
             string sourceFile = Path.Combine(projectDir, "Program.mh");
             File.WriteAllText(sourceFile, "some syntax error ;");
 
-            string projectFile = Path.Combine(projectDir, "Test.mhpr");
+            string projectFile = Path.Combine(projectDir, "Test.mrpr");
             File.WriteAllText(projectFile, "EntryFile : \"Program.mh\";\nSources : [\"Program.mh\"];\n");
 
             using var sw = new StringWriter();
@@ -381,7 +381,7 @@ public sealed class CommandLineTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             string programFile = Path.Combine(tempDir, "Program.mh");
 
             File.WriteAllText(projectFile, "EntryFile : \"Program.mh\";\nSources : [\"Program.mh\"];\nImplicitTopLevel : true;\n");
@@ -980,7 +980,7 @@ public sealed class CommandLineTests
 
         try
         {
-            string customConfig = Path.Combine(tempDir, "custom.mhpr");
+            string customConfig = Path.Combine(tempDir, "custom.mrpr");
             string secondaryConfig = Path.Combine(tempDir, "secondary.cfg");
             string sourcePath = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(customConfig, "EntryFile : \"Program.mh\";\n");

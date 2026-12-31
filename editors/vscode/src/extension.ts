@@ -87,7 +87,7 @@ async function startClient(): Promise<void> {
     synchronize: {
       fileEvents: [
         vscode.workspace.createFileSystemWatcher("**/*.mh"),
-        vscode.workspace.createFileSystemWatcher("**/*.mhpr"),
+        vscode.workspace.createFileSystemWatcher("**/*.mrpr"),
         vscode.workspace.createFileSystemWatcher("**/*.mrws"),
       ],
     },

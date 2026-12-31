@@ -496,7 +496,7 @@ public static partial class MiryoCommandLine
                     stdout.Flush();
                     stderr.WriteLine();
                     stderr.WriteLine("project:");
-                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mrpr' or '.mhpr') found in '{FormatDisplayPath(fullTargetPath, useRelativePaths)}'. Use --no-project to compile without a project file.");
+                    stderr.WriteLine($"{FormatError("error", useColors)}: no project file ('.mrpr') found in '{FormatDisplayPath(fullTargetPath, useRelativePaths)}'. Use --no-project to compile without a project file.");
                     stderr.Flush();
                     stdout.WriteLine();
                     stdout.WriteLine($"{actionVerb} {FormatFailed("failed", useColors)} in {FormatElapsed(buildTimer.Elapsed)}");

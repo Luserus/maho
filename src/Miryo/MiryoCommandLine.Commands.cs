@@ -112,7 +112,7 @@ public static partial class MiryoCommandLine
         AppendProjectEmitArgs(mahocArgs, project);
 
         mahocArgs.Add($"--project-name={project.ProjectName}");
-        mahocArgs.Add($"--module-name={project.ModuleName}");
+        mahocArgs.Add($"--module-name={project.ProjectName}");
         if (!string.IsNullOrWhiteSpace(project.Version))
             mahocArgs.Add($"--module-version={project.Version}");
         mahocArgs.Add($"--project-directory={project.ProjectDirectory}");
@@ -893,8 +893,11 @@ public static partial class MiryoCommandLine
 
             if (!inheritStdIo)
             {
-                stdout.Write(proc.StandardOutput.ReadToEnd());
-                stderr.Write(proc.StandardError.ReadToEnd());
+                var outTask = proc.StandardOutput.ReadToEndAsync();
+                var errTask = proc.StandardError.ReadToEndAsync();
+                Task.WhenAll(outTask, errTask).GetAwaiter().GetResult();
+                stdout.Write(outTask.GetAwaiter().GetResult());
+                stderr.Write(errTask.GetAwaiter().GetResult());
                 stdout.Flush();
                 stderr.Flush();
             }
@@ -1162,8 +1165,11 @@ public static partial class MiryoCommandLine
 
         proc.StandardInput.WriteLine(JsonSerializer.Serialize(request, Miryo.Toolchain.MiryoCompactJsonContext.Default.CompilerToolingRequest));
         proc.StandardInput.Close();
-        string respLine = proc.StandardOutput.ReadToEnd();
-        string errText = proc.StandardError.ReadToEnd();
+        var respTask = proc.StandardOutput.ReadToEndAsync();
+        var errTask = proc.StandardError.ReadToEndAsync();
+        Task.WhenAll(respTask, errTask).GetAwaiter().GetResult();
+        string respLine = respTask.GetAwaiter().GetResult();
+        string errText = errTask.GetAwaiter().GetResult();
         proc.WaitForExit();
 
         if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(respLine))
@@ -1254,7 +1260,7 @@ public static partial class MiryoCommandLine
     }
 
     /// <summary>
-    /// Walks ancestor directories from <paramref name="filePath"/> to locate an owning <c>.mhpr</c>
+    /// Walks ancestor directories from <paramref name="filePath"/> to locate an owning <c>.mrpr</c>
     /// project and construct its <see cref="CompilerProjectContext"/>, or returns <c>null</c> if none is found.
     /// </summary>
     public static CompilerProjectContext? ResolveProjectContextForFile(string filePath, string defaultVersion)
@@ -1283,7 +1289,7 @@ public static partial class MiryoCommandLine
                     return new CompilerProjectContext(
                         defaultVersion,
                         proj.ProjectName,
-                        proj.ModuleName,
+                        proj.ProjectName,
                         proj.ProjectDirectory,
                         proj.SourceFiles.ToArray(),
                         options,
@@ -1352,7 +1358,7 @@ public static partial class MiryoCommandLine
                 var moduleInput = new CompilerModuleInput(
                     depKey,
                     depProj.ProjectName,
-                    depProj.ModuleName,
+                    depProj.ProjectName,
                     depProj.ProjectDirectory,
                     [.. depProj.SourceFiles],
                     depOpts,

@@ -9,8 +9,8 @@ public sealed class ExplicitThisAndArrowTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -29,7 +29,7 @@ public sealed class ExplicitThisAndArrowTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         public trait Arrow<TReturn>
         {
@@ -56,7 +56,7 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -74,7 +74,7 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -87,7 +87,7 @@ public sealed class ExplicitThisAndArrowTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -327,7 +327,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Arrow_Returning_NestedPointer_DoubleArrowAccess_Succeeds()
     {
         var source = Prelude + """
-            public struct PtrWrapper<T> : Arrow<T*> where T : Layout
+            public struct PtrWrapper<T> : Arrow<T*> where T : ?Sized, ?Managed
             {
                 target: T*;
 
@@ -356,7 +356,7 @@ public sealed class ExplicitThisAndArrowTests
     public void Arrow_Returning_NestedPointer_SingleArrowAccessToInnerMember_FailsWithMH2014()
     {
         var source = Prelude + """
-            public struct PtrWrapper<T> : Arrow<T*> where T : Layout
+            public struct PtrWrapper<T> : Arrow<T*> where T : ?Sized, ?Managed
             {
                 target: T*;
 

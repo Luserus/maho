@@ -591,7 +591,7 @@ internal sealed class LlvmNativeFunctionEmitter
                 var (fatVal, fatTy) = EvalOperand(nb, inst.Operands[0], slotInfo, slotType, slotAllocas, ssaValues);
                 var callArgs = EvalOperands(nb, inst.Operands, 1, slotInfo, slotType, slotAllocas, ssaValues);
                 var retTy = analyzer.ResolveTraitMethodReturnType(inst.Token, inst.Slot);
-                EmitDynCallCore(nb, fatVal, fatTy, inst.Slot, callArgs, retTy, inst.Dst, slotInfo, slotType, slotAllocas, ssaValues);
+                EmitDynCallCore(nb, fatVal, fatTy, inst.Token, inst.Slot, callArgs, retTy, inst.Dst, slotInfo, slotType, slotAllocas, ssaValues);
                 return retTy.IsNever;
             }
 
@@ -1050,7 +1050,9 @@ internal sealed class LlvmNativeFunctionEmitter
                     if (!evaluated.Type.IsZst && evaluated.Type.Align > payloadAlign)
                         payloadAlign = evaluated.Type.Align;
                 }
-                var vTy = TargetLayoutEngine.MakeTaggedBufferLayout(tagTy, payloadBytes, payloadAlign);
+                var vTy = inst.Operands.Length == 1 && payload is { Type.IsZst: false } singlePay
+                    ? TargetLayoutEngine.MakeTaggedPayloadLayout(singlePay.Type, tagTy)
+                    : TargetLayoutEngine.MakeTaggedBufferLayout(tagTy, payloadBytes, payloadAlign);
                 if (inst.Dst.RootKind == EilPlaceRootKind.Var &&
                     (inst.Dst.Projections is null || inst.Dst.Projections.Length == 0) &&
                     slotType.TryGetValue(inst.Dst.VarIndex, out var knownDstTy) &&
@@ -1147,7 +1149,9 @@ internal sealed class LlvmNativeFunctionEmitter
         var api = nb.Api;
         var b = nb.Builder;
         var ctx = nb.Context;
-        var arrTy = analyzer.ResolvePlaceType(inst.Dst, slotType);
+        var arrTy = !inst.Token.IsNull ? layout.ResolveToken(inst.Token) : LlvmTypeInfo.Void();
+        if (arrTy.IsZst || !arrTy.LlvmType.StartsWith('['))
+            arrTy = analyzer.ResolvePlaceType(inst.Dst, slotType);
         if (arrTy.IsZst || !arrTy.LlvmType.StartsWith('['))
             return;
 
@@ -1335,7 +1339,7 @@ internal sealed class LlvmNativeFunctionEmitter
                     int slot = vtables.ResolveTraitSlot(rf.Module, rf.Token);
                     var tLayout = new TargetLayoutEngine(layout.Target, rf.Module, graph);
                     var tSig = tLayout.ResolveFuncSignature(rf.FuncRow, effEnv?.TypeArgs);
-                    EmitDynCallCore(nb, args[0].Value, args[0].Type, slot, args.Count > 1 ? args.GetRange(1, args.Count - 1) : [], tSig.ReturnType, inst.Dst, slotInfo, slotType, slotAllocas, ssaValues);
+                    EmitDynCallCore(nb, args[0].Value, args[0].Type, rf.Row.Owner, slot, args.Count > 1 ? args.GetRange(1, args.Count - 1) : [], tSig.ReturnType, inst.Dst, slotInfo, slotType, slotAllocas, ssaValues);
                     return tSig.ReturnType.IsNever;
                 }
             }
@@ -2149,6 +2153,18 @@ internal sealed class LlvmNativeFunctionEmitter
 
                 case EilPlaceProjKind.TupleElem:
                 {
+                    if (projIdx == 0 &&
+                        place.RootKind == EilPlaceRootKind.Var &&
+                        slotType.TryGetValue(place.VarIndex, out var tupTy) &&
+                        tupTy.LlvmType.StartsWith("{ ") && tupTy.LlvmType.EndsWith(" }"))
+                    {
+                        addr = api.BuildInBoundsGEP(
+                            b,
+                            nb.Types.Resolve(tupTy.LlvmType),
+                            addr,
+                            [api.ConstInt(nb.I32Ty, 0), api.ConstInt(nb.I32Ty, proj.Index)]);
+                        break;
+                    }
                     addr = api.BuildInBoundsGEP(b, nb.I8Ty, addr, [api.ConstInt(nb.I64Ty, proj.Index * (uint)layout.Target.PointerBytes)]);
                     break;
                 }
@@ -2302,6 +2318,7 @@ internal sealed class LlvmNativeFunctionEmitter
         LlvmNativeBuilder nb,
         LlvmValueRef fatVal,
         LlvmTypeInfo fatTy,
+        MetaToken traitTok,
         int slot,
         List<(LlvmValueRef Value, LlvmTypeInfo Type)> extraArgs,
         LlvmTypeInfo retTy,
@@ -2316,6 +2333,21 @@ internal sealed class LlvmNativeFunctionEmitter
         var loaded = fatTy.IsDyn ? fatVal : api.BuildLoad(b, nb.Types.Resolve(layout.DynType.LlvmType), fatVal);
         var dataPtr = api.BuildExtractValue(b, loaded, 0);
         var vtPtr = api.BuildExtractValue(b, loaded, 1);
+        if (vtables is not null && vtables.HasTraitMap && !traitTok.IsNull)
+        {
+            ulong targetTraitId = vtables.GetTypeId(module, traitTok);
+            if (targetTraitId != 0)
+            {
+                var tiPtr = api.BuildLoad(b, nb.PtrTy, vtPtr);
+                api.SetAlignment(tiPtr, (uint)layout.Target.PointerBytes);
+                var actualId = api.BuildLoad(b, nb.I64Ty, tiPtr);
+                api.SetAlignment(actualId, 8);
+                var (findFn, findTy) = nb.GetOrAddFunction("__eisho_rt_find_trait", nb.PtrTy, [nb.I64Ty, nb.I64Ty]);
+                var foundVt = api.BuildCall(b, findTy, findFn, [actualId, api.ConstInt(nb.I64Ty, targetTraitId)]);
+                var hasFound = api.BuildICmp(b, LlvmIntPredicate.Ne, foundVt, api.ConstNull(nb.PtrTy));
+                vtPtr = api.BuildSelect(b, hasFound, foundVt, vtPtr);
+            }
+        }
         var offPtr = api.BuildInBoundsGEP(b, nb.I8Ty, vtPtr, [api.ConstInt(nb.I64Ty, (ulong)LlvmVTableEmitter.DataOffsetByteOffset)]);
         var offVal = api.BuildLoad(b, nb.I64Ty, offPtr);
         var selfPtr = api.BuildInBoundsGEP(b, nb.I8Ty, dataPtr, [offVal]);

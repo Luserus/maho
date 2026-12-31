@@ -7,6 +7,8 @@ internal enum TypeRefKind : byte
     Unresolved = 0,
     /// <summary>The type reference is omitted or 'var', pending expression-level type inference.</summary>
     Inferred,
+    /// <summary>A per-body type inference variable (<c>?T_i</c>) allocated by <c>InferenceContext</c>.</summary>
+    TypeVar,
     /// <summary>The type reference failed to resolve or is syntactically invalid.</summary>
     Error,
     /// <summary>The type reference was successfully resolved to a concrete symbol.</summary>

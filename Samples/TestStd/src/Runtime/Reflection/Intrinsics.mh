@@ -1,7 +1,9 @@
+using Std;
+
 namespace Std.Runtime.Reflection;
 
 /// Runtime type kind matching EishoCodec.TypeKind.
-public enum TypeKind with UInt8
+public enum TypeKind with UInt8 : Equality<Bool, TypeKind>, Inequality<Bool, TypeKind>
 {
     Struct = 0,
     Class = 1,
@@ -9,6 +11,22 @@ public enum TypeKind with UInt8
     Attribute = 3,
     Union = 4,
     Enum = 5,
+
+    func Code(this) -> UInt8 => match (this)
+    {
+        Struct => 0,
+        Class => 1,
+        Trait => 2,
+        Attribute => 3,
+        Union => 4,
+        Enum => 5
+    };
+
+    func Equality.Equality(this, rhs: TypeKind) -> Bool =>
+        this.Code() == rhs.Code();
+
+    func Inequality.Inequality(this, rhs: TypeKind) -> Bool =>
+        this.Code() != rhs.Code();
 }
 
 [ReflectsReadOnly]

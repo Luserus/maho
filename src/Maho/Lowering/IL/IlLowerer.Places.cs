@@ -349,7 +349,8 @@ internal sealed partial class IlLowerer
         EilPlace dst,
         SymbolHandle handle,
         IReadOnlyList<EilOperand> args,
-        IReadOnlyList<TypeRef>? typeArgs = null)
+        IReadOnlyList<TypeRef>? typeArgs = null,
+        bool isDynReceiver = false)
     {
         var tok = MetadataLowerer.ResolveCallableToken(s.Ctx, handle);
         if (tok.IsNull)
@@ -368,6 +369,15 @@ internal sealed partial class IlLowerer
         if (flags.HasFlag(FunctionFlags.Extern))
         {
             s.Body.EmitCallExtern(bb, dst, tok, args);
+            return;
+        }
+
+        if (isDynReceiver && args.Count > 0 && s.Ctx.MemberDispatchMap.TryGetValue(handle, out var dInfo))
+        {
+            var extraArgs = args.Count > 1 ? new EilOperand[args.Count - 1] : [];
+            for (int i = 1; i < args.Count; i++)
+                extraArgs[i - 1] = args[i];
+            s.Body.EmitCallDyn(bb, dst, args[0], dInfo.TraitToken, dInfo.Slot, extraArgs);
             return;
         }
 

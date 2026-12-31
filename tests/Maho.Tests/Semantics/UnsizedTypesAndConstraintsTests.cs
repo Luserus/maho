@@ -36,7 +36,6 @@ public sealed class UnsizedTypesAndConstraintsTests
         var ctx = compilation.Context!;
         Assert.True(ctx.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Layout, out _));
         Assert.True(ctx.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Sized, out _));
-        Assert.True(ctx.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Unsized, out _));
         Assert.True(ctx.DiscoveredIntrinsics.TryGet(KnownIntrinsics.Str, out var strH));
         Assert.False(TypeRef.Resolved(strH).IsSized(ctx));
         Assert.True(TypeRef.Reference(TypeRef.Resolved(strH)).IsSized(ctx));
@@ -59,7 +58,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             public struct Struct;
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
             [IntrinsicType("UInt8")] public struct uint8;
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s<v: str> -> Str&'static; }
@@ -84,13 +83,12 @@ public sealed class UnsizedTypesAndConstraintsTests
     {
         var source = Prelude + """
             public trait MulOp { [OperatorFunction("Multiplication")] func Mul(this, r: Num) -> Num; }
-            public trait BitAndOp { [OperatorFunction("BitwiseAnd")] func BitAnd(this, r: Num) -> Num; }
 
-            public struct Num : MulOp, BitAndOp
+            public struct Num : MulOp, BitwiseAnd<Num, Num>
             {
                 public val: int32;
                 func MulOp.Mul(this, r: Num) -> Num { return this; }
-                func BitAndOp.BitAnd(this, r: Num) -> Num { return this; }
+                func BitwiseAnd.BitwiseAnd(this, r: Num) -> Num { return this; }
             }
 
             public trait IGreetable
@@ -202,7 +200,7 @@ public sealed class UnsizedTypesAndConstraintsTests
 
             [IntrinsicType("Layout")] public trait Layout;
             [IntrinsicType("Sized")] public trait Sized : Layout;
-            [IntrinsicType("Unsized")] public trait Unsized : Layout;
+            [IntrinsicType("Managed")] public trait Managed : Layout;
 
             [IntrinsicType("UInt8")] public struct uint8 { [IntrinsicFunction("UInt8.<u8>")] public literal u8<v: int>; }
             [IntrinsicType("Int32")] public struct int32 { [IntrinsicFunction("Int32.<i32>")] public literal i32<v: int>; }
@@ -230,7 +228,7 @@ public sealed class UnsizedTypesAndConstraintsTests
 
             [IntrinsicType("Slice")] public struct Slice<T, D : int = 1>;
             [IntrinsicType("Str")] public struct Str { public data: uint8[]; [IntrinsicFunction("Str.<s>")] public literal s<v: str> -> Str&'static; }
-            [IntrinsicType("Metadata")] public struct Metadata<T> where T : Layout;
+            [IntrinsicType("Metadata")] public struct Metadata<T> where T : ?Sized, ?Managed;
 
             public trait Deref<TReturn>
             {
@@ -245,7 +243,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("Reference")]
-            public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+            public struct Reference<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
             {
                 public raw: nuint;
                 public metadata: Metadata<T>;
@@ -254,7 +252,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutableReference")]
-            public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : ?Sized, !Managed
             {
                 public raw: nuint;
                 public metadata: Metadata<T>;
@@ -263,7 +261,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("Pointer")]
-            public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+            public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
             {
                 public addr: nuint;
                 public metadata: Metadata<T>;
@@ -272,7 +270,7 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             [IntrinsicType("MutablePointer")]
-            public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+            public struct MutPointer<T> : Arrow<T mut&>, Deref<T mut&> where T : ?Sized, !Managed
             {
                 public addr: nuint;
                 public metadata: Metadata<T>;
@@ -287,7 +285,7 @@ public sealed class UnsizedTypesAndConstraintsTests
                 public func Allocate(size: nuint, alignment: nuint) -> Struct* { return default; }
             }
 
-            public struct Box<T> : Arrow<T&>, Deref<T&> where T : Layout
+            public struct Box<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
             {
                 public pointer: T mut&;
                 func Arrow.Arrow(this&) -> T& { return this->pointer; }
@@ -508,7 +506,7 @@ public sealed class UnsizedTypesAndConstraintsTests
                 public func Run(this&) -> int32 { return 1; }
             }
 
-            public struct Holder<T> where T : Layout
+            public struct Holder<T> where T : ?Sized, ?Managed
             {
                 public tag: int32;
             }
@@ -537,15 +535,15 @@ public sealed class UnsizedTypesAndConstraintsTests
     public void GenericConstraints_DefaultSized_Layout_Unsized_And_UnsizingCoercions()
     {
         var validAndCoercionSource = Prelude + """
-            public struct Wrapper<T> where T : Layout
+            public struct Wrapper<T> where T : ?Sized, !Managed
             {
                 public tag: int32;
                 public payload: T;
             }
 
             public func RequireSized<T>(v: T&) -> int32 { return 1; }
-            public func AllowAnyLayout<T>(v: T&) -> int32 where T : Layout { return 2; }
-            public func RequireUnsized<T>(v: T&) -> int32 where T : Unsized { return 3; }
+            public func AllowAnyLayout<T>(v: T&) -> int32 where T : ?Sized, !Managed { return 2; }
+            public func RequireUnsized<T>(v: T&) -> int32 where T : !Sized, !Managed { return 3; }
 
             public extension<T> Wrapper<T> where T : Sized
             {
@@ -591,9 +589,9 @@ public sealed class UnsizedTypesAndConstraintsTests
             }
 
             public func NeedSized<T>(x: T&) -> int32 { return 1; }
-            public func NeedUnsized<T>(x: T&) -> int32 where T : Unsized { return 2; }
+            public func NeedUnsized<T>(x: T&) -> int32 where T : !Sized { return 2; }
 
-            public func ForwardLayout<T>(x: T&) -> int32 where T : Layout
+            public func ForwardLayout<T>(x: T&) -> int32 where T : ?Sized, ?Managed
             {
                 let a: int32 = NeedSized::<T>(x);
                 let b: int32 = NeedUnsized::<T>(x);
@@ -633,5 +631,95 @@ public sealed class UnsizedTypesAndConstraintsTests
             """);
         Assert.True(invalidComp.HasErrors);
         Assert.Contains(invalidComp.Diagnostics, d => d.Code is "MH0580" or "MH0163");
+    }
+
+    [Fact]
+    public void PolarityBounds_RelaxationNegationContradictions_AndClosedWorldStructEntailment()
+    {
+        var validComp = Compilation.FromSource(Prelude + """
+            public trait Send;
+            public trait Super : Send;
+            public struct Plain { public x: int32; }
+            public struct RawHandle : !Send { public fd: int32; }
+            public struct TailDst<T> where T : ?Sized
+            {
+                public header: int32;
+                public tail: T;
+            }
+
+            public func RequireStruct<U>(u: U) -> int32 where U : Struct { return 0; }
+            public func ForwardDefault<T>(t: T) -> int32 { return RequireStruct::<T>(t); }
+            public func RequireNotSend<T>(t: T&) -> int32 where T : !Send { return 1; }
+            public func RequireAnySize<T>(t: T&) -> int32 where T : ?Sized { return 2; }
+            public func RequireAnyManaged<T>(t: T) -> int32 where T : ?Managed { return 3; }
+            public func RequireUnsized<T>(t: T&) -> int32 where T : !Sized { return 4; }
+            public func UseManagedStruct<T>(t: T) -> int32 where T : Struct, Managed { return 5; }
+            public func ForwardUnsized<T>(t: T&) -> int32 where T : !Sized { return RequireAnySize::<T>(t); }
+            public func ForwardSizedToAny<T>(t: T&) -> int32 { return RequireAnySize::<T>(t); }
+            public func ForwardDefaultToStruct<T>(t: T) -> int32 { return RequireStruct::<T>(t); }
+
+            public func Run(h: RawHandle&, s: Str&, p: Plain) -> int32
+            {
+                let _a = RequireNotSend::<RawHandle>(h);
+                let _b = RequireUnsized::<Str>(s);
+                let _c = RequireAnySize::<Plain>(&p);
+                let _d = RequireAnySize::<Str>(s);
+                let _e = RequireAnyManaged::<Plain>(p);
+                let _f = ForwardDefault::<Plain>(p);
+                return 0;
+            }
+            """);
+        Assert.False(validComp.HasErrors, string.Join("\n", validComp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var contradictions = Compilation.FromSource(Prelude + """
+            public trait Send;
+            public trait Sub;
+            public trait Super : Sub;
+            public struct Plain { public x: int32; }
+            public struct BadBase : Send, !Send;
+            public struct BadRelaxedBase : ?Sized;
+            public func BadSized<T>(x: T&) -> () where T : Sized, !Sized {}
+            public func BadManaged<T>(x: T&) -> () where T : Managed, !Managed {}
+            public func BadClass<T>(x: T&) -> () where T : Class, !Managed {}
+            public func BadSuper<T>(x: T&) -> () where T : Super, !Sub {}
+            public func BadNonTrait<T>(x: T&) -> () where T : ?Plain {}
+            public func BadDouble<T>(x: T&) -> () where T : ??Sized {}
+            """);
+        Assert.True(contradictions.HasErrors);
+        Assert.True(contradictions.Diagnostics.Count(d => d.Code == "MH0632") >= 5,
+            string.Join("\n", contradictions.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.Contains(contradictions.Diagnostics, d => d.Code == "MH0631");
+
+        var tightChecks = Compilation.FromSource(Prelude + """
+            public unsealed trait Send;
+            public struct Plain { public x: int32; }
+            public func NeedSized<T>(x: T&) -> () where T : Sized {}
+            public func NeedUnsized<T>(x: T&) -> () where T : !Sized {}
+            public func NeedUnmanaged<T>(x: T&) -> () where T : !Managed {}
+            public func NeedStruct<T>(x: T&) -> () where T : Struct {}
+            public func NeedNotSend<T>(x: T&) -> () where T : !Send {}
+
+            public func FromMaybeSized<T>(x: T&) -> () where T : ?Sized
+            {
+                NeedSized::<T>(x);
+                NeedUnsized::<T>(x);
+                NeedStruct::<T>(x);
+            }
+            public func FromMaybeManaged<T>(x: T&) -> () where T : ?Managed
+            {
+                NeedUnmanaged::<T>(x);
+                NeedStruct::<T>(x);
+            }
+            public func NoImplNotProof<T>(p: Plain&) -> ()
+            {
+                NeedNotSend::<Plain>(p);
+            }
+            """);
+        Assert.Contains(tightChecks.Diagnostics, d => d.Code == "MH0581" && d.Message.Contains("Sized") && d.Message.Contains("NeedSized"));
+        Assert.Contains(tightChecks.Diagnostics, d => d.Code == "MH0581" && d.Message.Contains("!Sized") && d.Message.Contains("NeedUnsized"));
+        Assert.Contains(tightChecks.Diagnostics, d => d.Code == "MH0581" && d.Message.Contains("Sized") && d.Message.Contains("NeedStruct"));
+        Assert.Contains(tightChecks.Diagnostics, d => d.Code == "MH0621" && d.Message.Contains("!Managed") && d.Message.Contains("NeedUnmanaged"));
+        Assert.Contains(tightChecks.Diagnostics, d => d.Code == "MH0621" && d.Message.Contains("!Managed") && d.Message.Contains("NeedStruct"));
+        Assert.Contains(tightChecks.Diagnostics, d => d.Code == "MH0621" && d.Message.Contains("!Send") && d.Message.Contains("NeedNotSend"));
     }
 }

@@ -17,10 +17,8 @@ public sealed class IsAndVarianceTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
-        [IntrinsicType("Unmanaged")]
-        public trait Unmanaged : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
         [IntrinsicType("Copy")]
         public trait Copy;
 
@@ -46,17 +44,17 @@ public sealed class IsAndVarianceTests
         }
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         [IntrinsicType("Reference")]
-        public struct Reference<out T> where T : Layout, Unmanaged
+        public struct Reference<out T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> where T : Layout, Unmanaged
+        public struct MutReference<T> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -86,7 +84,7 @@ public sealed class IsAndVarianceTests
         var comp = Compilation.FromSource(Prelude + """
             public trait Base;
             public trait Derived : Base;
-            public struct InvariantBox<T> where T : Layout;
+            public struct InvariantBox<T> where T : ?Sized, ?Managed;
 
             public func Test(d: InvariantBox<Derived>) -> ()
             {
@@ -104,8 +102,8 @@ public sealed class IsAndVarianceTests
         var comp = Compilation.FromSource(Prelude + """
             public trait Base;
             public trait Derived : Base;
-            public struct Producer<out T> where T : Layout;
-            public struct Consumer<in T> where T : Layout;
+            public struct Producer<out T> where T : ?Sized, ?Managed;
+            public struct Consumer<in T> where T : ?Sized, ?Managed;
 
             public func Test(p: Producer<Derived>, c: Consumer<Base>) -> ()
             {
@@ -138,7 +136,7 @@ public sealed class IsAndVarianceTests
         var comp = Compilation.FromSource(Prelude + """
             public trait Base;
             public trait Derived : Base;
-            public struct Box<out T> where T : Layout, Unmanaged;
+            public struct Box<out T> where T : ?Sized, !Managed;
 
             public func Replace(b: Box<Base> mut&) -> () { let _ = b; }
 
@@ -157,7 +155,7 @@ public sealed class IsAndVarianceTests
         var comp = Compilation.FromSource(Prelude + """
             public struct A { public x: int32; }
             public struct B { public x: int32; public y: int32; }
-            public struct Box<out T> where T : Layout, Unmanaged;
+            public struct Box<out T> where T : ?Sized, !Managed;
 
             public func Test(a: Box<A>) -> ()
             {
@@ -250,7 +248,7 @@ public sealed class IsAndVarianceTests
         var comp = Compilation.FromSource(Prelude + """
             public trait Base;
             public trait Derived : Base;
-            public struct Ambiguous<T, U> where T : Layout where U : Layout
+            public struct Ambiguous<T, U> where T : ?Sized, ?Managed where U : ?Sized, ?Managed
             {
                 public m1: Metadata<T>;
                 public m2: Metadata<U>;
@@ -287,12 +285,12 @@ public sealed class IsAndVarianceTests
     public void VarianceValidation_OutInInputAndInInOutput_ReportsMH0591()
     {
         var comp = Compilation.FromSource(Prelude + """
-            public trait BadOut<out T> where T : Layout
+            public trait BadOut<out T> where T : ?Sized, ?Managed
             {
                 func Take(this&, item: T) -> ();
             }
 
-            public trait BadIn<in T> where T : Layout
+            public trait BadIn<in T> where T : ?Sized, !Managed
             {
                 func Give(this&) -> T&;
             }
@@ -306,7 +304,7 @@ public sealed class IsAndVarianceTests
     public void VarianceValidation_BoxAndReferencePattern_Allowed()
     {
         var comp = Compilation.FromSource(Prelude + """
-            public struct SafeRef<out T> where T : Layout, Unmanaged
+            public struct SafeRef<out T> where T : ?Sized, !Managed
             {
                 raw: nuint;
                 metadata: Metadata<T>;
@@ -315,7 +313,7 @@ public sealed class IsAndVarianceTests
                 public func Get(this&) -> T& => unsafe { *(this.raw as T*) };
             }
 
-            public struct SafeBox<out T> where T : Layout, Unmanaged
+            public struct SafeBox<out T> where T : ?Sized, !Managed
             {
                 internal ptr: T mut&;
 
@@ -334,7 +332,7 @@ public sealed class IsAndVarianceTests
             public trait Base;
             public trait Derived : Base;
 
-            public struct CustomHandle<T> where T : Layout
+            public struct CustomHandle<T> where T : ?Sized, ?Managed
             {
                 public offset: nuint;
                 public meta: Metadata<T>;
@@ -361,8 +359,6 @@ public sealed class IsAndVarianceTests
             public unsealed class Object;
             [IntrinsicType("Class")]
             public unsealed class Class : Object;
-            [IntrinsicType("Managed")]
-            public trait Managed : Layout;
 
             [IntrinsicType("TypeInfo")]
             public struct TypeInfo
@@ -373,16 +369,16 @@ public sealed class IsAndVarianceTests
                 public DropFn: nuint;
 
                 [IntrinsicFunction("TypeInfo.Of()")]
-                public func Of<T>() -> TypeInfo where T : Layout;
+                public func Of<T>() -> TypeInfo where T : ?Sized, ?Managed;
             }
 
-            public extension<T> T where T : Layout, Struct, Unmanaged
+            public extension<T> T where T : ?Sized, !Managed
             {
                 [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
                 public func GetTypeInfo(this&) -> TypeInfo;
             }
 
-            public extension<T> T where T : Layout, Struct, Managed
+            public extension<T> T where T : Struct, Managed
             {
                 [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
                 public func GetTypeInfo(ref this) -> TypeInfo;

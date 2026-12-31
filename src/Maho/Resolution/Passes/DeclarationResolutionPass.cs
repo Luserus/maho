@@ -34,6 +34,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     private readonly HashSet<AliasSymbol> resolvingAliases = [];
     private readonly HashSet<ParameterSymbol> resolvedParameters = [];
     private readonly Dictionary<(VariableDeclaration, Scope), List<SymbolHandle>> resolvedVariableAttributes = [];
+    private readonly List<(TraitCombinationType Node, SymbolHandle PrimaryTraitHandle, string DisplayName, IReadOnlyList<AssociatedTypeBinding>? AssociatedBindings)> pendingObjectSafetyChecks = [];
 
     /// <summary>
     /// Resolves local variable declarations, type annotations, labels, and declaration-owned expressions
@@ -54,6 +55,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         resolvingAliases.Clear();
         resolvedParameters.Clear();
         resolvedVariableAttributes.Clear();
+        pendingObjectSafetyChecks.Clear();
 
         currentTypeSymbol = context.GetSymbol(callableHandle) is FunctionSymbol { Parent: { } parentHandle }
             ? context.GetSymbol(parentHandle)
@@ -90,6 +92,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         resolvedDeclarators.Clear();
         resolvedParameters.Clear();
         resolvedVariableAttributes.Clear();
+        pendingObjectSafetyChecks.Clear();
 
         // Pre-size core AST dictionaries once per project to avoid repeated resize Entry[] copies.
         int declEstimate = context.TypeSymbols.Count * 8 + context.FunctionSymbols.Count * 6 + context.FieldSymbols.Count * 2 + context.ParameterSymbols.Count * 2;
@@ -107,12 +110,25 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ResolveAttributeDeclaration(attribute, attribute.Syntax);
         }
 
+        // Resolve generic type constraints for all nominal types before resolving base clauses
+        // so file ordering never causes a base trait instantiation to see unresolved constraints.
+        for (int i = 0; i < context.TypeSymbols.Count; i++)
+        {
+            var type = context.TypeSymbols[i];
+            if (type.Syntax is null || type.GenericParameters.Count == 0)
+                continue;
+            var typeHandle = context.MakeHandle(TableId.TypeDef, i);
+            context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(typeHandle);
+            var tScope = GetOwnedScope(typeHandle, type);
+            ResolveTypeConstraints(type.Syntax.Constraints, type.GenericParameters, tScope, ownerHandle: typeHandle);
+        }
+
         for (int i = 0; i < context.TypeSymbols.Count; i++)
         {
             var type = context.TypeSymbols[i];
             var typeHandle = context.MakeHandle(TableId.TypeDef, i);
             context.CurrentTreeFilePath = context.GetSymbolTreeFilePath(typeHandle);
-            ResolveType(typeHandle, type, type.Syntax);
+            ResolveType(typeHandle, type, type.Syntax, skipConstraints: type.GenericParameters.Count > 0);
         }
 
         for (int i = 0; i < context.AliasSymbols.Count; i++)
@@ -310,6 +326,39 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
             ResolveTopLevelStatements(tree.Root);
         }
 
+        // Validate trait-object safety after all trait method return/parameter types are resolved.
+        for (int i = 0; i < pendingObjectSafetyChecks.Count; i++)
+        {
+            var (node, traitH, displayName, assocBindings) = pendingObjectSafetyChecks[i];
+            if (!Inference.ObjectSafetyValidator.IsObjectSafe(context, traitH, out var objReason, out _, assocBindings))
+            {
+                context.Diagnostics.ReportTraitNotObjectSafe(
+                    node.PrimaryType.GetSpan() ?? default,
+                    displayName,
+                    objReason!,
+                    node.GetSource());
+            }
+        }
+        pendingObjectSafetyChecks.Clear();
+
+        // Populate implied outlives bounds for all resolved callables (including GAT methods).
+        var impTypeOutlives = new List<Inference.ImpliedBounds.TypeOutlivesBound>();
+        var impLtOutlives = new List<Inference.ImpliedBounds.LifetimeOutlivesBound>();
+        for (int i = 0; i < context.FunctionSymbols.Count; i++)
+        {
+            var fn = context.FunctionSymbols[i];
+            impTypeOutlives.Clear();
+            impLtOutlives.Clear();
+            Inference.ImpliedBounds.CollectForCallable(context, fn, impTypeOutlives, impLtOutlives);
+            if (impTypeOutlives.Count > 0 || impLtOutlives.Count > 0)
+            {
+                context.SetImpliedBounds(
+                    context.MakeHandle(TableId.FuncDef, i),
+                    new List<Inference.ImpliedBounds.TypeOutlivesBound>(impTypeOutlives),
+                    new List<Inference.ImpliedBounds.LifetimeOutlivesBound>(impLtOutlives));
+            }
+        }
+
         context.CurrentTreeFilePath = null;
 
         var profiler = context.Profiler;
@@ -490,7 +539,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// Resolves attributes, base types, implicit bases, callable requirements, generic constraints/parameters,
     /// and members or variants for a top-level type symbol.
     /// </summary>
-    private void ResolveType(SymbolHandle ownerHandle, TypeSymbol symbol, TypeDeclaration? syntax)
+    private void ResolveType(SymbolHandle ownerHandle, TypeSymbol symbol, TypeDeclaration? syntax, bool skipConstraints = false)
     {
         if (syntax is null)
             return;
@@ -505,7 +554,8 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         ApplyImplicitBases(ownerHandle, symbol, syntax);
         ValidateCallableImplementation(symbol.BaseTypes, ownerHandle, symbol, syntax);
 
-        ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ownerHandle);
+        if (!skipConstraints)
+            ResolveTypeConstraints(syntax.Constraints, symbol.GenericParameters, scope, ownerHandle: ownerHandle);
         ResolveGenericParameterDeclarations(syntax.Name, symbol.GenericParameters, scope);
 
         if (symbol is ISumTypeSymbol sumType)
@@ -535,6 +585,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         var result = new List<TypeRef>(baseClause.BaseTypes.Count);
         var seenTraitsInClause = new List<(SymbolHandle IfaceH, TypeRef TraitType)>();
+        var negativeTraitsInClause = new List<(SymbolHandle IfaceH, TypeRef TraitType)>();
         var unwrappedOwnerH = context.UnwrapAlias(ownerHandle);
         bool isOwnerIntrinsic = !isExtension && context.DiscoveredIntrinsics.IsIntrinsicType(unwrappedOwnerH);
         (bool isOwnerTypeSym, TypeKind ownerKind) = !isExtension
@@ -550,12 +601,81 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         {
             var item = baseClause.BaseTypes[i];
             var baseRef = ResolveType(item.Type, scope, isTraitBoundContext: true, implicitThisTarget: ownerTargetType, isConformanceOrConstraintContext: true);
+
+            if (item.Polarity == EishoCodec.TraitBoundPolarity.Relaxed)
+            {
+                context.Diagnostics.ReportInvalidPolarityBound(
+                    item.PolarityToken?.Span ?? item.GetSpan() ?? default,
+                    "relaxed bound '?' is only allowed in 'where' clauses, not in base/impl clauses",
+                    item.GetSource());
+                continue;
+            }
+
+            if (item.Polarity == EishoCodec.TraitBoundPolarity.Negative)
+            {
+                if (baseRef.IsError || baseRef.Handle is not { } negRawH)
+                    continue;
+                var negUnwrappedH = context.UnwrapAlias(negRawH);
+                if (context.GetSymbol(negUnwrappedH) is not TypeSymbol { TypeKind: TypeKind.Trait })
+                {
+                    context.Diagnostics.ReportInvalidPolarityBound(
+                        item.GetSpan() ?? item.Type.GetSpan() ?? default,
+                        $"negative impl '!' can only be applied to traits, not '{baseRef.ToDisplayString(context)}'",
+                        item.GetSource());
+                    continue;
+                }
+
+                if (seenTraitsInClause.Any(s => s.IfaceH == negUnwrappedH))
+                {
+                    context.Diagnostics.ReportContradictoryPolarityBounds(
+                        item.GetSpan() ?? default,
+                        $"'{ownerName}' cannot both implement and opt out of '{baseRef.ToDisplayString(context)}'",
+                        item.GetSource());
+                    continue;
+                }
+
+                // Check against already-registered positive conformances on the same owner type (same module or cross-module).
+                if (HasPositiveConformanceOnOwner(ownerTargetType, negUnwrappedH))
+                {
+                    context.Diagnostics.ReportContradictoryPolarityBounds(
+                        item.GetSpan() ?? default,
+                        $"'{ownerName}' cannot opt out of '{baseRef.ToDisplayString(context)}' because it already implements it",
+                        item.GetSource());
+                    continue;
+                }
+
+                negativeTraitsInClause.Add((negUnwrappedH, baseRef));
+                if (!isExtension && context.GetSymbol(ownerHandle) is TypeSymbol negOwnerType)
+                    negOwnerType.NegativeBases.Add(baseRef);
+                else if (isExtension && context.GetExtensionSymbol(ownerHandle) is { } negExt)
+                    negExt.NegativeBases.Add(baseRef);
+                continue;
+            }
+
             result.Add(baseRef);
 
             if (baseRef.IsError || baseRef.Handle is not { } rawBaseH)
                 continue;
 
             var unwrappedBaseH = context.UnwrapAlias(rawBaseH);
+            if (negativeTraitsInClause.Any(n => n.IfaceH == unwrappedBaseH))
+            {
+                context.Diagnostics.ReportContradictoryPolarityBounds(
+                    item.GetSpan() ?? default,
+                    $"'{ownerName}' cannot both implement and opt out of '{baseRef.ToDisplayString(context)}'",
+                    item.GetSource());
+                continue;
+            }
+
+            // Decision #6: explicit `: !Trait` on an auto trait or intrinsic marker forbids positive impls (same or downstream module).
+            if (HasDisallowedPositiveAgainstNegativeImpl(ownerTargetType, unwrappedBaseH))
+            {
+                context.Diagnostics.ReportContradictoryPolarityBounds(
+                    item.GetSpan() ?? default,
+                    $"cannot implement '{baseRef.ToDisplayString(context)}' for '{ownerName}' because it declares '!{baseRef.ToDisplayString(context)}'",
+                    item.GetSource());
+                continue;
+            }
             var baseTypeSym = context.GetSymbol(unwrappedBaseH) as TypeSymbol;
             bool isTypeSym = baseTypeSym is not null;
             TypeKind baseKind = baseTypeSym?.TypeKind ?? TypeKind.Struct;
@@ -624,7 +744,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
             bool isMarkerTrait = context.IsBuiltInLayoutTrait(unwrappedBaseH) ||
                 (context.DiscoveredIntrinsics.TryGetKind(unwrappedBaseH, out var markerKind) &&
-                 markerKind is IntrinsicTypeKind.Managed or IntrinsicTypeKind.Unmanaged or IntrinsicTypeKind.Transfer);
+                 markerKind is IntrinsicTypeKind.Managed or IntrinsicTypeKind.Transfer);
 
             if (!isMarkerTrait)
             {
@@ -714,42 +834,107 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     /// Validates that at most one non-private conformance exists within the current module
     /// for each target type and trait instantiation pair.
     /// </summary>
+    private bool HasPositiveConformanceOnOwner(TypeRef ownerTargetType, SymbolHandle traitH)
+    {
+        if (ownerTargetType.Handle is not { } rawOwnerH)
+            return false;
+        var uOwner = context.UnwrapAlias(rawOwnerH);
+        foreach (var conf in context.Conformances)
+        {
+            if (conf.TargetType.Handle is { } ctH && context.UnwrapAlias(ctH) == uOwner &&
+                context.UnwrapAlias(conf.TraitHandle) == traitH)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool HasDisallowedPositiveAgainstNegativeImpl(TypeRef ownerTargetType, SymbolHandle traitH)
+    {
+        var traitSym = context.GetTypeSymbol(traitH);
+        bool isAutoOrIntrinsic = traitSym?.Flags.HasFlag(TypeFlags.Auto) == true ||
+                                 (context.DiscoveredIntrinsics.TryGetKind(traitH, out var ik) &&
+                                  ik is IntrinsicTypeKind.Sized or IntrinsicTypeKind.Managed or IntrinsicTypeKind.Copy or IntrinsicTypeKind.Move);
+        if (!isAutoOrIntrinsic)
+            return false;
+
+        SymbolHandle ownerH = default;
+        if (ownerTargetType.SpecialType is GenericSemanticType g)
+            ownerH = context.UnwrapAlias(g.TargetHandle);
+        else if (ownerTargetType.Handle is { } rh)
+            ownerH = context.UnwrapAlias(rh);
+
+        if (ownerH != default && context.GetSymbol(ownerH) is TypeSymbol ts)
+        {
+            for (int i = 0; i < ts.NegativeBases.Count; i++)
+            {
+                if (ts.NegativeBases[i].Handle is { } nbh && context.UnwrapAlias(nbh) == traitH)
+                    return true;
+            }
+        }
+
+        // Check same-module negative extensions on the exact target.
+        for (int i = 0; i < context.ExtensionSymbols.Count; i++)
+        {
+            var ext = context.ExtensionSymbols[i];
+            if (ext.NegativeBases.Count == 0 || ext.GenericParameters.Count > 0)
+                continue;
+            if (!ext.TargetTypeRef.Equals(ownerTargetType))
+                continue;
+            for (int nb = 0; nb < ext.NegativeBases.Count; nb++)
+            {
+                if (ext.NegativeBases[nb].Handle is { } nbh && context.UnwrapAlias(nbh) == traitH)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     private void ValidateModuleConformanceUniqueness()
     {
-        // Clarification #2 & #3: Within a single module, at most one non-private implementation of a given
-        // (targetType, trait) may exist; multiple separate 'private' extensions are allowed.
-        var nonPrivateByKey = new Dictionary<(SymbolHandle TargetH, SymbolHandle IfaceH), List<TraitConformance>>();
+        // Phase 2: Within a single module, reject non-private overlapping implementations of the same (target, trait)
+        // across BOTH handle and non-handle targets (tuples, slices, arrays, pointers, references, functions),
+        // while allowing mutually exclusive polarity bounds (e.g. `where T : Copy` vs `where T : !Copy`).
+        var nonPrivateByTrait = new Dictionary<SymbolHandle, List<TraitConformance>>();
 
         foreach (var conf in context.Conformances)
         {
             if (conf.Accessibility == Accessibility.Private)
                 continue;
 
-            if (conf.TargetType.Handle is not { } rawTargetH)
-                continue;
-
-            var targetH = context.UnwrapAlias(rawTargetH);
-            var key = (targetH, conf.TraitHandle);
-            if (!nonPrivateByKey.TryGetValue(key, out var list))
+            var key = context.UnwrapAlias(conf.TraitHandle);
+            if (!nonPrivateByTrait.TryGetValue(key, out var list))
             {
                 list = [];
-                nonPrivateByKey[key] = list;
+                nonPrivateByTrait[key] = list;
             }
             list.Add(conf);
         }
 
-        foreach (var (_, list) in nonPrivateByKey)
+        foreach (var (_, list) in nonPrivateByTrait)
         {
             if (list.Count <= 1)
                 continue;
 
-            // Group further by exact target + trait instantiation so Foo : Bar<int32>, Bar<Str>
-            // and Index<NUInt, false> vs Index<NUInt, true> remain distinct.
             var seen = new List<TraitConformance>();
             foreach (var conf in list)
             {
-                bool matchesExisting = seen.Any(prev =>
-                    prev.TargetType.Equals(conf.TargetType) && prev.TraitType.Equals(conf.TraitType));
+                bool matchesExisting = false;
+                for (int i = 0; i < seen.Count; i++)
+                {
+                    var prev = seen[i];
+                    if (!prev.TraitType.Equals(conf.TraitType))
+                        continue;
+
+                    if (AreConformanceTargetsOverlapping(prev, conf))
+                    {
+                        matchesExisting = true;
+                        break;
+                    }
+                }
+
                 if (!matchesExisting)
                 {
                     seen.Add(conf);
@@ -766,6 +951,117 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                     source);
             }
         }
+    }
+
+    private bool AreConformanceTargetsOverlapping(TraitConformance a, TraitConformance b)
+    {
+        if (a.TargetType.Equals(b.TargetType))
+        {
+            if (a.TargetType.Handle is { Kind: SymbolKind.GenericParameter } gpA &&
+                b.TargetType.Handle is { Kind: SymbolKind.GenericParameter } gpB &&
+                context.GetGenericParameterSymbol(gpA) is { } symA &&
+                context.GetGenericParameterSymbol(gpB) is { } symB)
+            {
+                if (ArePolarityBoundsMutuallyExclusive(symA, symB))
+                    return false;
+                return AreNormalizedGenericBoundsEqual(symA, symB);
+            }
+            return true;
+        }
+
+        // Two bare generic blanket parameters (distinct GenericParameter handles) targeting the same trait:
+        // reject as MH0565 only when their normalized bounds are equivalent; distinct bounds are handled
+        // by specificity subsumption or lookup-time MH0567 ambiguity (matching UnifiedOperatorResolutionTests).
+        if (a.TargetType.Handle is { Kind: SymbolKind.GenericParameter } rawGpA &&
+            b.TargetType.Handle is { Kind: SymbolKind.GenericParameter } rawGpB &&
+            context.GetGenericParameterSymbol(rawGpA) is { } gSymA &&
+            context.GetGenericParameterSymbol(rawGpB) is { } gSymB)
+        {
+            if (ArePolarityBoundsMutuallyExclusive(gSymA, gSymB))
+                return false;
+            return AreNormalizedGenericBoundsEqual(gSymA, gSymB);
+        }
+
+        return false;
+    }
+
+    private bool AreNormalizedGenericBoundsEqual(GenericParameterSymbol a, GenericParameterSymbol b)
+    {
+        if (a.GetEffectiveSizedPolarity(context) != b.GetEffectiveSizedPolarity(context))
+            return false;
+        if (a.GetEffectiveManagedPolarity(context) != b.GetEffectiveManagedPolarity(context))
+            return false;
+        if (a.RequiresStruct(context) != b.RequiresStruct(context))
+            return false;
+        if (a.RequiresClass(context) != b.RequiresClass(context))
+            return false;
+
+        // Compare non-intrinsic explicit trait bounds as normalized (handle, polarity) sets.
+        var setA = new HashSet<(SymbolHandle, EishoCodec.TraitBoundPolarity)>();
+        for (int i = 0; i < a.TraitBounds.Count; i++)
+        {
+            var tb = a.TraitBounds[i];
+            if (tb.Trait.Handle is { } h)
+                setA.Add((context.UnwrapAlias(h), tb.Polarity));
+        }
+
+        var setB = new HashSet<(SymbolHandle, EishoCodec.TraitBoundPolarity)>();
+        for (int i = 0; i < b.TraitBounds.Count; i++)
+        {
+            var tb = b.TraitBounds[i];
+            if (tb.Trait.Handle is { } h)
+                setB.Add((context.UnwrapAlias(h), tb.Polarity));
+        }
+
+        return setA.SetEquals(setB);
+    }
+
+    private bool ArePolarityBoundsMutuallyExclusive(GenericParameterSymbol a, GenericParameterSymbol b)
+    {
+        // Built-in Sized / !Sized exclusivity.
+        var sizedA = a.GetEffectiveSizedPolarity(context);
+        var sizedB = b.GetEffectiveSizedPolarity(context);
+        if ((sizedA == EishoCodec.TraitBoundPolarity.Positive && sizedB == EishoCodec.TraitBoundPolarity.Negative) ||
+            (sizedA == EishoCodec.TraitBoundPolarity.Negative && sizedB == EishoCodec.TraitBoundPolarity.Positive))
+            return true;
+
+        // Built-in Managed / !Managed exclusivity.
+        var managedA = a.GetEffectiveManagedPolarity(context);
+        var managedB = b.GetEffectiveManagedPolarity(context);
+        if ((managedA == EishoCodec.TraitBoundPolarity.Positive && managedB == EishoCodec.TraitBoundPolarity.Negative) ||
+            (managedA == EishoCodec.TraitBoundPolarity.Negative && managedB == EishoCodec.TraitBoundPolarity.Positive))
+            return true;
+
+        // Built-in Class vs Struct exclusivity (`Class` cannot be `Struct` and vice versa).
+        bool aClass = a.RequiresClass(context);
+        bool bClass = b.RequiresClass(context);
+        bool aStruct = a.RequiresStruct(context);
+        bool bStruct = b.RequiresStruct(context);
+        if ((aClass && bStruct) || (bClass && aStruct))
+            return true;
+
+        // Explicit positive vs negative bound on the same trait.
+        for (int i = 0; i < a.TraitBounds.Count; i++)
+        {
+            var ba = a.TraitBounds[i];
+            if (ba.Polarity == EishoCodec.TraitBoundPolarity.Relaxed || ba.Trait.Handle is not { } ha)
+                continue;
+            var uha = context.UnwrapAlias(ha);
+
+            for (int j = 0; j < b.TraitBounds.Count; j++)
+            {
+                var bb = b.TraitBounds[j];
+                if (bb.Polarity == EishoCodec.TraitBoundPolarity.Relaxed || bb.Trait.Handle is not { } hb)
+                    continue;
+                if (context.UnwrapAlias(hb) != uha)
+                    continue;
+                if ((ba.Polarity == EishoCodec.TraitBoundPolarity.Positive && bb.Polarity == EishoCodec.TraitBoundPolarity.Negative) ||
+                    (ba.Polarity == EishoCodec.TraitBoundPolarity.Negative && bb.Polarity == EishoCodec.TraitBoundPolarity.Positive))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Applies implicit base types (<c>Struct</c>, <c>Enum</c>, <c>Class</c>, <c>Object</c>) to a top-level type symbol when applicable.</summary>
@@ -1418,13 +1714,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Layout, out var layoutH) && unwrappedRequired == layoutH)
             return true;
 
-        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unmanaged, out var unmanagedH) && unwrappedRequired == unmanagedH)
-        {
-            if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
-                return context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresUnmanaged(context) == true;
-            return !IsManagedHandle(context, unwrappedCandidate);
-        }
-
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Managed, out var managedH) && unwrappedRequired == managedH)
         {
             if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
@@ -1453,20 +1742,10 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
                 return TypeRef.Resolved(unwrappedCandidate).IsSized(context);
         }
 
-        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unsized, out var unsizedH) && unwrappedRequired == unsizedH)
+        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structH) && unwrappedRequired == structH)
         {
             if (unwrappedCandidate.Kind == SymbolKind.GenericParameter)
-            {
-                var gpUnsized = context.GetGenericParameterSymbol(unwrappedCandidate);
-                if (gpUnsized is null || gpUnsized.RequiresSized(context))
-                    return false;
-                if (gpUnsized.HasExplicitUnsized)
-                    return true;
-            }
-            else if (!candidateIsTrait)
-            {
-                return TypeRef.Resolved(unwrappedCandidate).IsKnownUnsized(context);
-            }
+                return context.GetGenericParameterSymbol(unwrappedCandidate)?.RequiresStruct(context) == true;
         }
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Transfer, out var transferH) && unwrappedRequired == transferH)
@@ -1584,7 +1863,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
     }
 
     /// <summary>
-    /// Evaluates whether <paramref name="requiredHandle"/> is the <c>Managed</c> or <c>Unmanaged</c> category marker trait.
+    /// Evaluates whether <paramref name="requiredHandle"/> is the <c>Managed</c> category marker trait.
     /// </summary>
     internal static bool TrySatisfiesCategoryMarkerConstraint(
         ResolutionContext context,
@@ -1593,12 +1872,6 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         out bool satisfied)
     {
         var unwrappedRequired = context.UnwrapAlias(requiredHandle);
-
-        if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Unmanaged, out var unmanagedH) && unwrappedRequired == unmanagedH)
-        {
-            satisfied = !IsManagedType(context, argType);
-            return true;
-        }
 
         if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Managed, out var managedH) && unwrappedRequired == managedH)
         {
@@ -1621,6 +1894,9 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         if (type.SpecialType is PointerSemanticType or ReferenceSemanticType or FunctionSemanticType)
             return false;
+
+        if (type.SpecialType is ManagedReferenceSemanticType)
+            return true;
 
         if (type.SpecialType is TupleSemanticType tup)
             return tup.Elements.Any(e => IsManagedType(context, e.Type, visited));
@@ -1665,12 +1941,12 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         };
     }
 
-    /// <summary> Returns whether a constraint target relaxes the default <c>Struct + Unmanaged</c> bound on generic parameters. </summary>
+    /// <summary> Returns whether a constraint target requires <c>Managed</c> or <c>Class</c>/<c>Object</c>. </summary>
     internal static bool ConstraintRelaxesUnmanagedDefault(ResolutionContext context, SymbolHandle constraintHandle)
     {
         var unwrapped = context.UnwrapAlias(constraintHandle);
         if (context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var kind) &&
-            kind is IntrinsicTypeKind.Layout or IntrinsicTypeKind.Unsized or IntrinsicTypeKind.Object or IntrinsicTypeKind.Class or IntrinsicTypeKind.Managed)
+            kind is IntrinsicTypeKind.Object or IntrinsicTypeKind.Class or IntrinsicTypeKind.Managed)
         {
             return true;
         }
@@ -1678,7 +1954,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Class || ts.Flags.HasFlag(TypeFlags.Managed),
-            GenericParameterSymbol gp => gp.RequiresManaged(context) || gp.HasExplicitObject || gp.HasExplicitClass,
+            GenericParameterSymbol gp => gp.RequiresManaged(context) || gp.RequiresClass(context),
             _ => false
         };
     }
@@ -1746,7 +2022,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
         return context.GetSymbol(unwrapped) switch
         {
             TypeSymbol ts => ts.TypeKind == TypeKind.Class,
-            GenericParameterSymbol gp => gp.HasExplicitClass ||
+            GenericParameterSymbol gp => gp.RequiresClass(context) ||
                 (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Class, out var classH) &&
                  gp.Constraints.Any(c => c.Handle is { } ch && SatisfiesConstraint(context, ch, classH, []))),
             _ => false

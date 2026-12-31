@@ -908,7 +908,7 @@ internal static class BuiltinConstIntrinsics
                     var recv = receiverCell?.Value.Deref() ?? ConstVal.NoneVal;
                     if (recv.Kind != ConstValKind.MacroSpan || recv.SpanVal is not { } sv)
                         return ConstVal.NoneVal;
-                    return ConstVal.Str(sv.Source?.FilePath ?? "<single-file>");
+                    return ConstVal.Str(sv.Source?.FilePath ?? string.Empty);
                 }),
 
             ["MacroSpan.Line"] = new(

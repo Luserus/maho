@@ -1,4 +1,4 @@
-Name: "Std.IO"
+Name: "StdIO"
 OutputType: lib
 ImplicitTopLevel: false
 References: [

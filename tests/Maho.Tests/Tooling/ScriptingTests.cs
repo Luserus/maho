@@ -14,16 +14,16 @@ public sealed class ScriptingTests
             File.WriteAllText(scriptFile, """
                 [IntrinsicType("Layout")] trait Layout;
                 [IntrinsicType("Sized")] trait Sized : Layout;
-                [IntrinsicType("Unsized")] trait Unsized : Layout;
+                [IntrinsicType("Managed")] trait Managed : Layout;
                 attribute IntrinsicType(name: Str&);
                 [IntrinsicType("UInt8")] struct UInt8;
                 [IntrinsicType("Int8")] struct Int8;
                 [IntrinsicType("Int64")] struct Int64;
                 [IntrinsicType("NUInt")] struct NUInt;
                 [IntrinsicType("Slice")] struct Slice<T, D : int = 1>;
-                [IntrinsicType("Metadata")] struct Metadata<T> where T : Layout;
-                [IntrinsicType("Reference")] struct Reference<T> where T : Layout { p: NUInt; metadata: Metadata<T>; }
-                [IntrinsicType("Pointer")] struct Pointer<T> where T : Layout { p: NUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Metadata")] struct Metadata<T> where T : ?Sized, ?Managed;
+                [IntrinsicType("Reference")] struct Reference<T> where T : ?Sized, !Managed { p: NUInt; metadata: Metadata<T>; }
+                [IntrinsicType("Pointer")] struct Pointer<T> where T : ?Sized, ?Managed { p: NUInt; metadata: Metadata<T>; }
                 [IntrinsicType("Str")] struct Str { data: UInt8[]; }
                 [IntrinsicType("Int32")] struct Int32;
                 [IntrinsicType("Struct")]

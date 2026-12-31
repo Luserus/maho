@@ -256,7 +256,7 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             string programFile = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(projectFile, "EntryFile : \"Program.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(programFile, "call();");
@@ -298,7 +298,7 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             string programFile = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(projectFile, "EntryFile : \"Program.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(programFile, "public struct Widget;");
@@ -339,7 +339,7 @@ public sealed class MiryoTests
         try
         {
             Directory.SetCurrentDirectory(tempDir);
-            string projectFile = Path.Combine(tempDir, "App.mhpr");
+            string projectFile = Path.Combine(tempDir, "App.mrpr");
             string programFile = Path.Combine(tempDir, "Program.mh");
             File.WriteAllText(projectFile, "EntryFile : \"Program.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(programFile, "public struct Widget;\npublic struct Widget;");
@@ -397,7 +397,7 @@ public sealed class MiryoTests
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_Clean_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
-        File.WriteAllText(Path.Combine(tempDir, "App.mhpr"), "EntryFile : \"Program.mh\";\n");
+        File.WriteAllText(Path.Combine(tempDir, "App.mrpr"), "EntryFile : \"Program.mh\";\n");
         File.WriteAllText(Path.Combine(tempDir, "Program.mh"), "");
         Directory.CreateDirectory(Path.Combine(tempDir, "bin"));
         Directory.CreateDirectory(Path.Combine(tempDir, "obj"));
@@ -447,7 +447,7 @@ public sealed class MiryoTests
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "Miryo_CleanRoot_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
-        File.WriteAllText(Path.Combine(tempDir, "App.mhpr"), "EntryFile : \"Program.mh\";\nBinDirectory : \".\";\n");
+        File.WriteAllText(Path.Combine(tempDir, "App.mrpr"), "EntryFile : \"Program.mh\";\nBinDirectory : \".\";\n");
         File.WriteAllText(Path.Combine(tempDir, "Program.mh"), "");
 
         try
@@ -746,12 +746,12 @@ public sealed class MiryoTests
 
         try
         {
-            string libMhpr = Path.Combine(libDir, "Lib.mhpr");
+            string libMhpr = Path.Combine(libDir, "Lib.mrpr");
             File.WriteAllText(libMhpr, "EntryFile : \"Lib.mh\";\nImplicitTopLevel : true;\n");
             File.WriteAllText(Path.Combine(libDir, "Lib.mh"), "public struct LibItem;");
 
-            string appMhpr = Path.Combine(appDir, "App.mhpr");
-            File.WriteAllText(appMhpr, "EntryFile : \"Program.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../Lib/Lib.mhpr\" ];\n");
+            string appMhpr = Path.Combine(appDir, "App.mrpr");
+            File.WriteAllText(appMhpr, "EntryFile : \"Program.mh\";\nImplicitTopLevel : true;\nProjectsReferenced : [ \"../Lib/Lib.mrpr\" ];\n");
             string programPath = Path.Combine(appDir, "Program.mh");
             File.WriteAllText(programPath, "public struct AppEntry;");
 
@@ -781,7 +781,7 @@ public sealed class MiryoTests
         {
             Directory.SetCurrentDirectory(tempDir);
 
-            string projFile = Path.Combine(projDir, "App.mhpr");
+            string projFile = Path.Combine(projDir, "App.mrpr");
             File.WriteAllText(projFile, "Name: \"App\";\nEntryFile: \"Main.mh\";\nImplicitTopLevel: true;\n");
             File.WriteAllText(Path.Combine(projDir, "Main.mh"), "let broken = UnknownSymbol;\n");
 

@@ -227,6 +227,12 @@ public sealed class EishoReader
         return SliceRange(GenericParamDefs, fields[fieldRow].FirstGenericParam, fields[fieldRow + 1].FirstGenericParam);
     }
 
+    public ReadOnlySpan<GenericConstraintRow> GetGenericConstraintsOfParam(int genericParamRow)
+    {
+        var gps = GetTableWithSentinel<GenericParamDefRow>(TableId.GenericParamDef);
+        return SliceRange(GenericConstraints, gps[genericParamRow].FirstConstraint, gps[genericParamRow + 1].FirstConstraint);
+    }
+
     public ReadOnlySpan<FieldInstRow> GetFieldInstsOfTypeInst(int typeInstRow)
     {
         var insts = GetTableWithSentinel<TypeInstRow>(TableId.TypeInst);

@@ -1,4 +1,4 @@
-Name: "Std.Runtime.Reflection"
+Name: "StdRuntimeReflection"
 OutputType: lib
 ImplicitTopLevel: false
 References: [

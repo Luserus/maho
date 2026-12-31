@@ -1,7 +1,7 @@
-Name: "Std.Meta"
+Name: "StdRuntimePlatform"
 OutputType: lib
 ImplicitTopLevel: false
 References: [
-    "../Core"
+    "../../Core"
 ]
 

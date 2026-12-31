@@ -31,14 +31,15 @@ internal sealed partial class DeclarationResolutionPass
     private static readonly UInt128 AllowedFreeFunc =
         ModBit(MatchingKeywordKind.Public) | ModBit(MatchingKeywordKind.Internal) | ModBit(MatchingKeywordKind.Extern) |
         ModBit(MatchingKeywordKind.Unsafe) | ModBit(MatchingKeywordKind.UnsafeOnly) | ModBit(MatchingKeywordKind.Partial) |
-        ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly);
+        ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly) | ModBit(MatchingKeywordKind.Async);
     private static readonly UInt128 AllowedTraitMethod =
         ModBit(MatchingKeywordKind.Unsafe) | ModBit(MatchingKeywordKind.UnsafeOnly) |
-        ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly);
+        ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly) | ModBit(MatchingKeywordKind.Async);
     private static readonly UInt128 AllowedExplicitTraitMethod =
         ModBit(MatchingKeywordKind.Extern) | ModBit(MatchingKeywordKind.Virtual) | ModBit(MatchingKeywordKind.Override) |
         ModBit(MatchingKeywordKind.Unsealed) | ModBit(MatchingKeywordKind.Unsafe) | ModBit(MatchingKeywordKind.UnsafeOnly) |
-        ModBit(MatchingKeywordKind.Partial) | ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly);
+        ModBit(MatchingKeywordKind.Partial) | ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly) |
+        ModBit(MatchingKeywordKind.Async);
     private static readonly UInt128 AllowedMethod =
         AllowedExplicitTraitMethod | ModBit(MatchingKeywordKind.Public) | ModBit(MatchingKeywordKind.Internal) |
         ModBit(MatchingKeywordKind.Protected) | ModBit(MatchingKeywordKind.Private);
@@ -86,12 +87,13 @@ internal sealed partial class DeclarationResolutionPass
         MatchingKeywordKind.Public or MatchingKeywordKind.Internal or MatchingKeywordKind.Protected or MatchingKeywordKind.Private => ModifierCategory.Visibility,
         MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic => ModifierCategory.Linkage,
         MatchingKeywordKind.Static => ModifierCategory.Storage,
-        MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed => ModifierCategory.Polymorphism,
+        MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Auto => ModifierCategory.Polymorphism,
         MatchingKeywordKind.NonInherit => ModifierCategory.Inheritance,
         MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly => ModifierCategory.Safety,
         MatchingKeywordKind.Partial => ModifierCategory.Partial,
         MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Readonly or MatchingKeywordKind.Mut => ModifierCategory.Mutability,
         MatchingKeywordKind.Managed or MatchingKeywordKind.Untagged => ModifierCategory.Layout,
+        MatchingKeywordKind.Async => ModifierCategory.Partial,
         _ => ModifierCategory.None
     };
 
@@ -114,7 +116,7 @@ internal sealed partial class DeclarationResolutionPass
                 if (type.TypeKind == TypeKind.Union)
                     allowed |= ModBit(MatchingKeywordKind.Untagged);
                 if (type.TypeKind == TypeKind.Trait)
-                    allowed |= ModBit(MatchingKeywordKind.NonInherit);
+                    allowed |= ModBit(MatchingKeywordKind.NonInherit) | ModBit(MatchingKeywordKind.Auto);
 
                 string baseKind = type.TypeKind switch
                 {

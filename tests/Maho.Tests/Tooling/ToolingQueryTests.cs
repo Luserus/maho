@@ -10,6 +10,7 @@ namespace Maho.Tests;
 
 public class ToolingQueryTests : IDisposable
 {
+    private static readonly string Prelude = CompilerTestBed.FullPrelude;
     private readonly string testDir;
     private readonly string preludePath;
 
@@ -334,7 +335,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetHover_VariableFunctionAndClosure_UsesMahoSyntaxAndHidesInternalClosureName()
     {
-        var comp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var comp = Compilation.FromSource(Prelude + """
             public func DoubleIt(n: int32) -> int32 { return n; }
 
             public func Main() -> int32
@@ -407,7 +408,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void ArrowOperator_SupportsDefinitionHoverAndReferences_ToArrowImplementation()
     {
-        var comp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var comp = Compilation.FromSource(Prelude + """
             public struct Point
             {
                 public x: int32;
@@ -470,7 +471,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void MatchOnOptionalReference_BindsPatternVariantAndPayload_AndDoesNotFallBackToEnclosingFunction()
     {
-        var comp = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var comp = Compilation.FromSource(Prelude + """
             [IntrinsicType("Optional")]
             public enum Optional<T>
             {
@@ -641,7 +642,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetSemanticTokens_SeparatesControlFlowAndContextualKeywordsFromDeclAndLiteralKeywords()
     {
-        string source = CompilerTestBed.FullPrelude + """
+        string source = Prelude + """
             public struct Item where int32 : Sized
             {
                 public val: int32;
@@ -689,7 +690,7 @@ public class ToolingQueryTests : IDisposable
 
         // Compile-time literal parameter kinds inside `literal` functions are blue 'keyword' WITHOUT 'control',
         // while the same identifier outside `literal` parameters (e.g. `struct char`) remains a type token.
-        string litSource = CompilerTestBed.FullPrelude + """
+        string litSource = Prelude + """
             public struct char : Sized;
             public struct LitKindDemo
             {
@@ -732,7 +733,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetCompletions_MemberAccess_ExcludesPrivateAndExplicitTraitMembers()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public trait Adder
             {
                 func Add(this&, other: int32) -> int32;
@@ -830,7 +831,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetCompletions_StaticTypeAndTypePosition_RespectsVisibility()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public enum Color
             {
                 Red,
@@ -880,7 +881,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetCompletions_CrossModuleVisibility_HidesInternalAndPrivateMembers()
     {
-        var modA = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var modA = Compilation.FromSource(Prelude + """
             public trait NumberAdd
             {
                 func Add(this&, rhs: int32) -> int32;
@@ -958,7 +959,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetCompletions_SuggestsLocalVariables_BeforeIdentifierStatementsAndInTopLevel()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public struct Acc { public func Step(this) -> () {} }
 
             public func Compute(paramVal: int32) -> int32
@@ -990,7 +991,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Contains(items2, static c => c.Label == "localTwo" && c.Kind == "variable");
 
         // Top-level statements file (#pragma toplevel enable)
-        string topCode = "#pragma toplevel enable;\n" + CompilerTestBed.FullPrelude + """
+        string topCode = "#pragma toplevel enable;\n" + Prelude + """
             let topAlpha: int32 = 5;
             top
             """;
@@ -1004,7 +1005,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void EmbeddedReturnInIfElse_AndReturnKeywordHoverBehavior()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public func EmbeddedIfReturn(cond: bool, x: int32) -> int32
             {
                 if (cond)
@@ -1069,7 +1070,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void MultiHopMemberCompletionAndTypeTokens_WorkBeforeTypeIdentifierDeclarations()
     {
-        string commonHeader = CompilerTestBed.FullPrelude + """
+        string commonHeader = Prelude + """
             public struct Bag<T>
             {
                 public item: T;
@@ -1151,7 +1152,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetHover_GenericDeclarationsAndTypeParams_IncludeWhereClauses()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public trait Printable
             {
                 func Format(this&) -> int32;
@@ -1213,13 +1214,13 @@ public class ToolingQueryTests : IDisposable
         var (tpL, tpC) = PosAfter(code, "Compare<");
         var tpHover = model.GetHover(tpL, tpC);
         Assert.NotNull(tpHover);
-        Assert.Equal("(type parameter) T where T : Printable, Sized, Struct, Unmanaged", tpHover!.DisplayString);
+        Assert.Equal("(type parameter) T where T : Printable, Sized, !Managed, Struct", tpHover!.DisplayString);
     }
 
     [Fact]
     public void GetCompletions_LiteralMemberAccess_SupportsDefaultAndContextualTypes()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public extension int32
             {
                 public func Abs(this&) -> int32 { return 0; }
@@ -1286,7 +1287,7 @@ public class ToolingQueryTests : IDisposable
                 }
             }
             """;
-        var depComp = Compilation.FromSource(CompilerTestBed.FullPrelude + depCode, "dep.mh",
+        var depComp = Compilation.FromSource(Prelude + depCode, "dep.mh",
             new CompilationOptions { ModuleName = "ExtMod", RootDirectory = "/tmp" });
         Assert.False(depComp.HasErrors);
 
@@ -1391,7 +1392,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void ArrayAndMatchLiteralCollapsing_CollapsesVarArrayAndNestedMatchArmLiterals()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public enum Cat { A, B }
 
             public func Compute(c: Cat) -> int32
@@ -1418,7 +1419,7 @@ public class ToolingQueryTests : IDisposable
         var (litLine, litCol) = PosAfter(code, "A => 1");
         Assert.Equal("int32", model.GetHover(litLine, litCol)?.DisplayString);
 
-        string badLen = CompilerTestBed.FullPrelude + """
+        string badLen = Prelude + """
             public func Bad()
             {
                 let arr = [1, 2, 3];
@@ -1432,7 +1433,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetHover_SyntaxTypes_ShowResolvedTypesInsteadOfEnclosingDeclarations()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public alias EmptyAlias = ();
 
             public struct TypeHoverHost
@@ -2375,7 +2376,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void ColonTypeAnnotation_Completions_SuggestTypesInLetParamPropertyAndUnion()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public struct CustomWidget
             {
                 public Prop: 
@@ -2408,7 +2409,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void CollectionExpression_Hover_ShowsTargetTypeAndWithTraitMethod()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public trait CollectionAdd<T>
             {
                 [OperatorFunction("CollectionAdd")]
@@ -2454,7 +2455,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetSignatureHelp_InstanceMethodAndConstructor_OmitsReceiverFromParameters()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public struct Builder : Constructor<int32, int32>
             {
                 public value: int32;
@@ -2512,7 +2513,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GetCompletions_ExpressionContext_OrdersLocalsMethodsFunctionsNestedThenGlobalTypes()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public func GlobalFn() -> () { }
 
             public struct GlobalType
@@ -2555,7 +2556,7 @@ public class ToolingQueryTests : IDisposable
         string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"maho_inc_comp_{System.Guid.NewGuid():N}.mh");
         try
         {
-            string v1 = CompilerTestBed.FullPrelude + """
+            string v1 = Prelude + """
                 public func TestInc(num: int32, flag: bool) -> int32
                 {
                     let val: int32 = num;
@@ -2588,7 +2589,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void GenericInstanceAndFunction_Hover_SubstitutesConcreteTypes()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public struct Wrapper<T>
             {
                 public value: T;
@@ -2629,7 +2630,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void ExtensionIndexerRangeAndFunctionInvoke_Hover_SubstitutesConcreteTypes()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public struct RangeFull;
             public struct MyRange<T> { public start: T; public end: T; }
             public struct MyRangeIter<T> { public cur: T; }
@@ -2687,7 +2688,7 @@ public class ToolingQueryTests : IDisposable
     [Fact]
     public void PropertyBackingField_AndContextualFieldValue_HoverAndResolve()
     {
-        string code = CompilerTestBed.FullPrelude + """
+        string code = Prelude + """
             public struct Counter
             {
                 public Auto: int32 { get; set; }
@@ -2760,7 +2761,7 @@ public class ToolingQueryTests : IDisposable
         Assert.StartsWith("(local) field: int32", shHover!.DisplayString);
 
         // Unescaped shadowing `let field = 7;` inside a property accessor is rejected with MH2021
-        var shadowBad = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var shadowBad = Compilation.FromSource(Prelude + """
             public struct BadShadow
             {
                 public X: int32
@@ -2776,7 +2777,7 @@ public class ToolingQueryTests : IDisposable
         Assert.Contains(shadowBad.Diagnostics, static d => d.Code == "MH2021");
 
         // Trait property using contextual `field` reports MH2020
-        var bad = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+        var bad = Compilation.FromSource(Prelude + """
             public trait Bad
             {
                 X: int32 { get => field; }

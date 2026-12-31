@@ -2,3 +2,12 @@ namespace Std;
 
 [IntrinsicType("Class")]
 public unsealed class Class : Object;
+
+public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Class
+{
+    [IntrinsicFunction("Class.New()")]
+    func ManagedNew.New() -> T;
+
+    [IntrinsicFunction("Class.DefaultInit()")]
+    func ManagedConstructor.Init(ref mut this) -> ();
+}

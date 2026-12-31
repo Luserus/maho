@@ -183,6 +183,19 @@ public static class EilIntrinsicOps
     public const uint CpuCount = 0x0623;
     public const uint RdTsc = 0x0624;
 
+    // 0x0700..0x07FF — Memory, Address, Deref, Construction & Logical Intrinsics
+    public const uint AddressOf = 0x0700;
+    public const uint AddressOfMut = 0x0701;
+    public const uint Deref = 0x0702;
+    public const uint Arrow = 0x0703;
+    public const uint StructNew = 0x0704;
+    public const uint DefaultInit = 0x0705;
+    public const uint ClassNew = 0x0706;
+    public const uint MemoryZeroed = 0x0707;
+    public const uint LogicalAnd = 0x0710;
+    public const uint LogicalOr = 0x0711;
+    public const uint LogicalNot = 0x0712;
+
     /// <summary>Maps a canonical intrinsic name string (e.g. from <c>[IntrinsicType]</c> / <c>[IntrinsicFunction]</c>) to its <c>OpOrSysId</c>.</summary>
     public static uint ResolveId(string? name)
     {
@@ -248,13 +261,23 @@ public static class EilIntrinsicOps
                 "RemainderAssignment" or "RemAssign" => isFloat ? FRemAssign : (isUnsigned ? RemAssignU : RemAssignS),
                 "UnaryNegation" or "Neg" or "Negate" => isFloat ? FNeg : NegWrap,
                 "UnaryPositive" or "Positive" => isFloat ? FAdd : AddWrap,
-                "BitwiseAnd" or "LogicalAnd" or "And" => BitAnd,
-                "BitwiseAndAssignment" or "BitAndAssign" or "AndAssign" => BitAndAssign,
-                "BitwiseOr" or "LogicalOr" or "Or" => BitOr,
-                "BitwiseOrAssignment" or "BitOrAssign" or "OrAssign" => BitOrAssign,
-                "BitwiseXor" or "Xor" => BitXor,
-                "BitwiseXorAssignment" or "BitXorAssign" or "XorAssign" => BitXorAssign,
-                "BitwiseNot" or "LogicalNot" or "Not" => BitNot,
+                "BitwiseAnd" => BitAnd,
+                "LogicalAnd" => LogicalAnd,
+                "BitwiseAndAssignment" or "BitAndAssign" => BitAndAssign,
+                "BitwiseOr" => BitOr,
+                "LogicalOr" => LogicalOr,
+                "BitwiseOrAssignment" or "BitOrAssign" => BitOrAssign,
+                "BitwiseXor" => BitXor,
+                "BitwiseXorAssignment" or "BitXorAssign" => BitXorAssign,
+                "BitwiseNot" => BitNot,
+                "LogicalNot" => LogicalNot,
+                "AddressOf" => AddressOf,
+                "AddressOfMut" => AddressOfMut,
+                "Deref" => Deref,
+                "Arrow" => Arrow,
+                "New" => string.Equals(prefix, "Class", StringComparison.Ordinal) ? ClassNew : StructNew,
+                "DefaultInit" => DefaultInit,
+                "Zeroed" => string.Equals(prefix, "Memory", StringComparison.Ordinal) ? MemoryZeroed : None,
                 "LeftShift" or "Shl" => Shl,
                 "LeftShiftAssignment" or "ShlAssign" => ShlAssign,
                 "RightShift" or "Shr" => isUnsigned ? ShrL : ShrA,
@@ -311,10 +334,13 @@ public static class EilIntrinsicOps
             "Division" or "Div" => DivS,
             "Remainder" or "Rem" => RemS,
             "UnaryNegation" or "Neg" => NegWrap,
-            "BitwiseAnd" or "LogicalAnd" or "And" => BitAnd,
-            "BitwiseOr" or "LogicalOr" or "Or" => BitOr,
-            "BitwiseXor" or "Xor" => BitXor,
-            "BitwiseNot" or "LogicalNot" or "Not" => BitNot,
+            "BitwiseAnd" => BitAnd,
+            "LogicalAnd" => LogicalAnd,
+            "BitwiseOr" => BitOr,
+            "LogicalOr" => LogicalOr,
+            "BitwiseXor" => BitXor,
+            "BitwiseNot" => BitNot,
+            "LogicalNot" => LogicalNot,
             "LeftShift" or "Shl" => Shl,
             "RightShift" or "Shr" => ShrA,
             "RotateLeft" or "Rotl" => Rotl,
@@ -451,6 +477,17 @@ public static class EilIntrinsicOps
         SysAlloc => "SysAlloc",
         SysFree => "SysFree",
         GcCollect => "GcCollect",
+        AddressOf => "AddressOf",
+        AddressOfMut => "AddressOfMut",
+        Deref => "Deref",
+        Arrow => "Arrow",
+        StructNew => "StructNew",
+        DefaultInit => "DefaultInit",
+        ClassNew => "ClassNew",
+        MemoryZeroed => "MemoryZeroed",
+        LogicalAnd => "LogicalAnd",
+        LogicalOr => "LogicalOr",
+        LogicalNot => "LogicalNot",
         _ => $"0x{id:X4}"
     };
 }

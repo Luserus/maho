@@ -7,8 +7,8 @@ public sealed class IndirectMemberAccessTests
         public trait Layout;
         [IntrinsicType("Sized")]
         public trait Sized : Layout;
-        [IntrinsicType("Unsized")]
-        public trait Unsized : Layout;
+        [IntrinsicType("Managed")]
+        public trait Managed : Layout;
 
         intrinsic attribute IntrinsicType(name: Str&);
         intrinsic attribute IntrinsicFunction(signature: Str&);
@@ -27,7 +27,7 @@ public sealed class IndirectMemberAccessTests
         public struct Slice<T, D : int = 1>;
 
         [IntrinsicType("Metadata")]
-        public struct Metadata<T> where T : Layout;
+        public struct Metadata<T> where T : ?Sized, ?Managed;
 
         public trait Deref<TReturn>
         {
@@ -60,7 +60,7 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("Reference")]
-        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Reference<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -73,7 +73,7 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("MutableReference")]
-        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : Layout
+        public struct MutReference<T> : Arrow<T mut&>, Deref<T mut&> where T : ?Sized, !Managed
         {
             raw: nuint;
             metadata: Metadata<T>;
@@ -86,7 +86,7 @@ public sealed class IndirectMemberAccessTests
         }
 
         [IntrinsicType("Pointer")]
-        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : Layout
+        public struct Pointer<T> : Arrow<T&>, Deref<T&> where T : ?Sized, !Managed
         {
             addr: nuint;
             metadata: Metadata<T>;
@@ -299,7 +299,7 @@ public sealed class IndirectMemberAccessTests
                 }
             }
 
-            public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : Layout
+            public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : ?Sized, !Managed
             {
                 inner: T mut&;
 
@@ -320,7 +320,7 @@ public sealed class IndirectMemberAccessTests
                 }
             }
 
-            public extension<T> Wrapper<T> where T : Layout
+            public extension<T> Wrapper<T> where T : ?Sized, !Managed
             {
                 public func Ext(this&) -> FlagB
                 {
@@ -361,7 +361,7 @@ public sealed class IndirectMemberAccessTests
                 public inner: Counter;
             }
 
-            public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : Layout
+            public struct Wrapper<T> : Arrow<T&>, ArrowMut<T mut&> where T : ?Sized, !Managed
             {
                 ptr: T mut&;
 

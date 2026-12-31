@@ -2361,4 +2361,44 @@ public sealed class Eil2LlvmIrTests
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void UnnamedRootModule_LoadsAndEmits_WhileUnnamedModuleRefThrows()
+    {
+        // Unnamed root module (ModuleDef.NameStr == 0)
+        var rootBuilder = new EishoBuilder();
+        var i32Tok = MetaToken.Make(TableId.TypeDef, 0);
+        rootBuilder.TypeDefs.Add(new TypeDefRow { NameStr = rootBuilder.Strings.Add("Int32"), PackedFlags = TypeDefRow.Pack(TypeFlags.None, TypeKind.Struct), FirstMethod = 0 });
+        rootBuilder.IntrinsicBindings.Add(new IntrinsicBindingRow { Target = i32Tok, OpOrSysId = EilIntrinsicOps.TypeI32 });
+        rootBuilder.TypeDefs.SetSentinel(default);
+        uint sig = rootBuilder.Blobs.Add(new TypeSignatureEncoder().Function(CallingConventionKind.Default, [], e => e.Nominal(i32Tok)).ToBytes());
+        var body = new EilBodyBuilder(0);
+        uint bb = body.DefineBlock();
+        body.EmitRet(bb, EilOperand.Constant(EilConst.Int(i32Tok, 42)));
+        var (off, len) = rootBuilder.Il.AppendConcrete(body.ToBytes());
+        rootBuilder.FunctionBodies.Add(new FunctionBodyRow { IlOffset = off, IlLength = len, MaxStackOrRegs = body.TotalVarCount, FirstLocalVar = EishoFormat.NoneIndex, FirstExceptionClause = EishoFormat.NoneIndex, FirstLocalFunc = EishoFormat.NoneIndex, FirstLocalType = EishoFormat.NoneIndex, DeferredConstRow = EishoFormat.NoneIndex });
+        var mainTok = MetaToken.Make(TableId.FuncDef, 0);
+        rootBuilder.FuncDefs.Add(new FuncDefRow { NameStr = rootBuilder.Strings.Add("Main"), PackedFlags = FuncDefRow.Pack(FuncFlags.Static | FuncFlags.HasBody), SignatureBlob = sig, BodyRow = 0 });
+        rootBuilder.FuncDefs.SetSentinel(default);
+        var (gidLo, gidHi) = EishoFormat.ComputeModuleGlobalId128(string.Empty, string.Empty, string.Empty, EishoFormat.MajorVersion);
+        rootBuilder.ModuleDefs.Add(new ModuleDefRow { NameStr = 0, AbiVersion = EishoFormat.MajorVersion, EntryPointFunc = mainTok, ConcreteIlEnd = rootBuilder.Il.ConcreteLength, GlobalIdLo = gidLo, GlobalIdHi = gidHi });
+
+        var graph = ModuleGraph.LoadFromMemory(rootBuilder.BuildMetadata(), string.Empty);
+        Assert.Equal(string.Empty, graph.Root.ModuleName);
+        Assert.Equal($"_{gidLo:x16}{gidHi:x16}", graph.Root.GetIdentitySegment());
+
+        var diags = new List<Eil2LlvmIrDiagnostic>();
+        string ir = new LlvmModuleEmitter().Emit(
+            graph.Root,
+            TargetSpec.Parse("x86_64-unknown-linux-gnu"),
+            SysMode.Libc, EhMode.Abort, GcMode.None, diags, graph);
+        Assert.DoesNotContain(diags, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Contains("ret i32 42", ir);
+
+        // Module with an unnamed ModuleRef dependency must fail loudly
+        var badBuilder = new EishoBuilder();
+        badBuilder.ModuleRefs.Add(new ModuleRefRow { CanonicalNameStr = 0, Flags = ModuleRefFlags.Direct });
+        badBuilder.ModuleDefs.Add(new ModuleDefRow { NameStr = badBuilder.Strings.Add("Consumer"), ConcreteIlEnd = badBuilder.Il.ConcreteLength });
+        Assert.Throws<InvalidDataException>(() => ModuleGraph.LoadFromMemory(badBuilder.BuildMetadata(), "Consumer"));
+    }
 }

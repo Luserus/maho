@@ -26,6 +26,13 @@ internal sealed record GeneratorLoweringInfo(
     IReadOnlyList<SymbolHandle>? GenericParameters = null,
     MetaToken DropFuncToken = default);
 
+/// <summary>Tracks an active EH region enclosing a <c>yield</c> suspension point in a generator.</summary>
+internal readonly record struct GeneratorEhRegion(
+    int TryId,
+    uint TryStartBb,
+    BlockExpression? FinallyBlock,
+    bool InFinally);
+
 /// <summary>Active state-machine lowering context attached to <see cref="IlLowerer.LowerState"/> while lowering a generator's <c>Next</c> method.</summary>
 internal sealed class GeneratorLoweringState
 {
@@ -34,6 +41,9 @@ internal sealed class GeneratorLoweringState
     public uint DoneBb { get; }
     public List<(long StateId, uint ResumeBb)> ResumeCases { get; } = [];
     public Dictionary<uint, MetaToken> OwningInitFlags { get; } = [];
+    public Stack<GeneratorEhRegion> ActiveEhRegions { get; } = new();
+    public Dictionary<long, BlockExpression[]> YieldFinallyChains { get; } = [];
+    public int NextTryId { get; set; } = 1;
     public int NextStateId { get; set; } = 1;
 
     public GeneratorLoweringState(GeneratorLoweringInfo info, uint switchDispatchBb, uint doneBb)
@@ -57,6 +67,66 @@ internal sealed class GeneratorLoweringState
 internal static class GeneratorLowerer
 {
     public const int DoneState = -1;
+
+    /// <summary>Returns whether <paramref name="body"/> contains a <c>yield</c> nested inside a <c>try</c> block with a <c>finally</c> clause.</summary>
+    public static bool ContainsTryFinallyYield(FunctionBody? body) => body switch
+    {
+        FunctionBlockBody block => ContainsTryFinallyYieldInLocals(block.Locals, inTryFinally: false),
+        _ => false
+    };
+
+    private static bool ContainsTryFinallyYieldInLocals(IReadOnlyList<Local>? locals, bool inTryFinally)
+    {
+        if (locals is null) return false;
+        for (int i = 0; i < locals.Count; i++)
+        {
+            var loc = locals[i];
+            if (loc is LocalYieldStatement && inTryFinally) return true;
+            if (loc is LocalExpressionStatement es && ContainsTryFinallyYieldInExpr(es.Expression, inTryFinally)) return true;
+            if (loc is LocalVariableDeclarationStatement vd && vd.Declaration.Declarator.Initializer?.Initializer is { } init &&
+                ContainsTryFinallyYieldInExpr(init, inTryFinally)) return true;
+            if (loc is LocalReturnStatement rs && rs.Statement.Expression is { } rx &&
+                ContainsTryFinallyYieldInExpr(rx, inTryFinally)) return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsTryFinallyYieldInExpr(Expression expr, bool inTryFinally)
+    {
+        switch (expr)
+        {
+            case LambdaExpression:
+                return false;
+            case BlockExpression block:
+                return ContainsTryFinallyYieldInLocals(block.Locals, inTryFinally) ||
+                       (block.FinalExpression is { } fe && ContainsTryFinallyYieldInExpr(fe, inTryFinally));
+            case TryExpression tryExpr:
+                bool childFlag = inTryFinally || tryExpr.FinallyClause is not null;
+                if (tryExpr.TryBlock is not null && ContainsTryFinallyYieldInExpr(tryExpr.TryBlock, childFlag)) return true;
+                foreach (var c in tryExpr.CatchClauses)
+                {
+                    if (c.Block is not null && ContainsTryFinallyYieldInExpr(c.Block, childFlag)) return true;
+                }
+                return tryExpr.FinallyClause?.Block is not null && ContainsTryFinallyYieldInExpr(tryExpr.FinallyClause.Block, inTryFinally);
+            case IfExpression ifExpr:
+                return (ifExpr.ThenExpression is not null && ContainsTryFinallyYieldInExpr(ifExpr.ThenExpression, inTryFinally)) ||
+                       (ifExpr.ElseExpression?.Expression is not null && ContainsTryFinallyYieldInExpr(ifExpr.ElseExpression.Expression, inTryFinally));
+            case WhileExpression whileExpr:
+                return whileExpr.Body is not null && ContainsTryFinallyYieldInExpr(whileExpr.Body, inTryFinally);
+            case ForExpression forExpr:
+                return forExpr.Body is not null && ContainsTryFinallyYieldInExpr(forExpr.Body, inTryFinally);
+            case MatchExpression matchExpr:
+                foreach (var arm in matchExpr.Arms)
+                {
+                    if (arm.Expression is not null && ContainsTryFinallyYieldInExpr(arm.Expression, inTryFinally)) return true;
+                }
+                return false;
+            case ParenthesizedExpression paren:
+                return ContainsTryFinallyYieldInExpr(paren.Expression, inTryFinally);
+            default:
+                return false;
+        }
+    }
 
     /// <summary>Returns whether <paramref name="body"/> directly contains a <c>yield</c> or <c>yield break</c> statement (excluding nested lambdas).</summary>
     public static bool ContainsYield(FunctionBody? body) => body switch
@@ -290,8 +360,17 @@ internal static class GeneratorLowerer
         IlLowerer.FinalizeBodyForGenerator(ctx, funcTok, body, firstLocalVar: EishoFormat.NoneIndex, isOpenGeneric: info.IsOpenGeneric, pendingOpenOffsets);
     }
 
+    internal sealed record GeneratorDropPlan(
+        Dictionary<long, BlockExpression[]> YieldFinallyChains,
+        GeneratorLoweringInfo RemappedInfo,
+        Dictionary<string, uint> VarSlots,
+        Dictionary<SymbolHandle, uint> VarByHandle,
+        Dictionary<uint, TypeRef> VarTypes,
+        Dictionary<VariableDeclaration, uint> VarSlotsBySyntax,
+        List<string?>? HoistedNames);
+
     /// <summary>Emits the <c>Next(this mut&amp;) -&gt; Optional&lt;TItem&gt;</c> state-machine step method for a generator.</summary>
-    public static void EmitNextMethodBody(
+    public static GeneratorDropPlan EmitNextMethodBody(
         LoweringContext ctx,
         OwnershipTypeClassifier classifier,
         Symbol symbol,
@@ -421,6 +500,7 @@ internal static class GeneratorLowerer
         body.EmitSwitch(dispatchBb, EilOperand.Copy(statePlace), doneBb, [.. cases]);
 
         IlLowerer.FinalizeBodyForGenerator(ctx, remappedInfo.NextFuncToken, body, firstLocalVar, isOpenGeneric: info.IsOpenGeneric, pendingOpenOffsets, hoistedNames);
+        return new GeneratorDropPlan(genState.YieldFinallyChains, remappedInfo, varSlots, varByHandle, varTypes, varSlotsBySyntax, hoistedNames);
         }
         finally
         {
@@ -435,23 +515,76 @@ internal static class GeneratorLowerer
         }
     }
 
-    /// <summary>Emits the synthesized <c>Drop(this mut&amp;) -&gt; ()</c> method for a generator holding owning locals or parameters.</summary>
+    /// <summary>Emits the synthesized <c>Drop(this mut&amp;) -&gt; ()</c> method for a generator holding owning locals/parameters or active <c>finally</c> blocks.</summary>
     public static void EmitDropMethodBody(
         LoweringContext ctx,
+        OwnershipTypeClassifier classifier,
         Symbol symbol,
         GeneratorLoweringInfo info,
-        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+        Dictionary<string, MetaToken> callableByName,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets,
+        GeneratorDropPlan? dropPlan = null)
     {
-        var body = new EilBodyBuilder(paramCount: 1, varCount: 1, EilBodyFlags.None);
+        var b = ctx.Builder;
+        var activeInfo = dropPlan?.RemappedInfo ?? info;
+        var hoistedCount = activeInfo.HoistedSlots.Count;
+        var body = new EilBodyBuilder(paramCount: 1, varCount: (ushort)(1 + hoistedCount), EilBodyFlags.None);
+        uint firstLocalVar = EishoFormat.NoneIndex;
+        List<string?>? hoistedNames = null;
+        if (dropPlan is { YieldFinallyChains.Count: > 0 } && hoistedCount > 0)
+        {
+            firstLocalVar = (uint)b.LocalVarDefs.Count;
+            hoistedNames = dropPlan.HoistedNames;
+            foreach (var (_, _, fieldType, _, _) in activeInfo.HoistedSlots)
+            {
+                uint typeBlob = fieldType.IsResolved ? MetadataLowerer.EncodeType(ctx, fieldType, isMethod: false) : 0;
+                b.LocalVarDefs.Add(new LocalVarDefRow { TypeBlob = typeBlob, Flags = VarFlags.Mut });
+            }
+        }
         uint entryBb = body.DefineBlock();
         uint cleanupBb = body.DefineBlock();
         uint exitBb = body.DefineBlock();
 
-        var statePlace = EilPlace.Var(0, EilPlaceProj.DerefRef(), new EilPlaceProj { Kind = EilPlaceProjKind.Field, Token = info.StateFieldToken });
-        body.EmitSwitch(entryBb, EilOperand.Copy(statePlace), cleanupBb, [(DoneState, exitBb)]);
+        var statePlace = EilPlace.Var(0, EilPlaceProj.DerefRef(), new EilPlaceProj { Kind = EilPlaceProjKind.Field, Token = activeInfo.StateFieldToken });
+        var dropCases = new List<(long, uint)> { (DoneState, exitBb) };
+
+        if (dropPlan is { YieldFinallyChains.Count: > 0 })
+        {
+            var dropGenState = new GeneratorLoweringState(activeInfo, entryBb, cleanupBb);
+            var dropState = new IlLowerer.LowerState(
+                ctx,
+                classifier,
+                body,
+                new Dictionary<string, uint>(dropPlan.VarSlots, StringComparer.Ordinal),
+                new Dictionary<SymbolHandle, uint>(dropPlan.VarByHandle),
+                new Dictionary<uint, TypeRef>(dropPlan.VarTypes),
+                callableByName,
+                [],
+                isOpenGeneric: activeInfo.IsOpenGeneric)
+            {
+                LocalVarSlotsBySyntax = dropPlan.VarSlotsBySyntax,
+                Generator = dropGenState
+            };
+            foreach (var (stateId, finChain) in dropPlan.YieldFinallyChains)
+            {
+                uint finEntryBb = body.DefineBlock();
+                dropCases.Add((stateId, finEntryBb));
+                uint curFin = finEntryBb;
+                ReloadHoistedSlots(dropState, curFin, paramsOnly: false);
+                foreach (var finBlock in finChain)
+                {
+                    if (!body.IsBlockTerminated(curFin))
+                        _ = IlLowerer.LowerBlockExprForGenerator(dropState, ref curFin, finBlock);
+                }
+                if (!body.IsBlockTerminated(curFin))
+                    body.EmitBr(curFin, cleanupBb);
+            }
+        }
+
+        body.EmitSwitch(entryBb, EilOperand.Copy(statePlace), cleanupBb, [.. dropCases]);
 
         uint curCleanup = cleanupBb;
-        EmitGuardedFieldDrops(ctx, body, ref curCleanup, info);
+        EmitGuardedFieldDrops(ctx, body, ref curCleanup, activeInfo);
         body.EmitAssign(curCleanup, statePlace, EilOperand.Constant(EilConst.Int(ctx.I32TypeToken, DoneState)));
         body.EmitBr(curCleanup, exitBb);
 
@@ -467,7 +600,7 @@ internal static class GeneratorLowerer
             body.EmitRet(exitBb, EilOperand.Constant(EilConst.Int(ctx.I32TypeToken, 0)));
         }
 
-        IlLowerer.FinalizeBodyForGenerator(ctx, info.DropFuncToken, body, firstLocalVar: EishoFormat.NoneIndex, isOpenGeneric: info.IsOpenGeneric, pendingOpenOffsets);
+        IlLowerer.FinalizeBodyForGenerator(ctx, activeInfo.DropFuncToken, body, firstLocalVar: firstLocalVar, isOpenGeneric: activeInfo.IsOpenGeneric, pendingOpenOffsets, hoistedNames);
     }
 
     private static void EmitGuardedFieldDrops(LoweringContext ctx, EilBodyBuilder body, ref uint bb, GeneratorLoweringInfo info)

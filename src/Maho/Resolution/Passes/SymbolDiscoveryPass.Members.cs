@@ -957,6 +957,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Const => TypeFlags.Const,
                 MatchingKeywordKind.ConstOnly => TypeFlags.Const | TypeFlags.ConstOnly,
                 MatchingKeywordKind.Managed => TypeFlags.Managed,
+                MatchingKeywordKind.Auto => TypeFlags.Auto,
                 _ => TypeFlags.None
             };
         }
@@ -1057,6 +1058,7 @@ internal sealed partial class SymbolDiscoveryPass
                 MatchingKeywordKind.Const => FunctionFlags.Const,
                 MatchingKeywordKind.ConstOnly => FunctionFlags.Const | FunctionFlags.ConstOnly,
                 MatchingKeywordKind.Extern => FunctionFlags.Extern,
+                MatchingKeywordKind.Async => FunctionFlags.Async,
                 _ => FunctionFlags.None
             };
         }

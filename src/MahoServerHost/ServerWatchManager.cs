@@ -35,7 +35,7 @@ public sealed class ServerWatchManager : IDisposable
     private sealed class CacheWatchState
     {
         public long Generation { get; set; }
-        public Dictionary<string, DateTime?> TrackedFiles { get; } = new(System.StringComparer.Ordinal);
+        public Dictionary<string, (DateTime LastWriteUtc, long Length)?> TrackedFiles { get; } = new(System.StringComparer.Ordinal);
         public HashSet<string> TrackedDirectories { get; } = new(System.StringComparer.Ordinal);
     }
 
@@ -90,7 +90,7 @@ public sealed class ServerWatchManager : IDisposable
                     }
                     else
                     {
-                        DateTime? stamp = TryGetFileStamp(fullPath);
+                        var stamp = TryGetFileStamp(fullPath);
                         if (!state.TrackedFiles.TryGetValue(fullPath, out var existingStamp))
                         {
                             state.TrackedFiles[fullPath] = stamp;
@@ -106,11 +106,11 @@ public sealed class ServerWatchManager : IDisposable
                 }
             }
 
-            // Re-verify exact file timestamps so rapid CLI calls cannot miss sub-interval writes
+            // Re-verify exact file timestamps and sizes so rapid CLI calls cannot miss sub-interval writes
             bool fileChanged = false;
             foreach (string trackedFile in state.TrackedFiles.Keys.ToArray())
             {
-                DateTime? currentStamp = TryGetFileStamp(trackedFile);
+                var currentStamp = TryGetFileStamp(trackedFile);
                 if (state.TrackedFiles[trackedFile] != currentStamp)
                 {
                     state.TrackedFiles[trackedFile] = currentStamp;
@@ -372,12 +372,13 @@ public sealed class ServerWatchManager : IDisposable
         return false;
     }
 
-    /// <summary> Returns the UTC last-write timestamp of <paramref name="path"/>, or <c>null</c> if missing or inaccessible. </summary>
-    private static DateTime? TryGetFileStamp(string path)
+    /// <summary> Returns the UTC last-write timestamp and byte length of <paramref name="path"/>, or <c>null</c> if missing or inaccessible. </summary>
+    private static (DateTime LastWriteUtc, long Length)? TryGetFileStamp(string path)
     {
         try
         {
-            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
+            var fi = new FileInfo(path);
+            return fi.Exists ? (fi.LastWriteTimeUtc, fi.Length) : null;
         }
         catch
         {

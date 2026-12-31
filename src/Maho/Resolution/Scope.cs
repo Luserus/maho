@@ -53,6 +53,27 @@ internal sealed class Scope
     /// <summary> Namespaces imported into this scope via using directives. </summary>
     public List<NamespaceTrieNode> UsingNamespaces { get; } = [];
 
+    /// <summary> Selective extension imports (<c>using extension Ns for Type;</c>) active in this scope. </summary>
+    public List<(NamespaceTrieNode Namespace, Maho.Syntax.TypeSyntax? TargetTypeSyntax)> ExtensionImports { get; } = [];
+
+    /// <summary> Returns the dotted full name of the innermost enclosing namespace, or <c>null</c> at global root. </summary>
+    internal string? GetNamespacePath()
+    {
+        for (Scope? curr = this; curr is not null; curr = curr.Parent)
+        {
+            if (curr.EnclosingNamespaces.Count > 0)
+            {
+                var node = curr.EnclosingNamespaces[0];
+                var parts = new List<string>();
+                for (NamespaceTrieNode? n = node; n is not null && n.Parent is not null; n = n.Parent)
+                    parts.Add(n.Name.Text);
+                parts.Reverse();
+                return parts.Count > 0 ? string.Join(".", parts) : null;
+            }
+        }
+        return null;
+    }
+
     /// <summary>
     /// Enclosing declared namespaces for this scope ordered innermost-to-outermost (e.g. <c>[A.B.C, A.B, A]</c>).
     /// Searched hierarchically so inner namespaces shadow outer ones, matching C# namespace lookup rules.

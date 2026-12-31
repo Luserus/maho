@@ -89,6 +89,24 @@ public unsealed trait ArrowMut<TReturn>
     func ArrowMut(this mut&) -> TReturn;
 }
 
+public unsealed managed trait ManagedDeref<TReturn> where TReturn : ?Managed
+{
+    [OperatorFunction("ManagedDereference")]
+    func Deref(ref this) -> TReturn;
+}
+
+public unsealed managed trait ManagedArrow<TReturn> where TReturn : ?Managed
+{
+    [OperatorFunction("ManagedIndirectMemberAccess")]
+    func Arrow(ref this) -> TReturn;
+}
+
+public unsealed managed trait ManagedArrowMut<TReturn> where TReturn : ?Managed
+{
+    [OperatorFunction("ManagedIndirectMemberAccessMut")]
+    func ArrowMut(ref mut this) -> TReturn;
+}
+
 public unsealed trait Callable<TReturn, TArgs...>
 {
     [OperatorFunction("Callable")]
@@ -309,6 +327,12 @@ public unsealed trait Try<TReturn, TFail>
 {
     [OperatorFunction("Try")]
     func Try(this) -> (TReturn | TFail);
+}
+
+public unsealed noninherit trait New<TReturn, TArgs...>
+{
+    [OperatorFunction("New")]
+    func New(args: TArgs...) -> TReturn;
 }
 
 public unsealed noninherit trait Constructor<TParams...>

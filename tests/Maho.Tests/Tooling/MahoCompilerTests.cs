@@ -106,7 +106,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string programPath = Path.Combine(tempDirectory, "Program.mh");
 
             File.WriteAllText(projectPath, """
@@ -163,7 +163,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string firstPath = Path.Combine(tempDirectory, "First.mh");
             string secondPath = Path.Combine(tempDirectory, "Second.mh");
 
@@ -190,7 +190,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string firstPath = Path.Combine(tempDirectory, "First.mh");
             string secondPath = Path.Combine(tempDirectory, "Second.mh");
 
@@ -218,7 +218,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string programPath = Path.Combine(tempDirectory, "Program.mh");
 
             File.WriteAllText(projectPath, string.Empty);
@@ -243,7 +243,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string programPath = Path.Combine(tempDirectory, "Program.mh");
 
             File.WriteAllText(projectPath, """
@@ -272,7 +272,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string firstPath = Path.Combine(tempDirectory, "Types.mh");
             string secondPath = Path.Combine(tempDirectory, "Entry.mh");
 
@@ -299,7 +299,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string firstPath = Path.Combine(tempDirectory, "First.mh");
             string secondPath = Path.Combine(tempDirectory, "Second.mh");
 
@@ -326,7 +326,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string programPath = Path.Combine(tempDirectory, "Program.mh");
 
             File.WriteAllText(projectPath, """
@@ -358,7 +358,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string typesPath = Path.Combine(tempDirectory, "Types.mh");
             string programPath = Path.Combine(tempDirectory, "Program.mh");
 
@@ -406,7 +406,7 @@ public sealed class MahoCompilerTests
 
         try
         {
-            string projectPath = Path.Combine(tempDirectory, "Sample.mhpr");
+            string projectPath = Path.Combine(tempDirectory, "Sample.mrpr");
             string programPath = Path.Combine(tempDirectory, "Program.mh");
 
             File.WriteAllText(projectPath, """

@@ -10,16 +10,16 @@ public struct TypeInfo
     public dropFn: NUInt;
 
     [IntrinsicFunction("TypeInfo.Of()")]
-    public func Of<T>() -> TypeInfo&'static where T : Layout;
+    public func Of<T>() -> TypeInfo&'static where T : ?Sized, ?Managed;
 }
 
-public extension<T> T where T : Layout, Struct, Unmanaged
+public extension<T> T where T : ?Sized, !Managed
 {
     [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
     public func GetTypeInfo(this&) -> TypeInfo&'static;
 }
 
-public extension<T> T where T : Layout, Struct, Managed
+public extension<T> T where T : Struct, Managed
 {
     [IntrinsicFunction("TypeInfo.GetTypeInfo()")]
     public func GetTypeInfo(ref this) -> TypeInfo&'static;
