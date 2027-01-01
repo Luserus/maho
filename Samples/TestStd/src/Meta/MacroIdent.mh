@@ -4,7 +4,7 @@ namespace Std.Meta;
 public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>, Constructor<Str&, MacroSpan>
 {
     [IntrinsicConstFunc("MacroIdent.Constructor(Str&, MacroSpan)")]
-    constonly func Constructor.Init(this mut&, name: Str&, span: MacroSpan) -> ();
+    constonly func Constructor.Init(this out&, name: Str&, span: MacroSpan) -> ();
 
     [IntrinsicConstProperty("MacroIdent.Span")]
     public constonly Span: MacroSpan { get; }

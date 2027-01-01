@@ -341,7 +341,7 @@ public sealed class SourceTruthIterationAllocationAndTransferTests
                 public x: int32;
                 public y: int32;
 
-                func Constructor.Init(this mut&, x: int32, y: int32) -> ()
+                func Constructor.Init(this out&, x: int32, y: int32) -> ()
                 {
                     this->x = x;
                     this->y = y;

@@ -12,18 +12,19 @@ public struct Index<T, FromEnd: const Bool = false> : Constructor<T>
 {
     public value: T;
 
-    func Constructor.Init(this mut&, value: T) -> ()
+    func Constructor.Init(this out&, value: T) -> ()
     {
         this.value = value;
     }
 
+    [MustUse("pure query function")]
     public func IsFromEnd(this&) -> Bool => FromEnd;
 }
 
 public extension<T, FromEnd: const Bool> Index<T, FromEnd> : Equatable<Index<T, FromEnd>>
     where T : Struct, Sized, Equatable<T>
 {
-    func Equatable.Equals(this&, other: Index<T, FromEnd>&) -> Bool
+    public func Equals(this&, other: Index<T, FromEnd>&) -> Bool
     {
         return this.value.Equals(&other.value);
     }
@@ -32,7 +33,7 @@ public extension<T, FromEnd: const Bool> Index<T, FromEnd> : Equatable<Index<T, 
 public extension<T, FromEnd: const Bool> Index<T, FromEnd> : Comparable<Index<T, FromEnd>>
     where T : Struct, Sized, Comparable<T>
 {
-    func Comparable.Compare(this&, other: Index<T, FromEnd>&) -> Ordering
+    public func Compare(this&, other: Index<T, FromEnd>&) -> Ordering
     {
         return this.value.Compare(&other.value);
     }

@@ -56,10 +56,10 @@ internal static class ObjectSafetyValidator
                 return optEl.Equals(opt.ElementType) ? type : TypeRef.Optional(optEl, type.Handle);
             case ReferenceSemanticType rf:
                 var rfEl = SubstituteAssociatedBindings(context, rf.ElementType, bindings);
-                return rfEl.Equals(rf.ElementType) ? type : TypeRef.Reference(rfEl, rf.IsMutable, rf.Lifetime);
+                return rfEl.Equals(rf.ElementType) ? type : TypeRef.Reference(rfEl, rf.IsMutable, rf.Lifetime, isOut: rf.IsOut);
             case AliasSemanticType al:
                 var alEl = SubstituteAssociatedBindings(context, al.TargetType, bindings);
-                return alEl.Equals(al.TargetType) ? type : TypeRef.Alias(alEl, al.IsMutable, al.IsUnsafe, al.Lifetime, al.IsRValue);
+                return alEl.Equals(al.TargetType) ? type : TypeRef.Alias(alEl, al.IsMutable, al.IsUnsafe, al.Lifetime, al.IsRValue, isOut: al.IsOut);
             case PointerSemanticType ptr:
                 var ptrEl = SubstituteAssociatedBindings(context, ptr.ElementType, bindings);
                 return ptrEl.Equals(ptr.ElementType) ? type : TypeRef.Pointer(ptrEl, ptr.IsMutable);

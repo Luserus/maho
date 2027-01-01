@@ -8,7 +8,7 @@ public struct SliceIter<T> : Iterator<T&>, Constructor<T[]&> where T : Sized
     internal data: T[]&;
     internal index: NUInt;
 
-    func Constructor.Init(this mut&, data: T[]&) -> ()
+    func Constructor.Init(this out&, data: T[]&) -> ()
     {
         this.data = data;
         this.index = 0;
@@ -30,7 +30,7 @@ public struct SliceIterMut<T> : Iterator<T mut&>, Constructor<T[] mut&> where T 
     internal data: T[] mut&;
     internal index: NUInt;
 
-    func Constructor.Init(this mut&, data: T[] mut&) -> ()
+    func Constructor.Init(this out&, data: T[] mut&) -> ()
     {
         this.data = data;
         this.index = 0;

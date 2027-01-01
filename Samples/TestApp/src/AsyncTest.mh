@@ -1,0 +1,288 @@
+using Std;
+using Std.Async;
+using Std.Text;
+using Std.System;
+using Std.Sync;
+using Std.Memory;
+using Std.Collections;
+using Std.IO;
+using Std.IO.Console;
+
+public struct Pair { public a: Int32; public b: Int32; }
+
+func BumpTwo(x: Int32 mut&, y: Int32 mut&) -> ()
+{
+    *x = *x + 10;
+    *y = *y + 20;
+}
+
+func FillOut(dst: Int32 out&) -> ()
+{
+    *dst = 42;
+}
+
+func Check(label: Str&, ok: Bool) -> Bool
+{
+    if (ok)
+    {
+        WriteLine(label);
+    }
+    else
+    {
+        WriteLine("FAIL:");
+        WriteLine(label);
+    }
+    return ok;
+}
+
+// --- Async / await / for await ---
+async func AddAfterYield(v: Int32) -> Int32
+{
+    await new YieldNow();
+    let r: Int32 = await new ReadyFuture<Int32>(v + 5);
+    return r;
+}
+
+async func ComposeAsync(x: Int32) -> Int32
+{
+    let a: Int32 = await AddAfterYield(x);
+    let b: Int32 = await AddAfterYield(a);
+    return b;
+}
+
+async func DrainChannel(ch: AsyncChannel<Int32>) -> Int32
+{
+    let mut sum: Int32 = 0;
+    for await (let item in ch)
+    {
+        sum = sum + item;
+    }
+    return sum;
+}
+
+// --- Coroutines (yield generators + try/finally drop) ---
+public struct GenState
+{
+    public static mut runs: Int32 = 0;
+}
+
+func GenWithTryFinally() -> some Iterator<Int32>
+{
+    try
+    {
+        yield 10;
+        yield 20;
+        yield 30;
+    }
+    finally
+    {
+        GenState.runs = GenState.runs + 1;
+    }
+}
+
+func RunEarlyExitGen() -> Int32
+{
+    let mut earlySum: Int32 = 0;
+    for (let v in GenWithTryFinally())
+    {
+        earlySum = earlySum + v;
+        if (v == 10)
+            return earlySum;
+    }
+    return earlySum;
+}
+
+// --- Rich pattern matching ---
+func Classify(x: Int32) -> Int32 => match (x)
+{
+    1 or 2 or 3 => 10,
+    4..10 and not 7 => 20,
+    7 => 77,
+    n if n > 100 => 30,
+    not 0 => 40,
+    _ => 0
+};
+
+func IsPrime(num: Int32) -> Bool
+{
+    for (let i in 2..=(num / 2))
+        if (num % i == 0)
+            return false;
+
+    return true;
+}
+
+public func RunAsyncTests() -> Bool
+{
+    // --- Run checks ---
+    let mut allOk: Bool = true;
+
+    // 1. Prime sanity + Str& -> String explicit cast
+    let castStr: String = "Hello" as String;
+    allOk = Check("pass: prime_and_str_explicit_cast", IsPrime(17) && !IsPrime(18) && castStr.Length == 5) && allOk;
+
+    // 2. PureDeref disjoint field borrows + out parameter / inline &out let
+    let mut boxed: Box<Pair> = new Box<Pair>(new Pair { a = 1, b = 2 });
+    let r1: Int32 mut& = &mut boxed->a;
+    let r2: Int32 mut& = &mut boxed->b;
+    BumpTwo(r1, r2);
+    let outA: Int32;
+    FillOut(&out outA);
+    FillOut(&out let outB);
+    allOk = Check("pass: pure_deref_and_out_params", boxed->a == 11 && boxed->b == 22 && outA == 42 && outB == 42) && allOk;
+
+    // 3. Std.Sync primitives + Lazy captureless lambda
+    let mut sw: SpinWait = new SpinWait();
+    sw.SpinOnce();
+    let mut sem: Semaphore = new Semaphore(2);
+    let got1: Bool = sem.TryAcquire();
+    let got2: Bool = sem.TryAcquire();
+    let got3: Bool = sem.TryAcquire();
+    sem.Release();
+    let got4: Bool = sem.TryAcquire();
+    let mut wg: WaitGroup = new WaitGroup();
+    wg.Add(2);
+    wg.Done();
+    wg.Done();
+    wg.Wait();
+    let mut lazy: Lazy<Int32> = new Lazy<Int32>();
+    let lVal: Int32& = lazy.GetOrInit(() => 777);
+    allOk = Check("pass: std_sync_and_lazy", got1 && got2 && !got3 && got4 && sem.Available() == 0 && *lVal == 777) && allOk;
+
+    // 4. Async/await, Join2, Oneshot, SleepFuture, AsyncChannel (for await)
+    let rfDirect: Int32 = BlockOn(new ReadyFuture<Int32>(55));
+    let joined: (Int32, Int32) = BlockOn(
+        new Join2<ReadyFuture<Int32>, ReadyFuture<Int32>, Int32, Int32>(
+            new ReadyFuture<Int32>(13),
+            new ReadyFuture<Int32>(29)));
+    let (ja, jb) = joined;
+    let mut one: Oneshot<Int32> = new Oneshot<Int32>();
+    let _sendOne: Result<(), Int32> = one.Send(88);
+    let oneVal: Int32 = match (BlockOn(one))
+    {
+        Some(v) => v,
+        None => -1
+    };
+    BlockOn(SleepFuture.After(Duration.FromMillis(2)));
+    let singleAsync: Int32 = BlockOn(AddAfterYield(10));
+    let composedAsync: Int32 = BlockOn(ComposeAsync(10));
+    let mut ch: AsyncChannel<Int32> = AsyncChannel<Int32>.Bounded(4);
+    let _c1: Result<(), Int32> = ch.TrySend(10);
+    let _c2: Result<(), Int32> = ch.TrySend(20);
+    let _c3: Result<(), Int32> = ch.TrySend(30);
+    ch.Close();
+    let chSum: Int32 = BlockOn(DrainChannel(ch));
+    allOk = Check(
+        "pass: async_await_and_for_await",
+        rfDirect == 55 && ja == 13 && jb == 29 && oneVal == 88 && singleAsync == 15 && composedAsync == 20 && chSum == 60) && allOk;
+
+    // 5. Coroutines (yield + try/finally cleanup on full and early exit)
+    GenState.runs = 0;
+    let mut genSum: Int32 = 0;
+    for (let v in GenWithTryFinally())
+    {
+        genSum = genSum + v;
+    }
+    let fullGenOk: Bool = genSum == 60 && GenState.runs == 1;
+    GenState.runs = 0;
+    let earlySum: Int32 = RunEarlyExitGen();
+    let earlyGenOk: Bool = earlySum == 10 && GenState.runs == 1;
+    allOk = Check("pass: coroutines_yield_try_finally", fullGenOk && earlyGenOk) && allOk;
+
+    // 6. Rich patterns + named untagged union
+    func TestPatternsAndUnion() -> Bool
+    {
+        let patOk: Bool = Classify(1) == 10 && Classify(4) == 20 && Classify(7) == 77 && Classify(10) == 40 && Classify(150) == 30 && Classify(0) == 0;
+        let arr: Int32[4] = [3, 4, 5, 6];
+        let sliceOk: Bool = match (arr)
+        {
+            [x, y, ...] => x + y == 7,
+            _ => false
+        };
+        let rawI: Int32 = 99;
+        let u: untagged (i: Int32 | b: Bool) = rawI;
+        let mut uVal: Int32 = 0;
+        unsafe { uVal = u.i; }
+        return patOk && sliceOk && uVal == 99;
+    }
+    allOk = Check("pass: patterns_and_named_union", TestPatternsAndUnion()) && allOk;
+
+    // 7. Non-blocking pipe (TryRead WouldBlock -> Ok(None), PollReadable, TryRead -> Some(2))
+    let mut pipeOk: Bool = false;
+    match (Process.Pipe())
+    {
+        Ok(fds) =>
+        {
+            let mut r: StreamReader = new StreamReader { handle = fds.item1, isOpen = true, ownsHandle = true };
+            let mut w: StreamWriter = new StreamWriter { handle = fds.item2, isOpen = true, ownsHandle = true };
+            let _nb: Result<(), IoError> = r.SetNonBlocking(true);
+            let mut buf: List<UInt8> = [] with(16);
+            let mut bi: NUInt = 0;
+            while (bi < 16) { buf.Add(0); bi = bi + 1; }
+            let wouldBlock: Bool = match (r.TryRead(buf as UInt8[] mut&))
+            {
+                Ok(opt) => match (opt) { None => true, Some => false },
+                Err => false
+            };
+            let payload: UInt8[]& = "hi" as UInt8[]&;
+            let _wr: Result<(), IoError> = w.WriteAll(payload);
+            let readable: Bool = match (r.PollReadable(500))
+            {
+                Ok(ready) => ready,
+                Err => false
+            };
+            let readTwo: Bool = match (r.TryRead(buf as UInt8[] mut&))
+            {
+                Ok(opt) => match (opt) { Some(n) => n == 2, None => false },
+                Err => false
+            };
+            pipeOk = wouldBlock && readable && readTwo;
+        },
+        Err => pipeOk = false
+    };
+    allOk = Check("pass: nonblocking_pipe_io", pipeOk) && allOk;
+
+    // 8. Cross-platform ProcessStartInfo (>120 KB stdout/stderr drain + child exit code 7)
+    let mut procOk: Bool = Process.CurrentId() > 0;
+    match (Process.GetCurrentDirectory())
+    {
+        Ok(cwd) => procOk = procOk && cwd.Length > 0,
+        Err => procOk = false
+    };
+    let mut psi: ProcessStartInfo = new ProcessStartInfo("sh");
+    psi.Arg("-c");
+    psi.Arg("python3 -c 'import sys; sys.stderr.write(\"E\"*130000); sys.stderr.flush(); sys.stdout.write(\"O\"*130000); sys.stdout.flush()'");
+    match (Process.Run(&psi))
+    {
+        Ok(output) => procOk = procOk && output.exitCode == 0 && output.stdout.Length == 130000 && output.stderr.Length == 130000,
+        Err => procOk = false
+    };
+    let mut quickPsi: ProcessStartInfo = new ProcessStartInfo("sh");
+    quickPsi.Arg("-c");
+    quickPsi.Arg("exit 7");
+    match (Process.Start(&quickPsi))
+    {
+        Ok(mut child) =>
+        {
+            let mut waited: Int32 = 0;
+            let mut doneW: Bool = false;
+            while (!doneW && waited < 500)
+            {
+                match (child.TryWait())
+                {
+                    Ok(opt) => match (opt)
+                    {
+                        Some(ec) => { procOk = procOk && ec == 7; doneW = true; },
+                        None => { let _s: Result<(), SysError> = Sleep(Duration.FromMillis(1)); waited = waited + 1; }
+                    },
+                    Err => { procOk = false; doneW = true; }
+                };
+            }
+            if (!doneW) { procOk = false; }
+        },
+        Err => procOk = false
+    };
+    allOk = Check("pass: process_spawn_and_output", procOk) && allOk;
+
+    return allOk;
+}

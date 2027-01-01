@@ -73,7 +73,7 @@ public class ExplicitTraitTests
         public unsealed noninherit trait Constructor<TParams...>
         {
             [OperatorFunction("Constructor")]
-            func Init(this mut&, params: TParams...) -> ();
+            func Init(this out&, params: TParams...) -> ();
         }
 
         public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
@@ -82,7 +82,7 @@ public class ExplicitTraitTests
             func New.New() -> T;
 
             [IntrinsicFunction("Struct.DefaultInit()")]
-            func Constructor.Init(this mut&) -> ();
+            func Constructor.Init(this out&) -> ();
         }
 
         public trait Callable<TReturn, TParams...>
@@ -154,7 +154,7 @@ public class ExplicitTraitTests
             public trait Ctor<T>
             {
                 [OperatorFunction("Constructor")]
-                func Construct(this&) -> ();
+                func Construct(this out&) -> ();
             }
 
             public trait Dtor<T>

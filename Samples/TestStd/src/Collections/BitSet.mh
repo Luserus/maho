@@ -10,7 +10,7 @@ public struct BitSet : Constructor<>
     public WordCount: NUInt { get { return this->words.Length; } }
     public BitCapacity: NUInt { get { return this->words.Length * 64; } }
 
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->words = new List<UInt64>();
     }

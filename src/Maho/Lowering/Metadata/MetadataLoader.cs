@@ -351,7 +351,7 @@ internal static class MetadataLoader
                     byte flags = sig[pos++];
                     if ((flags & 2) != 0)
                         DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope);
-                    return TypeRef.Reference(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), (flags & 1) != 0);
+                    return TypeRef.Reference(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), (flags & 1) != 0, isOut: (flags & 4) != 0);
                 }
             case TypeSigTag.StorageAlias:
                 {
@@ -360,6 +360,7 @@ internal static class MetadataLoader
                     bool hasLt = (flags & 2) != 0;
                     bool isUnsafe = (flags & 4) != 0;
                     bool isRValue = (flags & 8) != 0;
+                    bool isOut = (flags & 16) != 0;
                     var lt = LifetimeRef.None;
                     if (hasLt)
                     {
@@ -383,12 +384,12 @@ internal static class MetadataLoader
                             DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope);
                         }
                     }
-                    return TypeRef.Alias(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), isMutable: isMut, isUnsafe: isUnsafe, lifetime: lt, isRValue: isRValue);
+                    return TypeRef.Alias(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), isMutable: isMut, isUnsafe: isUnsafe, lifetime: lt, isRValue: isRValue, isOut: isOut);
                 }
             case TypeSigTag.ManagedReference:
                 {
-                    bool isMut = (sig[pos++] & 1) != 0;
-                    return TypeRef.ManagedReference(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), isMut);
+                    byte flags = sig[pos++];
+                    return TypeRef.ManagedReference(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope), (flags & 1) != 0, isOut: (flags & 2) != 0);
                 }
             case TypeSigTag.Slice:
                 return TypeRef.Slice(DecodeTypeOne(reader, context, tokenToHandle, sig, ref pos, scope));

@@ -420,7 +420,7 @@ public struct UInt16 : UnsignedInteger, Addition<UInt16, UInt16>,
     [IntrinsicFunction("UInt16.Cast<Float16>()")]
     func ExplicitCast.Cast(this&) -> Float16;
 
-    func Comparable.Compare(this&, other: UInt16&) -> Ordering
+    public func Compare(this&, other: UInt16&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

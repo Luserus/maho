@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Pointer")]
-public struct Pointer<T> : Arrow<T*>, Deref<T*>, ExplicitCast<Struct*> where T : ?Sized, ?Managed
+public struct Pointer<T> : Arrow<T*>, Deref<T*>, ExplicitCast<Struct*>, unsafe PureDeref where T : ?Sized, ?Managed
 {
     public address: NUInt;
     public metadata: Metadata<T>;

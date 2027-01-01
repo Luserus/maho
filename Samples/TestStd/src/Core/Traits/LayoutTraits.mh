@@ -8,3 +8,6 @@ public trait Sized : Layout;
 
 [IntrinsicType("Managed")]
 public trait Managed : Layout;
+
+[IntrinsicType("PureDeref")]
+public unsealed unsafe trait PureDeref;

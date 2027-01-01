@@ -1320,6 +1320,7 @@ internal sealed partial class DeclarationResolutionPass
     {
         ReceiverKind.Alias => ReceiverKind.Reference,
         ReceiverKind.MutAlias => ReceiverKind.MutReference,
+        ReceiverKind.OutAlias => ReceiverKind.OutReference,
         _ => kind
     };
 

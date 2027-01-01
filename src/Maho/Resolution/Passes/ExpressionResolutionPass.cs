@@ -573,7 +573,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                     ResolveVariableDeclaration(varDecl.Declaration, scope, moduleInit);
                     break;
                 case TopLevelExpressionStatement exprStmt:
-                    ResolveExpression(exprStmt.Expression, scope, moduleInit);
+                    var topType = ResolveExpression(exprStmt.Expression, scope, moduleInit);
+                    CheckDiscardedMustUse(exprStmt.Expression, topType);
                     break;
                 case TopLevelReturnStatement retStmt:
                     if (retStmt.Statement.Expression is { } retExpr)
@@ -687,6 +688,8 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
                             source: exprStmt.GetSource());
                     }
                 }
+                if (!exprStmt.IsFinalExpression)
+                    CheckDiscardedMustUse(exprStmt.Expression, t);
                 break;
 
             case LocalReturnStatement returnStmt:
@@ -928,6 +931,36 @@ internal sealed partial class ExpressionResolutionPass : ResolutionPass
     /// <param name="throwStmt">The top-level throw statement syntax node.</param>
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="moduleInit">Handle to the synthetic top-level <c>&lt;ModuleInit&gt;</c> function.</param>
+    private void CheckDiscardedMustUse(Expression expr, TypeRef exprType)
+    {
+        if (exprType.IsError || exprType.IsUnresolved || exprType.IsInferred || exprType.IsEmptyTuple || exprType.IsNever(context))
+            return;
+
+        if (expr is ParenthesizedExpression paren)
+        {
+            CheckDiscardedMustUse(paren.Expression, exprType);
+            return;
+        }
+
+        if (expr is not CallExpression call)
+            return;
+
+        if (!context.ResolvedTree.TryGetReference(call, out var calleeH) &&
+            !context.ResolvedTree.TryGetReference(call.Callee, out calleeH))
+        {
+            return;
+        }
+
+        if (context.GetFunctionSymbol(calleeH) is { MustUseReason: { } reason } fn)
+        {
+            context.Diagnostics.ReportMustUseIgnored(
+                call.GetSpan() ?? default,
+                fn.Name.Text,
+                reason,
+                call.GetSource());
+        }
+    }
+
     private void ResolveTopLevelThrowStatement(TopLevelThrowStatement throwStmt, Scope scope, SymbolHandle moduleInit)
     {
         if (throwStmt.Statement.Expression is { } expr)

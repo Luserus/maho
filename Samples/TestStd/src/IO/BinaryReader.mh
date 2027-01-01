@@ -1,16 +1,18 @@
 using Std.Runtime;
+using Std.System;
 
 namespace Std.IO;
 
 // Reads fixed-width integers, floats, LEB128 varints, and byte slices from a Reader.
-public struct BinaryReader<R> where R : Reader
+public struct BinaryReader<R> : Constructor<R, Endian> where R : Reader
 {
     internal reader: R;
     internal endian: Endian;
 
-    public func New(reader: R, endian: Endian) -> BinaryReader<R>
+    func Constructor.Init(this out&, reader: R, endian: Endian) -> ()
     {
-        return new BinaryReader<R> { reader = reader, endian = endian };
+        this.reader = reader;
+        this.endian = endian;
     }
 
     public func ReadExact(this mut&, dst: UInt8[] mut&) -> Result<(), IoError>

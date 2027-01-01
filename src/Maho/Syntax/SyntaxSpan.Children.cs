@@ -597,6 +597,7 @@ internal static partial class SyntaxSpan
             case ManagedReferenceTypeModifier n:
                 visitor.Visit("RefToken", n.RefToken);
                 if (n.MutToken is not null) visitor.Visit("MutToken", n.MutToken);
+                if (n.OutToken is not null) visitor.Visit("OutToken", n.OutToken);
                 break;
             case MatchArm n:
                 visitor.Visit("Pattern", n.Pattern);
@@ -690,6 +691,7 @@ internal static partial class SyntaxSpan
             case NamedArgumentExpression n:
                 visitor.Visit("Name", n.Name);
                 visitor.Visit("Colon", n.Colon);
+                visitor.Visit("Value", n.Value);
                 break;
             case NamedExpressionGenericArgument n:
                 visitor.Visit("Expression", n.Expression);
@@ -796,6 +798,7 @@ internal static partial class SyntaxSpan
                 if (n.End is not null) visitor.Visit("End", n.End);
                 if (n.StepDotDotToken is not null) visitor.Visit("StepDotDotToken", n.StepDotDotToken);
                 if (n.Step is not null) visitor.Visit("Step", n.Step);
+                if (n.CheckedEndToken is not null) visitor.Visit("CheckedEndToken", n.CheckedEndToken);
                 break;
             case PragmaDirective n:
                 visitor.Visit("HashToken", n.HashToken);
@@ -847,6 +850,7 @@ internal static partial class SyntaxSpan
                 break;
             case ReferenceTypeModifier n:
                 if (n.MutToken is not null) visitor.Visit("MutToken", n.MutToken);
+                if (n.OutToken is not null) visitor.Visit("OutToken", n.OutToken);
                 visitor.Visit("Ampersand", n.Ampersand);
                 if (n.Lifetime is not null) visitor.Visit("Lifetime", n.Lifetime);
                 break;
@@ -858,6 +862,7 @@ internal static partial class SyntaxSpan
             case SafeAliasTypeModifier n:
                 visitor.Visit("AmpersandToken", n.AmpersandToken);
                 if (n.MutToken is not null) visitor.Visit("MutToken", n.MutToken);
+                if (n.OutToken is not null) visitor.Visit("OutToken", n.OutToken);
                 if (n.Lifetime is not null) visitor.Visit("Lifetime", n.Lifetime);
                 break;
             case ScopeQualifiedName n:

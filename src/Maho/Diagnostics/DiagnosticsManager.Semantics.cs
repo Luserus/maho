@@ -590,6 +590,21 @@ internal sealed partial class DiagnosticsManager
             .WithPrimaryLabel(span, $"always evaluates to '{(alwaysTrue ? "true" : "false")}'", source)
             .Report();
 
+    /// <summary> Reports a warning when the return value of a <c>[MustUse]</c> function or method is discarded. </summary>
+    public void ReportMustUseIgnored(
+        TextSpan span,
+        string callableName,
+        string? reason,
+        SourceText? source = null)
+    {
+        string message = string.IsNullOrWhiteSpace(reason)
+            ? $"ignoring return value of '{callableName}' marked [MustUse]"
+            : $"ignoring return value of '{callableName}' marked [MustUse]: {reason}";
+        BuildWarning("MH3009", message, span, source)
+            .WithPrimaryLabel(span, "unused return value; assign to '_' to discard explicitly", source)
+            .Report();
+    }
+
     /// <summary> Reports conflicting trait conformances on the same type definition, base clause, or module. </summary>
     public void ReportConflictingTraitConformance(
         TextSpan span,
@@ -1481,6 +1496,35 @@ internal sealed partial class DiagnosticsManager
     public void ReportBorrowEscapesGlobal(TextSpan span, string localName, string globalName, SourceText? source = null) =>
         BuildError("MH0642", $"borrowed local value '{localName}' cannot escape into global/static storage '{globalName}'", span, source)
             .WithPrimaryLabel(span, $"'{localName}' does not have 'static lifetime", source)
+            .Report();
+
+    /// <summary> Reports a type or extension implementing an <c>unsafe trait</c> without an <c>unsafe' modifier.</summary>
+    public void ReportUnsafeTraitRequiresUnsafeImpl(TextSpan span, string implName, string traitName, bool hasMethods, SourceText? source = null)
+    {
+        string detail = hasMethods
+            ? $"implementing unsafe trait '{traitName}' on '{implName}' requires 'unsafe' on the implementation method(s) or enclosing declaration"
+            : $"implementing unsafe marker trait '{traitName}' on '{implName}' requires the 'unsafe' modifier on the declaration or extension";
+        BuildError("MH0649", detail, span, source)
+            .WithPrimaryLabel(span, $"missing 'unsafe' for unsafe trait '{traitName}'", source)
+            .Report();
+    }
+
+    /// <summary> Reports returning or falling through with an uninitialized <c>out</c> parameter or constructor receiver. </summary>
+    public void ReportOutParameterNotInitialized(TextSpan span, string name, SourceText? source = null) =>
+        BuildError("MH0650", $"'out' parameter '{name}' must be definitely initialized before control leaves the current callable", span, source)
+            .WithPrimaryLabel(span, $"'{name}' is not definitely initialized here", source)
+            .Report();
+
+    /// <summary> Reports an implicit <c>[WhenInitOnly]</c> conversion where initialization cannot be proven. </summary>
+    public void ReportWhenInitOnlyUnproven(TextSpan span, string name, SourceText? source = null) =>
+        BuildError("MH0651", $"cannot implicitly coerce '{name}' via '[WhenInitOnly]' because it is not proven initialized here", span, source)
+            .WithPrimaryLabel(span, "value is not proven initialized", source)
+            .Report();
+
+    /// <summary> Reports inline <c>out let</c> used outside a call argument position. </summary>
+    public void ReportOutLetInInvalidPosition(TextSpan span, SourceText? source = null) =>
+        BuildError("MH0652", "inline 'out let' declarations are only allowed in call argument position", span, source)
+            .WithPrimaryLabel(span, "'out let' is not allowed here", source)
             .Report();
 
     /// <summary> Reports a region/lifetime constraint failure detected by the origin-aware region solver. </summary>

@@ -478,7 +478,7 @@ public sealed class SysIntrinsicTests
         var valid = CompilerTestBed.CompileWithStdCore("""
             public struct CustomPageAlloc : Constructor<>, Allocator
             {
-                func Constructor.Init(this mut&) -> () { }
+                func Constructor.Init(this out&) -> () { }
 
                 public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*
                 {

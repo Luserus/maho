@@ -461,17 +461,17 @@ internal sealed class InferenceContext
             case ReferenceSemanticType rf:
             {
                 var e = ResolveDeepCore(rf.ElementType, depth + 1);
-                return e.Equals(rf.ElementType) ? type : TypeRef.Reference(e, rf.IsMutable, rf.Lifetime);
+                return e.Equals(rf.ElementType) ? type : TypeRef.Reference(e, rf.IsMutable, rf.Lifetime, isOut: rf.IsOut);
             }
             case ManagedReferenceSemanticType mrf:
             {
                 var e = ResolveDeepCore(mrf.ElementType, depth + 1);
-                return e.Equals(mrf.ElementType) ? type : TypeRef.ManagedReference(e, mrf.IsMutable);
+                return e.Equals(mrf.ElementType) ? type : TypeRef.ManagedReference(e, mrf.IsMutable, isOut: mrf.IsOut);
             }
             case AliasSemanticType al:
             {
                 var e = ResolveDeepCore(al.TargetType, depth + 1);
-                return e.Equals(al.TargetType) ? type : TypeRef.Alias(e, al.IsMutable, al.IsUnsafe, al.Lifetime, al.IsRValue);
+                return e.Equals(al.TargetType) ? type : TypeRef.Alias(e, al.IsMutable, al.IsUnsafe, al.Lifetime, al.IsRValue, isOut: al.IsOut);
             }
             case SliceSemanticType sl:
             {

@@ -3,32 +3,82 @@
   "name": "Maho",
   "scopeName": "source.maho",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#hoverMarkers" },
-    { "include": "#directives" },
-    { "include": "#strings" },
-    { "include": "#lifetimes" },
-    { "include": "#chars" },
-    { "include": "#numbers" },
-    { "include": "#macros" },
-    { "include": "#declarations" },
-    { "include": "#keywords" },
-    { "include": "#modifiers" },
-    { "include": "#constants" },
-    { "include": "#functions" },
-    { "include": "#namespaces" },
-    { "include": "#types" },
-    { "include": "#identifiers" },
-    { "include": "#operators" },
-    { "include": "#punctuation" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#hoverMarkers"
+    },
+    {
+      "include": "#directives"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#lifetimes"
+    },
+    {
+      "include": "#chars"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#macros"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#modifiers"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#namespaces"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#identifiers"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
   ],
   "repository": {
     "comments": {
       "patterns": [
-        { "name": "comment.line.documentation.maho", "match": "///.*$" },
-        { "name": "comment.line.double-slash.maho", "match": "//.*$" },
-        { "name": "comment.block.documentation.maho", "begin": "/\\*\\*", "end": "\\*/" },
-        { "name": "comment.block.maho", "begin": "/\\*", "end": "\\*/" }
+        {
+          "name": "comment.line.documentation.maho",
+          "match": "///.*$"
+        },
+        {
+          "name": "comment.line.double-slash.maho",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.documentation.maho",
+          "begin": "/\\*\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.block.maho",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
       ]
     },
     "hoverMarkers": {
@@ -36,9 +86,15 @@
         {
           "match": "^(\\()(local|parameter|field|global|constant|property|variant|type parameter|closure|type|macro|label)(\\))(?=\\s|$)",
           "captures": {
-            "1": { "name": "punctuation.definition.tag.maho" },
-            "2": { "name": "keyword.other.hover.maho" },
-            "3": { "name": "punctuation.definition.tag.maho" }
+            "1": {
+              "name": "punctuation.definition.tag.maho"
+            },
+            "2": {
+              "name": "keyword.other.hover.maho"
+            },
+            "3": {
+              "name": "punctuation.definition.tag.maho"
+            }
           }
         }
       ]
@@ -48,36 +104,62 @@
         {
           "match": "^\\s*(#\\s*pragma)\\b(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
           "captures": {
-            "1": { "name": "keyword.control.directive.maho" },
-            "2": { "name": "constant.other.directive.maho" },
-            "3": { "name": "constant.other.directive.maho" }
+            "1": {
+              "name": "keyword.control.directive.maho"
+            },
+            "2": {
+              "name": "constant.other.directive.maho"
+            },
+            "3": {
+              "name": "constant.other.directive.maho"
+            }
           }
         },
         {
           "match": "^\\s*(#\\s*(?:define|undef))\\b(?:\\s+([A-Za-z_][A-Za-z0-9_]*))?",
           "captures": {
-            "1": { "name": "keyword.control.directive.maho" },
-            "2": { "name": "variable.other.constant.preprocessor.maho" }
+            "1": {
+              "name": "keyword.control.directive.maho"
+            },
+            "2": {
+              "name": "variable.other.constant.preprocessor.maho"
+            }
           }
         },
         {
           "name": "meta.preprocessor.conditional.maho",
           "begin": "^\\s*(#\\s*(?:if|elif))\\b",
           "beginCaptures": {
-            "1": { "name": "keyword.control.directive.maho" }
+            "1": {
+              "name": "keyword.control.directive.maho"
+            }
           },
           "end": "(?=//|/\\*|$)",
           "patterns": [
-            { "name": "constant.language.maho", "match": "\\b(true|false)\\b" },
-            { "name": "keyword.operator.maho", "match": "&&|\\|\\||!" },
-            { "name": "variable.other.constant.preprocessor.maho", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" },
-            { "name": "punctuation.parenthesis.maho", "match": "[()]" }
+            {
+              "name": "constant.language.maho",
+              "match": "\\b(true|false)\\b"
+            },
+            {
+              "name": "keyword.operator.maho",
+              "match": "&&|\\|\\||!"
+            },
+            {
+              "name": "variable.other.constant.preprocessor.maho",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+            },
+            {
+              "name": "punctuation.parenthesis.maho",
+              "match": "[()]"
+            }
           ]
         },
         {
           "match": "^\\s*(#\\s*(?:else|endif))\\b",
           "captures": {
-            "1": { "name": "keyword.control.directive.maho" }
+            "1": {
+              "name": "keyword.control.directive.maho"
+            }
           }
         }
       ]
@@ -86,37 +168,72 @@
       "name": "string.quoted.double.maho",
       "begin": "\"",
       "end": "\"([A-Za-z_][A-Za-z0-9_]*)?",
-      "endCaptures": { "1": { "name": "entity.name.function.macro.maho" } },
+      "endCaptures": {
+        "1": {
+          "name": "entity.name.function.macro.maho"
+        }
+      },
       "patterns": [
-        { "name": "constant.character.escape.maho", "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|[\\\\'\"ntr0])" }
+        {
+          "name": "constant.character.escape.maho",
+          "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|[\\\\'\"ntr0])"
+        }
       ]
     },
     "lifetimes": {
       "patterns": [
-        { "name": "storage.modifier.lifetime.maho", "match": "'(?:static|_)(?!')|'[A-Za-z_][A-Za-z0-9_]*(?!')" }
+        {
+          "name": "storage.modifier.lifetime.maho",
+          "match": "'(?:static|_)(?!')|'[A-Za-z_][A-Za-z0-9_]*(?!')"
+        }
       ]
     },
     "chars": {
       "name": "string.quoted.single.maho",
       "begin": "'(?=[^'\\r\\n]*')",
       "end": "'([A-Za-z_][A-Za-z0-9_]*)?",
-      "endCaptures": { "1": { "name": "entity.name.function.macro.maho" } },
+      "endCaptures": {
+        "1": {
+          "name": "entity.name.function.macro.maho"
+        }
+      },
       "patterns": [
-        { "name": "constant.character.escape.maho", "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|[\\\\'\"ntr0])" }
+        {
+          "name": "constant.character.escape.maho",
+          "match": "\\\\(?:u\\{[0-9A-Fa-f]+\\}|x[0-9A-Fa-f]{2}|[\\\\'\"ntr0])"
+        }
       ]
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.hex.maho", "match": "\\b0[xX][0-9A-Fa-f_]+([A-Za-z_][A-Za-z0-9_]*)?\\b" },
-        { "name": "constant.numeric.binary.maho", "match": "\\b0[bB][01_]+([A-Za-z_][A-Za-z0-9_]*)?\\b" },
-        { "name": "constant.numeric.float.maho", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?([A-Za-z_][A-Za-z0-9_]*)?\\b" },
-        { "name": "constant.numeric.integer.maho", "match": "\\b[0-9][0-9_]*([A-Za-z_][A-Za-z0-9_]*)?\\b" }
+        {
+          "name": "constant.numeric.hex.maho",
+          "match": "\\b0[xX][0-9A-Fa-f_]+([A-Za-z_][A-Za-z0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.binary.maho",
+          "match": "\\b0[bB][01_]+([A-Za-z_][A-Za-z0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.float.maho",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?([A-Za-z_][A-Za-z0-9_]*)?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.maho",
+          "match": "\\b[0-9][0-9_]*([A-Za-z_][A-Za-z0-9_]*)?\\b"
+        }
       ]
     },
     "macros": {
       "patterns": [
-        { "name": "entity.name.function.macro.maho", "match": "\\$[A-Za-z_][A-Za-z0-9_]*" },
-        { "name": "variable.parameter.macro.maho", "match": "@[A-Za-z_][A-Za-z0-9_]*" }
+        {
+          "name": "entity.name.function.macro.maho",
+          "match": "\\$[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "variable.parameter.macro.maho",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
       ]
     },
     "declarations": {
@@ -124,17 +241,29 @@
         {
           "match": "\\b(func)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)(\\.))?([A-Za-z_][A-Za-z0-9_]*)\\b(?=\\s*(?:<|\\())",
           "captures": {
-            "1": { "name": "keyword.declaration.maho" },
-            "2": { "name": "entity.name.type.maho" },
-            "3": { "name": "punctuation.accessor.maho" },
-            "4": { "name": "entity.name.function.maho" }
+            "1": {
+              "name": "keyword.declaration.maho"
+            },
+            "2": {
+              "name": "entity.name.type.maho"
+            },
+            "3": {
+              "name": "punctuation.accessor.maho"
+            },
+            "4": {
+              "name": "entity.name.function.maho"
+            }
           }
         },
         {
           "match": "\\b(struct|class|trait|interface|enum|union|attribute|namespace|alias)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
-            "1": { "name": "keyword.declaration.maho" },
-            "2": { "name": "entity.name.type.maho" }
+            "1": {
+              "name": "keyword.declaration.maho"
+            },
+            "2": {
+              "name": "entity.name.type.maho"
+            }
           }
         }
       ]
@@ -143,7 +272,7 @@
       "patterns": [
         {
           "name": "keyword.control.maho",
-          "match": "\\b(if|else|while|for|in|match|return|yield|break|continue|goto|throw|try|catch|finally|where|with|as)\\b"
+          "match": "\\b(if|else|while|for|in|match|return|yield|await|break|continue|goto|throw|try|catch|finally|where|with|as)\\b"
         },
         {
           "name": "keyword.declaration.maho",
@@ -152,14 +281,20 @@
         {
           "match": "\\b(const)\\s+(int|float|str|char)\\b",
           "captures": {
-            "1": { "name": "storage.modifier.maho" },
-            "2": { "name": "keyword.other.literal-type.maho" }
+            "1": {
+              "name": "storage.modifier.maho"
+            },
+            "2": {
+              "name": "keyword.other.literal-type.maho"
+            }
           }
         },
         {
           "match": "\\b(literal\\s+[A-Za-z_][A-Za-z0-9_]*(?:<[^>]*>)?\\s*\\()\\s*(int|float|str|char)\\b",
           "captures": {
-            "2": { "name": "keyword.other.literal-type.maho" }
+            "2": {
+              "name": "keyword.other.literal-type.maho"
+            }
           }
         },
         {
@@ -170,12 +305,18 @@
     },
     "modifiers": {
       "name": "storage.modifier.maho",
-      "match": "\\b(public|private|internal|protected|static|virtual|override|unsealed|closed|noninherit|partial|unsafe|unsafeonly|intrinsic|extern|const|constonly|mut|dyn|some|untagged|managed|ref|global|derive|derived)\\b"
+      "match": "\\b(public|private|internal|protected|static|virtual|override|unsealed|closed|noninherit|partial|unsafe|unsafeonly|intrinsic|extern|const|constonly|mut|dyn|some|untagged|managed|ref|global|derive|async)\\b"
     },
     "constants": {
       "patterns": [
-        { "name": "constant.language.maho", "match": "\\b(true|false)\\b" },
-        { "name": "variable.language.this.maho", "match": "\\bthis\\b" }
+        {
+          "name": "constant.language.maho",
+          "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "variable.language.this.maho",
+          "match": "\\bthis\\b"
+        }
       ]
     },
     "functions": {
@@ -202,11 +343,7 @@
       "patterns": [
         {
           "name": "entity.name.type.maho",
-          "match": "\\b(?:Int8|Int16|Int32|Int64|Int128|NInt|UInt8|UInt16|UInt32|UInt64|UInt128|NUInt|Float16|Float32|Float64|Float128|Bool|Char|Str|Never|Object|Class|Struct|Enum|Tuple|Array|Slice|Pointer|MutPointer|Reference|MutReference|ManagedReference|MutManagedReference|Metadata|Throwable|Box|Optional|Function|Method|Allocator|GlobalAllocator|Iterator|Iterable|Destructor|Finalizer|Constructor|ManagedConstructor|ManagedNew|ManagedStaticConstructor|Arrow|Deref|OwningDeref|Callable|CallableMut|CallableOnce|Addition|Subtraction|Multiplication|Division|Remainder|Equality|Inequality|LessThan|LessThanOrEqual|GreaterThan|GreaterThanOrEqual|Layout|Sized|Unsized|Managed|Unmanaged|int8|int16|int32|int64|int128|nint|uint8|uint16|uint32|uint64|uint128|nuint|float16|float32|float64|float128|bool|char|string)\\b"
-        },
-        {
-          "name": "entity.name.type.maho",
-          "match": "\\b(?!(?:int|float|str|this|var|let|ref|mut|dyn|some|managed)\\b)[a-z_][A-Za-z0-9_]*\\b(?=(?:\\s*\\[[^\\]\\n]*\\]|\\s*[?*&]|\\s+mut\\s+[&*])*\\s+(?:mut\\s+)?[a-z_][A-Za-z0-9_]*\\b)"
+          "match": "\\b(?!(?:int|float|str|this|let|ref|mut|dyn|some|managed)\\b)[a-z_][A-Za-z0-9_]*\\b(?=(?:\\s*\\[[^\\]\\n]*\\]|\\s*[?*&]|\\s+mut\\s+[&*])*\\s+(?:mut\\s+)?[a-z_][A-Za-z0-9_]*\\b)"
         },
         {
           "name": "entity.name.type.maho",
@@ -228,9 +365,18 @@
     },
     "punctuation": {
       "patterns": [
-        { "name": "punctuation.separator.comma.maho", "match": "," },
-        { "name": "punctuation.terminator.statement.maho", "match": ";" },
-        { "name": "punctuation.accessor.maho", "match": "\\." }
+        {
+          "name": "punctuation.separator.comma.maho",
+          "match": ","
+        },
+        {
+          "name": "punctuation.terminator.statement.maho",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.accessor.maho",
+          "match": "\\."
+        }
       ]
     }
   }

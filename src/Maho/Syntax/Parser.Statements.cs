@@ -213,7 +213,7 @@ internal sealed partial class Parser
             return EndsWithBlock(whileExpr.Body);
         if (expr is ForExpression forExpr)
             return EndsWithBlock(forExpr.Body);
-        if (expr is TryExpression)
+        if (expr is TryExpression or MatchExpression)
             return true;
 
         return false;

@@ -14,12 +14,13 @@ public struct Range<TStart, TEnd = TStart> : Constructor<TStart, TEnd>
     public start: TStart;
     public end: TEnd;
 
-    func Constructor.Init(this mut&, start: TStart, end: TEnd)
+    func Constructor.Init(this out&, start: TStart, end: TEnd)
     {
         this.start = start;
         this.end = end;
     }
 
+    [MustUse("returns stepping range iterator")]
     public func StepBy<TStep>(this, step: TStep) -> SteppingRange<TStart, TEnd, TStep>
     {
         return new SteppingRange<TStart, TEnd, TStep>
@@ -38,12 +39,13 @@ public struct RangeInclusive<TStart, TEnd = TStart> : Constructor<TStart, TEnd>
     public start: TStart;
     public end: TEnd;
 
-    func Constructor.Init(this mut&, start: TStart, end: TEnd)
+    func Constructor.Init(this out&, start: TStart, end: TEnd)
     {
         this.start = start;
         this.end = end;
     }
 
+    [MustUse("returns stepping range iterator")]
     public func StepBy<TStep>(this, step: TStep) -> SteppingRangeInclusive<TStart, TEnd, TStep>
     {
         return new SteppingRangeInclusive<TStart, TEnd, TStep>
@@ -55,17 +57,18 @@ public struct RangeInclusive<TStart, TEnd = TStart> : Constructor<TStart, TEnd>
     }
 }
 
-// Open-ended range [start, ...).
+// Open-ended range [start, ...), unchecked (wraps past MaxValue).
 [IntrinsicType("RangeFrom")]
 public struct RangeFrom<TStart> : Constructor<TStart>
 {
     public start: TStart;
 
-    func Constructor.Init(this mut&, start: TStart)
+    func Constructor.Init(this out&, start: TStart)
     {
         this.start = start;
     }
 
+    [MustUse("returns stepping range iterator")]
     public func StepBy<TStep>(this, step: TStep) -> SteppingRangeFrom<TStart, TStep>
     {
         return new SteppingRangeFrom<TStart, TStep>
@@ -76,17 +79,42 @@ public struct RangeFrom<TStart> : Constructor<TStart>
     }
 }
 
+// Open-ended range [start, MaxValue), overflow-checked exclusive.
+[IntrinsicType("RangeFromChecked")]
+public struct RangeFromChecked<TStart> : Constructor<TStart>
+{
+    public start: TStart;
+
+    func Constructor.Init(this out&, start: TStart)
+    {
+        this.start = start;
+    }
+}
+
+// Open-ended range [start, MaxValue], overflow-checked inclusive.
+[IntrinsicType("RangeFromCheckedInclusive")]
+public struct RangeFromCheckedInclusive<TStart> : Constructor<TStart>
+{
+    public start: TStart;
+
+    func Constructor.Init(this out&, start: TStart)
+    {
+        this.start = start;
+    }
+}
+
 // Open-started half-open range [0, end).
 [IntrinsicType("RangeTo")]
 public struct RangeTo<TEnd> : Constructor<TEnd>
 {
     public end: TEnd;
 
-    func Constructor.Init(this mut&, end: TEnd)
+    func Constructor.Init(this out&, end: TEnd)
     {
         this.end = end;
     }
 
+    [MustUse("returns stepping range iterator")]
     public func StepBy<TStep>(this, step: TStep) -> SteppingRange<TEnd, TEnd, TStep>
         where TEnd : Struct, Sized
     {
@@ -105,11 +133,12 @@ public struct RangeToInclusive<TEnd> : Constructor<TEnd>
 {
     public end: TEnd;
 
-    func Constructor.Init(this mut&, end: TEnd)
+    func Constructor.Init(this out&, end: TEnd)
     {
         this.end = end;
     }
 
+    [MustUse("returns stepping range iterator")]
     public func StepBy<TStep>(this, step: TStep) -> SteppingRangeInclusive<TEnd, TEnd, TStep>
         where TEnd : Struct, Sized
     {
@@ -135,7 +164,7 @@ public struct SteppingRange<TStart, TEnd, TStep> : Constructor<TStart, TEnd, TSt
     public end: TEnd;
     public step: TStep;
 
-    func Constructor.Init(this mut&, start: TStart, end: TEnd, step: TStep)
+    func Constructor.Init(this out&, start: TStart, end: TEnd, step: TStep)
     {
         this.start = start;
         this.end = end;
@@ -152,7 +181,41 @@ public struct SteppingRangeInclusive<TStart, TEnd, TStep> : Constructor<TStart, 
     public end: TEnd;
     public step: TStep;
 
-    func Constructor.Init(this mut&, start: TStart, end: TEnd, step: TStep)
+    func Constructor.Init(this out&, start: TStart, end: TEnd, step: TStep)
+    {
+        this.start = start;
+        this.end = end;
+        this.step = step;
+    }
+}
+
+// Overflow-checked exclusive stepped range produced by s..e..=step / ..e..=step.
+// Intentionally does not implement RangeBounds so contiguous slicing rejects stepped ranges.
+[IntrinsicType("CheckedSteppingRange")]
+public struct CheckedSteppingRange<TStart, TEnd, TStep> : Constructor<TStart, TEnd, TStep>
+{
+    public start: TStart;
+    public end: TEnd;
+    public step: TStep;
+
+    func Constructor.Init(this out&, start: TStart, end: TEnd, step: TStep)
+    {
+        this.start = start;
+        this.end = end;
+        this.step = step;
+    }
+}
+
+// Overflow-checked inclusive stepped range produced by s..=e..=step / ..=e..=step.
+// Intentionally does not implement RangeBounds so contiguous slicing rejects stepped ranges.
+[IntrinsicType("CheckedSteppingRangeInclusive")]
+public struct CheckedSteppingRangeInclusive<TStart, TEnd, TStep> : Constructor<TStart, TEnd, TStep>
+{
+    public start: TStart;
+    public end: TEnd;
+    public step: TStep;
+
+    func Constructor.Init(this out&, start: TStart, end: TEnd, step: TStep)
     {
         this.start = start;
         this.end = end;
@@ -166,7 +229,7 @@ public struct SteppingRangeFrom<TStart, TStep> : Constructor<TStart, TStep>
     public start: TStart;
     public step: TStep;
 
-    func Constructor.Init(this mut&, start: TStart, step: TStep)
+    func Constructor.Init(this out&, start: TStart, step: TStep)
     {
         this.start = start;
         this.step = step;
@@ -178,21 +241,70 @@ public struct SteppingRangeFrom<TStart, TStep> : Constructor<TStart, TStep>
 public unsealed trait Step
 {
     func StepForward(this) -> self;
+    func StepForwardChecked(this) -> self?;
 }
 
-public extension Int8 : Step { func Step.StepForward(this) -> Int8 => this + 1; }
-public extension Int16 : Step { func Step.StepForward(this) -> Int16 => this + 1; }
-public extension Int32 : Step { func Step.StepForward(this) -> Int32 => this + 1; }
-public extension Int64 : Step { func Step.StepForward(this) -> Int64 => this + 1; }
-public extension Int128 : Step { func Step.StepForward(this) -> Int128 => this + 1; }
-public extension NInt : Step { func Step.StepForward(this) -> NInt => this + 1; }
+public extension Int8 : Step
+{
+    func Step.StepForward(this) -> Int8 => this + 1;
+    func Step.StepForwardChecked(this) -> Int8? { let next: Int8 = this + 1; if (next <= this) return <Int8?>.None; return <Int8?>.Some(next); }
+}
+public extension Int16 : Step
+{
+    func Step.StepForward(this) -> Int16 => this + 1;
+    func Step.StepForwardChecked(this) -> Int16? { let next: Int16 = this + 1; if (next <= this) return <Int16?>.None; return <Int16?>.Some(next); }
+}
+public extension Int32 : Step
+{
+    func Step.StepForward(this) -> Int32 => this + 1;
+    func Step.StepForwardChecked(this) -> Int32? { let next: Int32 = this + 1; if (next <= this) return <Int32?>.None; return <Int32?>.Some(next); }
+}
+public extension Int64 : Step
+{
+    func Step.StepForward(this) -> Int64 => this + 1;
+    func Step.StepForwardChecked(this) -> Int64? { let next: Int64 = this + 1; if (next <= this) return <Int64?>.None; return <Int64?>.Some(next); }
+}
+public extension Int128 : Step
+{
+    func Step.StepForward(this) -> Int128 => this + 1;
+    func Step.StepForwardChecked(this) -> Int128? { let next: Int128 = this + 1; if (next <= this) return <Int128?>.None; return <Int128?>.Some(next); }
+}
+public extension NInt : Step
+{
+    func Step.StepForward(this) -> NInt => this + 1;
+    func Step.StepForwardChecked(this) -> NInt? { let next: NInt = this + 1; if (next <= this) return <NInt?>.None; return <NInt?>.Some(next); }
+}
 
-public extension UInt8 : Step { func Step.StepForward(this) -> UInt8 => this + 1; }
-public extension UInt16 : Step { func Step.StepForward(this) -> UInt16 => this + 1; }
-public extension UInt32 : Step { func Step.StepForward(this) -> UInt32 => this + 1; }
-public extension UInt64 : Step { func Step.StepForward(this) -> UInt64 => this + 1; }
-public extension UInt128 : Step { func Step.StepForward(this) -> UInt128 => this + 1; }
-public extension NUInt : Step { func Step.StepForward(this) -> NUInt => this + 1; }
+public extension UInt8 : Step
+{
+    func Step.StepForward(this) -> UInt8 => this + 1;
+    func Step.StepForwardChecked(this) -> UInt8? { let next: UInt8 = this + 1; if (next <= this) return <UInt8?>.None; return <UInt8?>.Some(next); }
+}
+public extension UInt16 : Step
+{
+    func Step.StepForward(this) -> UInt16 => this + 1;
+    func Step.StepForwardChecked(this) -> UInt16? { let next: UInt16 = this + 1; if (next <= this) return <UInt16?>.None; return <UInt16?>.Some(next); }
+}
+public extension UInt32 : Step
+{
+    func Step.StepForward(this) -> UInt32 => this + 1;
+    func Step.StepForwardChecked(this) -> UInt32? { let next: UInt32 = this + 1; if (next <= this) return <UInt32?>.None; return <UInt32?>.Some(next); }
+}
+public extension UInt64 : Step
+{
+    func Step.StepForward(this) -> UInt64 => this + 1;
+    func Step.StepForwardChecked(this) -> UInt64? { let next: UInt64 = this + 1; if (next <= this) return <UInt64?>.None; return <UInt64?>.Some(next); }
+}
+public extension UInt128 : Step
+{
+    func Step.StepForward(this) -> UInt128 => this + 1;
+    func Step.StepForwardChecked(this) -> UInt128? { let next: UInt128 = this + 1; if (next <= this) return <UInt128?>.None; return <UInt128?>.Some(next); }
+}
+public extension NUInt : Step
+{
+    func Step.StepForward(this) -> NUInt => this + 1;
+    func Step.StepForwardChecked(this) -> NUInt? { let next: NUInt = this + 1; if (next <= this) return <NUInt?>.None; return <NUInt?>.Some(next); }
+}
 
 public struct RangeIterator<T> : Iterator<T>
     where T : Step, LessThan<Bool, T>, Struct, Sized, Copy
@@ -251,6 +363,48 @@ public struct RangeFromIterator<T> : Iterator<T>
     {
         let value = this.current;
         this.current = this.current.StepForward();
+        return <T?>.Some(value);
+    }
+}
+
+public struct RangeFromCheckedIterator<T> : Iterator<T>
+    where T : Step, Struct, Sized, Copy
+{
+    internal current: T;
+
+    [Inline(InlineMode.Aggressive)]
+    func Iterator.Next(this mut&) -> T?
+    {
+        return match (this.current.StepForwardChecked())
+        {
+            Some(next) =>
+            {
+                let value = this.current;
+                this.current = next;
+                <T?>.Some(value)
+            },
+            None => <T?>.None
+        };
+    }
+}
+
+public struct RangeFromCheckedInclusiveIterator<T> : Iterator<T>
+    where T : Step, Struct, Sized, Copy
+{
+    internal current: T;
+    internal done: Bool;
+
+    [Inline(InlineMode.Aggressive)]
+    func Iterator.Next(this mut&) -> T?
+    {
+        if (this.done)
+            return <T?>.None;
+        let value = this.current;
+        match (this.current.StepForwardChecked())
+        {
+            Some(next) => this.current = next,
+            None => this.done = true
+        };
         return <T?>.Some(value);
     }
 }
@@ -326,7 +480,122 @@ public extension<T> RangeFrom<T> : Iterable<T, RangeFromIterator<T>>
     }
 }
 
+public extension<T> RangeFromChecked<T> : Iterable<T, RangeFromCheckedIterator<T>>
+    where T : Integer, Step, Struct, Sized, Copy
+{
+    [Inline(InlineMode.Aggressive)]
+    func Iterable.Iterate(this&) -> RangeFromCheckedIterator<T>
+    {
+        return new RangeFromCheckedIterator<T>
+        {
+            current = this.start
+        };
+    }
+}
+
+public extension<T> RangeFromCheckedInclusive<T> : Iterable<T, RangeFromCheckedInclusiveIterator<T>>
+    where T : Integer, Step, Struct, Sized, Copy
+{
+    [Inline(InlineMode.Aggressive)]
+    func Iterable.Iterate(this&) -> RangeFromCheckedInclusiveIterator<T>
+    {
+        return new RangeFromCheckedInclusiveIterator<T>
+        {
+            current = this.start,
+            done = false
+        };
+    }
+}
+
 public struct SteppingRangeIterator<TStart, TEnd, TStep> : Iterator<TStart>
+    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, Struct, Sized, Copy
+    where TStep : Numeric, Struct, Sized, Copy
+{
+    internal current: TStart;
+    internal end: TEnd;
+    internal step: TStep;
+
+    [Inline(InlineMode.Aggressive)]
+    func Iterator.Next(this mut&) -> TStart?
+    {
+        let zero: TStep = TStep.Zero;
+        if (this.step > zero)
+        {
+            if (this.current < this.end)
+            {
+                let value = this.current;
+                this.current = value + this.step;
+                return <TStart?>.Some(value);
+            }
+            return <TStart?>.None;
+        }
+        if (this.step < zero)
+        {
+            if (this.current > this.end)
+            {
+                let value = this.current;
+                this.current = value + this.step;
+                return <TStart?>.Some(value);
+            }
+            return <TStart?>.None;
+        }
+        return <TStart?>.None;
+    }
+}
+
+public struct SteppingRangeInclusiveIterator<TStart, TEnd, TStep> : Iterator<TStart>
+    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, Equality<Bool, TEnd>, Struct, Sized, Copy
+    where TStep : Numeric, Struct, Sized, Copy
+{
+    internal current: TStart;
+    internal end: TEnd;
+    internal step: TStep;
+    internal done: Bool;
+
+    [Inline(InlineMode.Aggressive)]
+    func Iterator.Next(this mut&) -> TStart?
+    {
+        if (this.done)
+            return <TStart?>.None;
+        let zero: TStep = TStep.Zero;
+        if (this.step > zero)
+        {
+            if (this.current < this.end)
+            {
+                let value = this.current;
+                this.current = value + this.step;
+                return <TStart?>.Some(value);
+            }
+            if (this.current == this.end)
+            {
+                this.done = true;
+                return <TStart?>.Some(this.current);
+            }
+            this.done = true;
+            return <TStart?>.None;
+        }
+        if (this.step < zero)
+        {
+            if (this.current > this.end)
+            {
+                let value = this.current;
+                this.current = value + this.step;
+                return <TStart?>.Some(value);
+            }
+            if (this.current == this.end)
+            {
+                this.done = true;
+                return <TStart?>.Some(this.current);
+            }
+            this.done = true;
+            return <TStart?>.None;
+        }
+        this.done = true;
+        return <TStart?>.None;
+    }
+}
+
+public struct CheckedSteppingRangeIterator<TStart, TEnd, TStep> : Iterator<TStart>
     where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, LessThanOrEqual<Bool, TStart>, GreaterThanOrEqual<Bool, TStart>, Struct, Sized, Copy
     where TStep : Numeric, Struct, Sized, Copy
 {
@@ -376,7 +645,7 @@ public struct SteppingRangeIterator<TStart, TEnd, TStep> : Iterator<TStart>
     }
 }
 
-public struct SteppingRangeInclusiveIterator<TStart, TEnd, TStep> : Iterator<TStart>
+public struct CheckedSteppingRangeInclusiveIterator<TStart, TEnd, TStep> : Iterator<TStart>
     where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, Equality<Bool, TEnd>, LessThanOrEqual<Bool, TStart>, GreaterThanOrEqual<Bool, TStart>, Struct, Sized, Copy
     where TStep : Numeric, Struct, Sized, Copy
 {
@@ -504,6 +773,24 @@ public extension<S> RangeFrom<S> : RangeBounds<NUInt>
     }
 }
 
+public extension<S> RangeFromChecked<S> : RangeBounds<NUInt>
+    where S : ResolveIndex<NUInt>
+{
+    func RangeBounds.ResolveRange(this&, length: NUInt) -> (NUInt, NUInt)
+    {
+        return (this.start.Resolve(length), length);
+    }
+}
+
+public extension<S> RangeFromCheckedInclusive<S> : RangeBounds<NUInt>
+    where S : ResolveIndex<NUInt>
+{
+    func RangeBounds.ResolveRange(this&, length: NUInt) -> (NUInt, NUInt)
+    {
+        return (this.start.Resolve(length), length);
+    }
+}
+
 public extension<E> RangeTo<E> : RangeBounds<NUInt>
     where E : ResolveIndex<NUInt>
 {
@@ -531,7 +818,7 @@ public extension RangeFull : RangeBounds<NUInt>
 }
 
 public extension<TStart, TEnd, TStep> SteppingRange<TStart, TEnd, TStep> : Iterable<TStart, SteppingRangeIterator<TStart, TEnd, TStep>>
-    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, LessThanOrEqual<Bool, TStart>, GreaterThanOrEqual<Bool, TStart>, Struct, Sized, Copy
+    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, Struct, Sized, Copy
     where TStep : Numeric, Struct, Sized, Copy
 {
     [Inline(InlineMode.Aggressive)]
@@ -541,20 +828,53 @@ public extension<TStart, TEnd, TStep> SteppingRange<TStart, TEnd, TStep> : Itera
         {
             current = this.start,
             end = this.end,
-            step = this.step,
-            done = false
+            step = this.step
         };
     }
 }
 
 public extension<TStart, TEnd, TStep> SteppingRangeInclusive<TStart, TEnd, TStep> : Iterable<TStart, SteppingRangeInclusiveIterator<TStart, TEnd, TStep>>
-    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, Equality<Bool, TEnd>, LessThanOrEqual<Bool, TStart>, GreaterThanOrEqual<Bool, TStart>, Struct, Sized, Copy
+    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, Equality<Bool, TEnd>, Struct, Sized, Copy
     where TStep : Numeric, Struct, Sized, Copy
 {
     [Inline(InlineMode.Aggressive)]
     func Iterable.Iterate(this&) -> SteppingRangeInclusiveIterator<TStart, TEnd, TStep>
     {
         return new SteppingRangeInclusiveIterator<TStart, TEnd, TStep>
+        {
+            current = this.start,
+            end = this.end,
+            step = this.step,
+            done = false
+        };
+    }
+}
+
+public extension<TStart, TEnd, TStep> CheckedSteppingRange<TStart, TEnd, TStep> : Iterable<TStart, CheckedSteppingRangeIterator<TStart, TEnd, TStep>>
+    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, LessThanOrEqual<Bool, TStart>, GreaterThanOrEqual<Bool, TStart>, Struct, Sized, Copy
+    where TStep : Numeric, Struct, Sized, Copy
+{
+    [Inline(InlineMode.Aggressive)]
+    func Iterable.Iterate(this&) -> CheckedSteppingRangeIterator<TStart, TEnd, TStep>
+    {
+        return new CheckedSteppingRangeIterator<TStart, TEnd, TStep>
+        {
+            current = this.start,
+            end = this.end,
+            step = this.step,
+            done = false
+        };
+    }
+}
+
+public extension<TStart, TEnd, TStep> CheckedSteppingRangeInclusive<TStart, TEnd, TStep> : Iterable<TStart, CheckedSteppingRangeInclusiveIterator<TStart, TEnd, TStep>>
+    where TStart : Addition<TStart, TStep>, LessThan<Bool, TEnd>, GreaterThan<Bool, TEnd>, Equality<Bool, TEnd>, LessThanOrEqual<Bool, TStart>, GreaterThanOrEqual<Bool, TStart>, Struct, Sized, Copy
+    where TStep : Numeric, Struct, Sized, Copy
+{
+    [Inline(InlineMode.Aggressive)]
+    func Iterable.Iterate(this&) -> CheckedSteppingRangeInclusiveIterator<TStart, TEnd, TStep>
+    {
+        return new CheckedSteppingRangeInclusiveIterator<TStart, TEnd, TStep>
         {
             current = this.start,
             end = this.end,

@@ -5,11 +5,15 @@ ImplicitTopLevel: true
 References: [
     "../TestStd/src/Core",
     "../TestStd/src/Meta",
-    "../TestStd/src/Runtime/Platform",
+    "../TestStd/src/System/Platform",
     "../TestStd/src/Runtime",
+    "../TestStd/src/System",
     "../TestStd/src/Runtime/Reflection",
     "../TestStd/src/Memory",
     "../TestStd/src/Collections",
+    "../TestStd/src/Sync",
+    "../TestStd/src/Async",
     "../TestStd/src/Text",
-    "../TestStd/src/IO"
+    "../TestStd/src/IO",
+    "../TestStd/src/Math"
 ]

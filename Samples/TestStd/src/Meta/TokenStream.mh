@@ -4,7 +4,7 @@ namespace Std.Meta;
 public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>, Constructor<>
 {
     [IntrinsicConstFunc("TokenStream.Constructor()")]
-    constonly func Constructor.Init(this mut&) -> ();
+    constonly func Constructor.Init(this out&) -> ();
 
     [IntrinsicConstFunc("TokenStream.Empty()")]
     public constonly func Empty() -> TokenStream;

@@ -349,9 +349,9 @@ internal static class VarianceSolver
                 return mapped == lt.Lifetime ? type : TypeRef.Lifetime(mapped);
             }
             case ReferenceSemanticType r:
-                return TypeRef.Reference(InstantiateBoundLifetimes(r.ElementType, depth, mapSlot), r.IsMutable, Map(r.Lifetime));
+                return TypeRef.Reference(InstantiateBoundLifetimes(r.ElementType, depth, mapSlot), r.IsMutable, Map(r.Lifetime), isOut: r.IsOut);
             case AliasSemanticType a:
-                return TypeRef.Alias(InstantiateBoundLifetimes(a.TargetType, depth, mapSlot), a.IsMutable, a.IsUnsafe, Map(a.Lifetime), a.IsRValue);
+                return TypeRef.Alias(InstantiateBoundLifetimes(a.TargetType, depth, mapSlot), a.IsMutable, a.IsUnsafe, Map(a.Lifetime), a.IsRValue, isOut: a.IsOut);
             case PointerSemanticType p:
                 return TypeRef.Pointer(InstantiateBoundLifetimes(p.ElementType, depth, mapSlot), p.IsMutable);
             case OptionalSemanticType o:

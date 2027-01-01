@@ -338,12 +338,12 @@ public struct UInt8 : UnsignedInteger, Addition<UInt8, UInt8>,
     [IntrinsicFunction("UInt8.BitwiseNot()")]
     func BitwiseNot.BitwiseNot(this) -> UInt8;
 
-    func Hashable.Hash(this&) -> UInt64
+    public func Hash(this&) -> UInt64
     {
         return ((*this) as UInt64) * 11400714819323198485;
     }
 
-    func Equatable.Equals(this&, other: UInt8&) -> Bool
+    public func Equals(this&, other: UInt8&) -> Bool
     {
         return (*this) == (*other);
     }
@@ -396,7 +396,7 @@ public struct UInt8 : UnsignedInteger, Addition<UInt8, UInt8>,
     [IntrinsicFunction("UInt8.Cast<Int8>()")]
     func ExplicitCast.Cast(this&) -> Int8;
 
-    func Comparable.Compare(this&, other: UInt8&) -> Ordering
+    public func Compare(this&, other: UInt8&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

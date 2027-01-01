@@ -1,0 +1,159 @@
+using Std;
+using Std.Collections;
+using Std.IO.Console;
+
+func CheckRange(label: Str&, ok: Bool) -> Bool
+{
+    if (ok)
+    {
+        WriteLine(label);
+    }
+    else
+    {
+        WriteLine("FAIL:");
+        WriteLine(label);
+    }
+    return ok;
+}
+
+public func RunRangeTests() -> Bool
+{
+    let mut allOk: Bool = true;
+
+    // 1. start..^ (checked exclusive): stops before MaxValue (255 for UInt8, 127 for Int8)
+    let mut u8ExclCount: Int32 = 0;
+    let mut u8ExclLast: UInt8 = 0;
+    let u8ExclStart: UInt8 = 252;
+    for (let v in u8ExclStart..^)
+    {
+        u8ExclCount = u8ExclCount + 1;
+        u8ExclLast = v;
+    }
+    let mut u8AtMaxExclCount: Int32 = 0;
+    let u8Max: UInt8 = 255;
+    for (let _v in u8Max..^)
+    {
+        u8AtMaxExclCount = u8AtMaxExclCount + 1;
+    }
+    let mut i8ExclCount: Int32 = 0;
+    let mut i8ExclLast: Int8 = 0;
+    let i8ExclStart: Int8 = 125;
+    for (let v in i8ExclStart..^)
+    {
+        i8ExclCount = i8ExclCount + 1;
+        i8ExclLast = v;
+    }
+    allOk = CheckRange(
+        "pass: range_from_checked_exclusive",
+        u8ExclCount == 3 && u8ExclLast == 254 && u8AtMaxExclCount == 0 && i8ExclCount == 2 && i8ExclLast == 126) && allOk;
+
+    // 2. start..=^ (checked inclusive): yields MaxValue once, then stops
+    let mut u8InclCount: Int32 = 0;
+    let mut u8InclLast: UInt8 = 0;
+    for (let v in u8ExclStart..=^)
+    {
+        u8InclCount = u8InclCount + 1;
+        u8InclLast = v;
+    }
+    let mut u8AtMaxInclCount: Int32 = 0;
+    for (let _v in u8Max..=^)
+    {
+        u8AtMaxInclCount = u8AtMaxInclCount + 1;
+    }
+    let mut i8InclCount: Int32 = 0;
+    let mut i8InclLast: Int8 = 0;
+    for (let v in i8ExclStart..=^)
+    {
+        i8InclCount = i8InclCount + 1;
+        i8InclLast = v;
+    }
+    allOk = CheckRange(
+        "pass: range_from_checked_inclusive",
+        u8InclCount == 4 && u8InclLast == 255 && u8AtMaxInclCount == 1 && i8InclCount == 3 && i8InclLast == 127) && allOk;
+
+    // 3. start.. (unchecked): wraps past MaxValue (take first 5 from 253 -> 253, 254, 255, 0, 1)
+    func TakeWrapped(start: UInt8, limit: Int32) -> (Int32, UInt8)
+    {
+        let mut c: Int32 = 0;
+        let mut last: UInt8 = 0;
+        for (let v in start..)
+        {
+            c = c + 1;
+            last = v;
+            if (c == limit)
+                return (c, last);
+        }
+        return (c, last);
+    }
+    let wrapStart: UInt8 = 253;
+    let (wrapCount, wrapLast) = TakeWrapped(wrapStart, 5);
+    allOk = CheckRange("pass: range_from_unchecked_wraps", wrapCount == 5 && wrapLast == 1) && allOk;
+
+    // 4. start..end..step (unchecked) and start..end..=step / start..=end..=step (checked)
+    let mut unchSum: Int32 = 0;
+    for (let v in 0..10..2)
+    {
+        unchSum = unchSum + v;
+    }
+    let mut unchNegSum: Int32 = 0;
+    for (let v in 10..0..-3)
+    {
+        unchNegSum = unchNegSum + v;
+    }
+    let mut chkStepCount: Int32 = 0;
+    let mut chkStepLast: UInt8 = 0;
+    let csStart: UInt8 = 250;
+    let csEnd: UInt8 = 255;
+    let csStep: UInt8 = 10;
+    for (let v in csStart..csEnd..=csStep)
+    {
+        chkStepCount = chkStepCount + 1;
+        chkStepLast = v;
+    }
+    let mut chkInclCount: Int32 = 0;
+    let mut chkInclLast: UInt8 = 0;
+    let ciStart: UInt8 = 245;
+    for (let v in ciStart..=csEnd..=csStep)
+    {
+        chkInclCount = chkInclCount + 1;
+        chkInclLast = v;
+    }
+    // XOR expression inside step still parses as infix XOR (3 ^ 1 == 2)
+    let mut xorSum: Int32 = 0;
+    let xa: Int32 = 3;
+    let xb: Int32 = 1;
+    for (let v in 0..10..xa ^ xb)
+    {
+        xorSum = xorSum + v;
+    }
+    allOk = CheckRange(
+        "pass: stepping_ranges_unchecked_and_checked",
+        unchSum == 20 && unchNegSum == 22 && chkStepCount == 1 && chkStepLast == 250 && chkInclCount == 2 && chkInclLast == 255 && xorSum == 20) && allOk;
+
+    // 5. FromEnd disambiguation + fixed-size array & slice range slicing
+    let arr: Int32[5] = [10, 20, 30, 40, 50];
+    let a1: Int32[]& = arr[1..^1];
+    let a2: Int32[]& = arr[1..=^2];
+    let a3: Int32[]& = arr[2..^];
+    let a4: Int32[]& = arr[2..=^];
+    let mut vals: List<Int32> = [10, 20, 30, 40, 50];
+    let arrSlice: Int32[]& = vals as Int32[]&;
+    let s1: Int32[]& = arrSlice[1..^1];
+    let s2: Int32[]& = arrSlice[1..=^2];
+    let s3: Int32[]& = arrSlice[2..^];
+    let s4: Int32[]& = arrSlice[2..=^];
+    let arrOk: Bool =
+        a1.Length == 3 && a1[0] == 20 && a1[2] == 40 &&
+        a2.Length == 3 && a2[0] == 20 && a2[2] == 40 &&
+        a3.Length == 3 && a3[0] == 30 && a3[2] == 50 &&
+        a4.Length == 3 && a4[0] == 30 && a4[2] == 50;
+    let sliceOk: Bool =
+        s1.Length == 3 && s1[0] == 20 && s1[2] == 40 &&
+        s2.Length == 3 && s2[0] == 20 && s2[2] == 40 &&
+        s3.Length == 3 && s3[0] == 30 && s3[2] == 50 &&
+        s4.Length == 3 && s4[0] == 30 && s4[2] == 50;
+    allOk = CheckRange("pass: range_from_end_and_slice_disambiguation", arrOk && sliceOk) && allOk;
+
+    return allOk;
+}
+

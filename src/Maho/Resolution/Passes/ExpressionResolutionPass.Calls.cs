@@ -317,7 +317,18 @@ internal sealed partial class ExpressionResolutionPass
                 _ => null
             };
             int callRecvSkip = (isBoundMethodCall || (fnCallee.IsMethod && !isUnboundStaticTypeInstanceCall)) && fnCallee.ParameterTypes.Count > 0 ? 1 : 0;
-            return TypeCheckFunctionTypeCall(call, effectiveParamTypes, effectiveReturnType, argTypes, scope, containingFunction, calleeParamHandles, callRecvSkip);
+            var callResult = TypeCheckFunctionTypeCall(call, effectiveParamTypes, effectiveReturnType, argTypes, scope, containingFunction, calleeParamHandles, callRecvSkip);
+            if (resolvedCalleeSym is FunctionSymbol asyncCallee &&
+                asyncCallee.Flags.HasFlag(FunctionFlags.Async) &&
+                !callResult.IsError &&
+                !callResult.IsUnresolved &&
+                !TryExtractAsyncTraitTypeArg(callResult, IntrinsicTypeKind.Future, out _) &&
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Future, out var futureTraitH))
+            {
+                var futureTraitType = TypeRef.Generic(futureTraitH, context.GetSymbol(futureTraitH)?.Name.Text ?? "Future", [callResult]);
+                callResult = TypeRef.Opaque(futureTraitType, calleeHandleEarly);
+            }
+            return callResult;
         }
 
         // Instances and closures invoking Callable / CallableMut / CallableOnce operators
@@ -384,7 +395,7 @@ internal sealed partial class ExpressionResolutionPass
             if (i < effectiveParamTypes.Count &&
                 !argResults[i].IsError &&
                 !argResults[i].IsUnresolved &&
-                !ContainsUncollapsedLiteral(argResults[i]))
+                !TryGetUncollapsedLiteralType(argResults[i], out _))
             {
                 UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
             }
@@ -394,10 +405,11 @@ internal sealed partial class ExpressionResolutionPass
         if (expectedExpressionTypes.TryGetValue(call, out var expectedRet) && !expectedRet.IsLiteral && !expectedRet.IsInferred)
             UnifyTypeForCallInference(effectiveReturnType, expectedRet, inferredSubs);
 
-        // Pass 1c: collapse any uncollapsed literal arguments against inferred types (or default if still unbound).
+        // Pass 1c: collapse any uncollapsed literal arguments (and lazy literal-tagged `let` TypeVars)
+        // against inferred types (or default if still unbound).
         for (int i = 0; i < call.Arguments.Count; i++)
         {
-            if (isDeferred[i] || i >= effectiveParamTypes.Count || !ContainsUncollapsedLiteral(argResults[i]))
+            if (isDeferred[i] || i >= effectiveParamTypes.Count || !TryGetUncollapsedLiteralType(argResults[i], out var litArg))
                 continue;
 
             var arg = call.Arguments[i];
@@ -405,11 +417,16 @@ internal sealed partial class ExpressionResolutionPass
             if (curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
                 ContainsHandle(callableGenericParams, gpLit))
             {
-                argResults[i] = CollapseLiteralToDefault(argResults[i]);
-                CollapseExpression(arg, argResults[i], scope, containingFunction, allowDefaultUnconstrained: true);
+                var defType = CollapseLiteralToDefault(litArg);
+                if (argResults[i].IsTypeVar)
+                    TryUnifyInference(argResults[i], defType, arg.GetSpan() ?? default, arg.GetSource(), scope);
+                argResults[i] = defType;
+                CollapseExpression(arg, defType, scope, containingFunction, allowDefaultUnconstrained: true);
             }
-            else if (!curParam.IsError && !curParam.IsUnresolved && IsLiteralCompatibleWith(argResults[i], curParam))
+            else if (!curParam.IsError && !curParam.IsUnresolved && IsLiteralCompatibleWith(litArg, curParam))
             {
+                if (argResults[i].IsTypeVar)
+                    TryUnifyInference(argResults[i], curParam, arg.GetSpan() ?? default, arg.GetSource(), scope);
                 argResults[i] = curParam;
                 CollapseExpression(arg, curParam, scope, containingFunction, allowDefaultUnconstrained: false);
             }
@@ -431,6 +448,50 @@ internal sealed partial class ExpressionResolutionPass
             argResults[i] = ResolveCallArgument(call, i, scope, containingFunction);
             if (i < effectiveParamTypes.Count && !argResults[i].IsError && !argResults[i].IsUnresolved)
                 UnifyTypeForCallInference(effectiveParamTypes[i], argResults[i], inferredSubs);
+        }
+
+        // Pass 2b: infer remaining unbound generic parameters from trait bounds on already-bound parameters
+        // (e.g., `BlockOn<F, T>(fut: F) where F : Future<T>` infers `T` from `F`'s `Future<...>` conformance).
+        bool inferredFromBounds = true;
+        while (inferredFromBounds)
+        {
+            inferredFromBounds = false;
+            foreach (var srcGpH in callableGenericParams)
+            {
+                if (!inferredSubs.TryGetValue(srcGpH, out var boundArg) ||
+                    boundArg.IsError || boundArg.IsUnresolved || boundArg.IsInferred)
+                    continue;
+                var srcGp = context.GetGenericParameterSymbol(srcGpH);
+                if (srcGp is null || srcGp.Constraints.Count == 0)
+                    continue;
+                foreach (var constraint in srcGp.Constraints)
+                {
+                    if (constraint.Handle is not { } reqTraitH ||
+                        constraint.SpecialType is not GenericSemanticType reqGen ||
+                        reqGen.TypeArguments.Count == 0)
+                        continue;
+                    bool hasUnbound = false;
+                    foreach (var ta in reqGen.TypeArguments)
+                    {
+                        if (ta.Handle is { Kind: SymbolKind.GenericParameter } taH &&
+                            ContainsHandle(callableGenericParams, taH) &&
+                            !inferredSubs.ContainsKey(taH))
+                        {
+                            hasUnbound = true;
+                            break;
+                        }
+                    }
+                    if (!hasUnbound)
+                        continue;
+                    if (TryFindImplementedTraitInstance(boundArg, context.UnwrapAlias(reqTraitH), out var matchedTrait))
+                    {
+                        int before = inferredSubs.Count;
+                        UnifyTypeForCallInference(constraint, matchedTrait, inferredSubs);
+                        if (inferredSubs.Count > before)
+                            inferredFromBounds = true;
+                    }
+                }
+            }
         }
 
         var inferredArgs = new List<TypeRef>(callableGenericParams.Count);
@@ -627,18 +688,15 @@ internal sealed partial class ExpressionResolutionPass
             subs.TryAdd(gpH, actual);
             if (context.GetGenericParameterSymbol(gpH) is { } gp &&
                 unwrappedActual.Handle is { } actH &&
-                context.GetTypeSymbol(context.UnwrapAlias(actH)) is { } actType)
+                context.GetTypeSymbol(context.UnwrapAlias(actH)) is not null)
             {
                 foreach (var constraint in gp.Constraints)
                 {
                     if (constraint.Handle is not { } cH)
                         continue;
                     var reqIfaceH = context.UnwrapAlias(cH);
-                    foreach (var bt in actType.BaseTypes)
-                    {
-                        if (bt.Handle is { } btH && context.UnwrapAlias(btH) == reqIfaceH)
-                            UnifyTypeForCallInference(constraint, bt, subs);
-                    }
+                    if (TryFindImplementedTraitInstance(unwrappedActual, reqIfaceH, out var effBt))
+                        UnifyTypeForCallInference(constraint, effBt, subs);
                 }
             }
             return;
@@ -1429,5 +1487,70 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         return returnType;
+    }
+
+    private bool TryFindImplementedTraitInstance(TypeRef targetType, SymbolHandle reqTraitH, out TypeRef matchedTrait)
+    {
+        matchedTrait = TypeRef.Unresolved;
+        var visited = new HashSet<SymbolHandle>();
+        var queue = new Queue<TypeRef>();
+
+        var unwrapped = TypeRef.UnwrapDyn(targetType);
+        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType or OpaqueSemanticType)
+        {
+            unwrapped = unwrapped.SpecialType switch
+            {
+                AliasSemanticType al => al.TargetType,
+                ReferenceSemanticType rf => rf.ElementType,
+                OpaqueSemanticType op => op.TargetTrait,
+                _ => unwrapped
+            };
+        }
+        queue.Enqueue(unwrapped);
+
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur.Handle is not { } rawH)
+                continue;
+            var uH = context.UnwrapAlias(rawH);
+            if (uH == reqTraitH && cur.SpecialType is GenericSemanticType)
+            {
+                matchedTrait = cur;
+                return true;
+            }
+            if (!visited.Add(uH))
+                continue;
+
+            var sym = context.GetTypeSymbol(uH);
+            if (sym is null)
+                continue;
+
+            Dictionary<SymbolHandle, TypeRef>? subst = null;
+            if (cur.SpecialType is GenericSemanticType curGen &&
+                sym.GenericParameters.Count == curGen.TypeArguments.Count)
+            {
+                subst = new Dictionary<SymbolHandle, TypeRef>(sym.GenericParameters.Count);
+                for (int i = 0; i < sym.GenericParameters.Count; i++)
+                    subst[sym.GenericParameters[i]] = curGen.TypeArguments[i];
+            }
+
+            foreach (var bt in sym.BaseTypes)
+            {
+                var effBt = subst is { Count: > 0 } ? bt.Substitute(subst, context: context) : bt;
+                queue.Enqueue(effBt);
+            }
+
+            foreach (var conf in context.Conformances)
+            {
+                if (conf.OwnerHandle == uH && conf.TraitType.IsResolved)
+                {
+                    var effTrait = subst is { Count: > 0 } ? conf.TraitType.Substitute(subst, context: context) : conf.TraitType;
+                    queue.Enqueue(effTrait);
+                }
+            }
+        }
+
+        return false;
     }
 }

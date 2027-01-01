@@ -1777,7 +1777,7 @@ internal sealed partial class MahoConstEvaluator : IProcMacroEvaluator
             if (context.GetFunctionSymbol(hop.OperatorHandle) is { } arrowMethod)
             {
                 if (context.DiscoveredOperators.TryGetIntrinsicFunctionKind(hop.OperatorHandle, out var arrowKind) &&
-                    arrowKind is IntrinsicFunctionKind.ReferenceArrow or IntrinsicFunctionKind.MutableReferenceArrow)
+                    arrowKind is IntrinsicFunctionKind.ReferenceArrow or IntrinsicFunctionKind.MutableReferenceArrow or IntrinsicFunctionKind.OutReferenceArrow)
                 {
                     if (cell.Value.Kind == ConstValKind.CellRef && cell.Value.CellRef is not null)
                         cell = cell.Value.CellRef;

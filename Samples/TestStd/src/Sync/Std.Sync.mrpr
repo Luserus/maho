@@ -1,0 +1,10 @@
+Name: "StdSync"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "../System/Platform",
+    "../Memory"
+]
+

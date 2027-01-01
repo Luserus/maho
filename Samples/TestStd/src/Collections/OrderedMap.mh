@@ -51,7 +51,7 @@ public struct OrderedMap<K, V, A = GlobalAllocator> where K : Hashable, Equatabl
 
 public extension<K, V, A> OrderedMap<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, Clone, Struct, Sized where V : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->keys = new List<K, A>();
         this->values = new List<V, A>();

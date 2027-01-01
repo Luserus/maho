@@ -1,0 +1,100 @@
+using Std.Runtime;
+using Std.IO;
+using Std.Collections;
+using Std.Text;
+
+namespace Std.System;
+
+// Cross-platform process launch configuration wrapping Std.IO.Command.
+public struct ProcessStartInfo : Constructor<Str&>
+{
+    internal fileName: String;
+    internal arguments: List<String>;
+    internal workingDirectory: String;
+    internal stdinMode: StdioMode;
+    internal stdoutMode: StdioMode;
+    internal stderrMode: StdioMode;
+
+    func Constructor.Init(this out&, fileName: Str&)
+    {
+        this.fileName = String.FromStr(fileName);
+        this.arguments = [];
+        this.workingDirectory = new String();
+        this.stdinMode = StdioMode.Inherit;
+        this.stdoutMode = StdioMode.Inherit;
+        this.stderrMode = StdioMode.Inherit;
+    }
+
+    public func Arg(this mut&, arg: Str&) -> ()
+    {
+        this.arguments.Add(String.FromStr(arg));
+    }
+
+    public func WorkingDirectory(this mut&, dir: Str&) -> ()
+    {
+        this.workingDirectory.Clear();
+        this.workingDirectory.PushStr(dir);
+    }
+
+    public func RedirectStandardInput(this mut&, redirect: Bool) -> ()
+    {
+        this.stdinMode = if (redirect) { StdioMode.Piped } else { StdioMode.Inherit };
+    }
+
+    public func RedirectStandardOutput(this mut&, redirect: Bool) -> ()
+    {
+        this.stdoutMode = if (redirect) { StdioMode.Piped } else { StdioMode.Inherit };
+    }
+
+    public func RedirectStandardError(this mut&, redirect: Bool) -> ()
+    {
+        this.stderrMode = if (redirect) { StdioMode.Piped } else { StdioMode.Inherit };
+    }
+
+    public func Stdin(this mut&, mode: StdioMode) -> ()
+    {
+        this.stdinMode = mode;
+    }
+
+    public func Stdout(this mut&, mode: StdioMode) -> ()
+    {
+        this.stdoutMode = mode;
+    }
+
+    public func Stderr(this mut&, mode: StdioMode) -> ()
+    {
+        this.stderrMode = mode;
+    }
+
+    public func ToCommand(this&) -> Command
+    {
+        let mut argsCopy: List<String> = [] with(capacity: this.arguments.Length);
+        let mut i: NUInt = 0;
+        while (i < this.arguments.Length)
+        {
+            argsCopy.Add(this.arguments[i].Clone());
+            i = i + 1;
+        }
+        return new Command
+        {
+            program = this.fileName.Clone(),
+            args = argsCopy,
+            workDir = this.workingDirectory.Clone(),
+            stdinMode = this.stdinMode,
+            stdoutMode = this.stdoutMode,
+            stderrMode = this.stderrMode
+        };
+    }
+
+    public func Start(this&) -> Result<Child, IoError>
+    {
+        let cmd: Command = this.ToCommand();
+        return cmd.Spawn();
+    }
+
+    public func Run(this&) -> Result<ProcessOutput, IoError>
+    {
+        let mut cmd: Command = this.ToCommand();
+        return cmd.Output();
+    }
+}

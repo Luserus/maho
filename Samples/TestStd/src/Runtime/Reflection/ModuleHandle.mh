@@ -1,5 +1,6 @@
 using Std.Runtime;
-using Std.Runtime.NativeLib;
+using Std.System;
+using Std.System.NativeLib;
 using Std.Memory;
 using Std.Collections;
 
@@ -182,7 +183,7 @@ public struct ModuleHandle : Clone
                     let mut j: NUInt = 0;
                     while (j < reg->Length)
                     {
-                        list.Add((*reg)[j].<Clone>.Clone());
+                        list.Add((*reg)[j].Clone());
                         j = j + 1;
                     }
                 }
@@ -202,7 +203,7 @@ public struct ModuleHandle : Clone
         for (let m in mods)
         {
             if (m.Info.GlobalId == id)
-                return Optional<ModuleHandle>.Some(m.<Clone>.Clone());
+                return Optional<ModuleHandle>.Some(m.Clone());
         }
         return Optional<ModuleHandle>.None;
     }
@@ -265,7 +266,7 @@ public struct ModuleHandle : Clone
 
             AcquireRegistryLock();
             let reg: List<ModuleHandle> mut* = EnsureDynamicRegistry();
-            reg->Add(handle.<Clone>.Clone());
+            reg->Add(handle.Clone());
             ReleaseRegistryLock();
 
             return Result<ModuleHandle, ModuleLoadError>.Ok(handle);
@@ -411,7 +412,7 @@ public struct ModuleHandle : Clone
         unsafe
         {
             let raw: NUInt = (&(*ti)).Address;
-            return new OwnedTypeInfo { rawType = raw, lease = this->lease.<Clone>.Clone() };
+            return new OwnedTypeInfo { rawType = raw, lease = this->lease.Clone() };
         }
     }
 
@@ -431,7 +432,7 @@ public struct ModuleHandle : Clone
             return new ModuleOwned<T>
             {
                 valuePtr = ptr,
-                lease = this->lease.<Clone>.Clone()
+                lease = this->lease.Clone()
             };
         }
     }
@@ -445,9 +446,9 @@ public struct ModuleHandle : Clone
         PrunePendingUnloads();
     }
 
-    func Clone.Clone(this&) -> ModuleHandle
+    public func Clone(this&) -> ModuleHandle
     {
-        return new ModuleHandle { rawInfo = this->rawInfo, lease = this->lease.<Clone>.Clone() };
+        return new ModuleHandle { rawInfo = this->rawInfo, lease = this->lease.Clone() };
     }
 }
 
@@ -465,9 +466,9 @@ public struct OwnedTypeInfo : Clone
         }
     }
 
-    func Clone.Clone(this&) -> OwnedTypeInfo
+    public func Clone(this&) -> OwnedTypeInfo
     {
-        return new OwnedTypeInfo { rawType = this->rawType, lease = this->lease.<Clone>.Clone() };
+        return new OwnedTypeInfo { rawType = this->rawType, lease = this->lease.Clone() };
     }
 }
 

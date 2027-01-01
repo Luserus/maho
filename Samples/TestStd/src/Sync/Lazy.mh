@@ -1,0 +1,51 @@
+using Std.Memory;
+using Std.Runtime;
+using Std.System;
+
+namespace Std.Sync;
+
+// Thread-safe lazily initialized cell backed by a Mutex and an on-demand heap slot.
+public struct Lazy<T> : Constructor<>, Destructor where T : Struct, Sized
+{
+    internal lock: Mutex<Bool>;
+    internal initialized: AtomicBool;
+    internal slot: T[] mut&;
+
+    func Constructor.Init(this out&) -> ()
+    {
+        this.lock = new Mutex<Bool>(false);
+        this.initialized = new AtomicBool(false);
+        this.slot = EmptyMutSlice::<T>();
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->initialized.Load(MemoryOrder.Acquire) && this->slot->Length > 0)
+        {
+            SliceDropAt::<T>(this->slot, 0);
+            FreeCheckedSlice::<T>(this->slot);
+            this->slot = EmptyMutSlice::<T>();
+            this->initialized.Store(false, MemoryOrder.Release);
+        }
+    }
+
+    [MustUse("returns whether this Lazy cell has been initialized")]
+    public func IsInitialized(this&) -> Bool => this->initialized.Load(MemoryOrder.Acquire);
+
+    public func GetOrInit<F>(this mut&, init: F) -> T& where F : CallableOnce<T>
+    {
+        if (!this->initialized.Load(MemoryOrder.Acquire))
+        {
+            this->lock.Acquire();
+            if (!this->initialized.Load(MemoryOrder.Relaxed))
+            {
+                let buf: T[] mut& = AllocCheckedSlice::<T>(1);
+                SliceWriteUninit::<T>(buf, 0, init());
+                this->slot = buf;
+                this->initialized.Store(true, MemoryOrder.Release);
+            }
+            this->lock.Release();
+        }
+        return SliceBorrowAt::<T>(this->slot, 0);
+    }
+}

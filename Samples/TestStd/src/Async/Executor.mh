@@ -1,0 +1,49 @@
+using Std.Runtime;
+using Std.System;
+using Std.Sync;
+
+namespace Std.Async;
+
+// Drives a Future<T> to completion on the current thread using a cooperative waker and adaptive backoff.
+public func BlockOn<F, T>(fut: F) -> T
+    where F : Future<T>, Struct, Sized
+    where T : Struct, Sized
+{
+    let mut localFut: F = fut;
+    let mut woken: AtomicBool = new AtomicBool(true);
+    let mut backoff: SpinWait = new SpinWait();
+    let mut cx: Context = unsafe { Context.FromWaker(Waker.FromFlag((&woken) as AtomicBool mut*)) };
+    let mut result: Optional<T> = Optional<T>.None;
+    let mut done: Bool = false;
+
+    while (!done)
+    {
+        woken.Store(false, MemoryOrder.Release);
+        match (localFut.Poll(&mut cx))
+        {
+            Ready(val) =>
+            {
+                result = Optional<T>.Some(val);
+                done = true;
+            },
+            Pending =>
+            {
+                if (woken.Load(MemoryOrder.Acquire))
+                {
+                    backoff.Reset();
+                    Thread.Yield();
+                }
+                else
+                {
+                    backoff.SpinOnce();
+                }
+            }
+        };
+    }
+
+    return match (result)
+    {
+        Some(v) => v,
+        None => throw new UnwrapException()
+    };
+}

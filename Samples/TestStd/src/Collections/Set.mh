@@ -22,7 +22,7 @@ public struct Set<T, A = GlobalAllocator> where T : Hashable, Equatable<T>, Stru
 
 public extension<T, A> Set<T, A> : Constructor<> where T : Hashable, Equatable<T>, Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->map = new Dict<T, UInt8, A>();
     }

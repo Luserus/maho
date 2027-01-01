@@ -17,7 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EishoCodec\EishoCodec.csproj" />
-    <ProjectReference Include="..\..\src\Eil2LlvmIr\Eil2LlvmIr.csproj" />
+    <ProjectReference Include="..\..\src\EishoLlvm\EishoLlvm.csproj" />
   </ItemGroup>
 
 </Project>

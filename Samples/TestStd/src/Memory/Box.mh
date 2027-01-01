@@ -1,8 +1,9 @@
 using Std.Runtime;
+using Std.System;
 
 namespace Std.Memory;
 
-public struct Box<out T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&> where T : ?Sized, !Managed where A : Allocator, Struct
+public struct Box<out T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<T mut&>, Deref<T&>, OwningDeref<T mut&>, unsafe PureDeref where T : ?Sized, !Managed where A : Allocator, Struct
 {
     internal pointer: T mut&;
     internal alloc: A;
@@ -41,7 +42,7 @@ public struct Box<out T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<
 
 public extension<T, A> Box<T, A> : Constructor<T> where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&, value: T) -> ()
+    func Constructor.Init(this out&, value: T) -> ()
     {
         unsafe
         {
@@ -61,7 +62,7 @@ public extension<T, A> Box<T, A> : Constructor<T> where A : Allocator, Construct
 
 public extension<T, A> Box<T, A> : Constructor<T, A> where A : Allocator, Struct
 {
-    func Constructor.Init(this mut&, value: T, alloc: A) -> ()
+    func Constructor.Init(this out&, value: T, alloc: A) -> ()
     {
         unsafe
         {

@@ -586,7 +586,7 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef Replace(TypeRef current)
         {
             if (current.SpecialType is ReferenceSemanticType r)
-                return TypeRef.Reference(Replace(r.ElementType), r.IsMutable, lifetime: r.Lifetime);
+                return TypeRef.Reference(Replace(r.ElementType), r.IsMutable, lifetime: r.Lifetime, isOut: r.IsOut);
             if (current.SpecialType is PointerSemanticType p)
                 return TypeRef.Pointer(Replace(p.ElementType), p.IsMutable);
             if (current.SpecialType is DynSemanticType d)
@@ -599,7 +599,7 @@ internal sealed partial class ExpressionResolutionPass
                         d.IsExplicitDyn)
                     : TypeRef.Dyn(Replace(d.TargetType), d.IsExplicitDyn);
             if (current.SpecialType is AliasSemanticType a)
-                return TypeRef.Alias(Replace(a.TargetType), a.IsMutable, lifetime: a.Lifetime, isUnsafe: a.IsUnsafe, isRValue: a.IsRValue);
+                return TypeRef.Alias(Replace(a.TargetType), a.IsMutable, lifetime: a.Lifetime, isUnsafe: a.IsUnsafe, isRValue: a.IsRValue, isOut: a.IsOut);
 
             if (targetH is not null && current.Handle is { } ch && context.UnwrapAlias(ch) == targetH)
                 return concreteType;

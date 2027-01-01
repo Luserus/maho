@@ -1,0 +1,66 @@
+using Std.Runtime;
+using Std.System;
+using Std.Sync;
+
+namespace Std.Async;
+
+// Thread-safe single-value asynchronous rendezvous slot.
+public struct Oneshot<T> : Constructor<>, Future<Optional<T>> where T : Struct, Sized
+{
+    internal lock: Mutex<Bool>;
+    internal value: Optional<T>;
+    internal isClosed: AtomicBool;
+    internal ready: AtomicBool;
+
+    func Constructor.Init(this out&) -> ()
+    {
+        this.lock = new Mutex<Bool>(false);
+        this.value = Optional<T>.None;
+        this.isClosed = new AtomicBool(false);
+        this.ready = new AtomicBool(false);
+    }
+
+    public func Send(this mut&, value: T) -> Result<(), T>
+    {
+        this->lock.Acquire();
+        if (this->isClosed.Load(MemoryOrder.Relaxed) || this->ready.Load(MemoryOrder.Relaxed))
+        {
+            this->lock.Release();
+            return Result<(), T>.Err(value);
+        }
+        this->value = Optional<T>.Some(value);
+        this->ready.Store(true, MemoryOrder.Release);
+        this->lock.Release();
+        return Result<(), T>.Ok(());
+    }
+
+    public func Close(this mut&) -> ()
+    {
+        this->isClosed.Store(true, MemoryOrder.Release);
+    }
+
+    public func TryRecv(this mut&) -> Optional<T>
+    {
+        if (!this->ready.Load(MemoryOrder.Acquire))
+            return Optional<T>.None;
+        this->lock.Acquire();
+        let taken: Optional<T> = this->value;
+        this->value = Optional<T>.None;
+        this->ready.Store(false, MemoryOrder.Release);
+        this->isClosed.Store(true, MemoryOrder.Release);
+        this->lock.Release();
+        return taken;
+    }
+
+    func Future.Poll(this mut&, _: Context mut&) -> Poll<Optional<T>>
+    {
+        match (this->TryRecv())
+        {
+            Some(v) => { return Poll<Optional<T>>.Ready(Optional<T>.Some(v)); },
+            None => { }
+        };
+        if (this->isClosed.Load(MemoryOrder.Acquire))
+            return Poll<Optional<T>>.Ready(Optional<T>.None);
+        return Poll<Optional<T>>.Pending;
+    }
+}

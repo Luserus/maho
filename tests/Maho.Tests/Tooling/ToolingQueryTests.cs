@@ -2453,6 +2453,120 @@ public class ToolingQueryTests : IDisposable
     }
 
     [Fact]
+    public void CollectionExpression_WithNamedArgument_HoverResolvesLabelAndValueSeparately()
+    {
+        string code = Prelude + """
+            public trait CollectionAdd<T>
+            {
+                [OperatorFunction("CollectionAdd")]
+                func Add(this mut&, item: T) -> ();
+            }
+
+            public trait CollectionWith<TArgs...>
+            {
+                [OperatorFunction("CollectionWith")]
+                func With(this mut&, args: TArgs...) -> ();
+            }
+
+            public struct MyVec<T> : CollectionAdd<T>, CollectionWith<int32>
+            {
+                func CollectionAdd.Add(this mut&, item: T) -> () { let _ = item; }
+                func CollectionWith.With(this mut&, capacity: int32) -> () { let _ = capacity; }
+            }
+
+            public struct Holder
+            {
+                public len: int32;
+            }
+
+            public func Test(holder: Holder&) -> ()
+            {
+                let v: MyVec<int32> = [] with(capacity: holder.len);
+                let _ = v;
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "col_with_named_hover.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        // 1. Hover on `with` keyword shows With method and spans only `with`.
+        var (withLine, withCol) = PosAfter(code, "MyVec<int32> = [] ");
+        var withHover = model.GetHover(withLine, withCol + 1);
+        Assert.NotNull(withHover);
+        Assert.Contains("With", withHover!.DisplayString);
+        Assert.Equal(4, withHover.Span.Length);
+
+        // 2. Hover on `capacity` label shows parameter `capacity` and spans only `capacity`.
+        var (capLine, capCol) = PosAfter(code, "with(");
+        var capHover = model.GetHover(capLine, capCol + 1);
+        Assert.NotNull(capHover);
+        Assert.Contains("capacity", capHover!.DisplayString);
+        Assert.Equal("capacity".Length, capHover.Span.Length);
+
+        // 3. Hover on `holder` shows parameter `holder`, NOT `With`.
+        var (holderLine, holderCol) = PosAfter(code, "with(capacity: ");
+        var holderHover = model.GetHover(holderLine, holderCol + 1);
+        Assert.NotNull(holderHover);
+        Assert.Contains("holder", holderHover!.DisplayString);
+        Assert.DoesNotContain("With", holderHover.DisplayString);
+
+        // 4. Hover on `len` shows field `len`, NOT `With`.
+        var (lenLine, lenCol) = PosAfter(code, "holder.");
+        var lenHover = model.GetHover(lenLine, lenCol + 1);
+        Assert.NotNull(lenHover);
+        Assert.Contains("len", lenHover!.DisplayString);
+        Assert.DoesNotContain("With", lenHover.DisplayString);
+
+        // 5. Hover on `(` inside `with(` does NOT show `With`.
+        var (parenLine, parenCol) = PosAfter(code, "[] with");
+        var parenHover = model.GetHover(parenLine, parenCol + 1);
+        Assert.True(parenHover is null || !parenHover.DisplayString.Contains("With"));
+    }
+
+    [Fact]
+    public void NewKeyword_Hover_ShowsBoundNewOperatorFunction()
+    {
+        string code = Prelude + """
+            public struct Point : Constructor<int32, int32>
+            {
+                public x: int32;
+                public y: int32;
+
+                func Constructor.Init(this out&, x: int32, y: int32) -> ()
+                {
+                    this.x = x;
+                    this.y = y;
+                }
+            }
+
+            public func Test() -> int32
+            {
+                let a = new Point(1, 2);
+                let b = new Point { x = 3, y = 4 };
+                let _ = b;
+                return a.x;
+            }
+            """;
+
+        var comp = Compilation.FromSource(code, "new_hover.mh");
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(static d => $"{d.Code}: {d.Message}")));
+        var model = comp.GetSemanticModel(comp.SyntaxTrees[0])!;
+
+        var (lineA, colA) = PosAfter(code, "let a = ");
+        var hoverA = model.GetHover(lineA, colA + 1);
+        Assert.NotNull(hoverA);
+        Assert.Contains("New", hoverA!.DisplayString);
+        Assert.Equal(3, hoverA.Span.Length);
+
+        var (lineB, colB) = PosAfter(code, "let b = ");
+        var hoverB = model.GetHover(lineB, colB + 1);
+        Assert.NotNull(hoverB);
+        Assert.Contains("New", hoverB!.DisplayString);
+        Assert.Equal(3, hoverB.Span.Length);
+    }
+
+    [Fact]
     public void GetSignatureHelp_InstanceMethodAndConstructor_OmitsReceiverFromParameters()
     {
         string code = Prelude + """
@@ -2460,7 +2574,7 @@ public class ToolingQueryTests : IDisposable
             {
                 public value: int32;
 
-                func Constructor.Init(this mut&, start: int32, step: int32) -> ()
+                func Constructor.Init(this out&, start: int32, step: int32) -> ()
                 {
                     let _ = step;
                     this.value = start;

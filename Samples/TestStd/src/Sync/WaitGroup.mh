@@ -1,0 +1,38 @@
+using Std.Runtime;
+using Std.System;
+
+namespace Std.Sync;
+
+// Atomic counter synchronizing completion of a dynamic group of concurrent tasks.
+public struct WaitGroup : Constructor<>
+{
+    internal remaining: AtomicInt64;
+
+    func Constructor.Init(this out&) -> ()
+    {
+        this.remaining = new AtomicInt64(0);
+    }
+
+    public func Add(this mut&, delta: Int64) -> ()
+    {
+        let _prev: Int64 = this->remaining.FetchAdd(delta, MemoryOrder.AcqRel);
+    }
+
+    public func Done(this mut&) -> ()
+    {
+        let _prev: Int64 = this->remaining.FetchSub(1, MemoryOrder.AcqRel);
+    }
+
+    [MustUse("returns current remaining count")]
+    public func Count(this&) -> Int64 => this->remaining.Load(MemoryOrder.Acquire);
+
+    public func Wait(this mut&) -> ()
+    {
+        let mut backoff: SpinWait = new SpinWait();
+        while (this->remaining.Load(MemoryOrder.Acquire) > 0)
+        {
+            backoff.SpinOnce();
+        }
+    }
+}
+

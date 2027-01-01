@@ -848,8 +848,24 @@ public sealed partial class SemanticModel
     {
         var context = Compilation.Context;
 
+        var searchMods = GetAllSearchModules(context).ToList();
         foreach (var ns in GetActiveSearchNamespaces())
         {
+            foreach (var (part, childNs) in ns.Next)
+            {
+                if (seen.Contains(part.Text))
+                    continue;
+                foreach (var mod in searchMods)
+                {
+                    if (ResolutionContext.HasOwnedSymbolsInSubtree(childNs, mod.ProjectId))
+                    {
+                        if (seen.Add(part.Text))
+                            results.Add(new CompletionItemInfo(part.Text, "namespace", $"namespace {part.Text}", SortText: $"7_{part.Text}"));
+                        break;
+                    }
+                }
+            }
+
             foreach (var (_, sym) in ns.Symbols)
             {
                 if (!includeValues && sym is not (TypeSymbol or AliasSymbol or GenericParameterSymbol))
@@ -861,7 +877,7 @@ public sealed partial class SemanticModel
         }
 
         // Also include accessible top-level symbols & child namespaces from current and referenced modules
-        foreach (var mod in GetAllSearchModules(context))
+        foreach (var mod in searchMods)
         {
             foreach (var sym in mod.GlobalScope.Symbols.Values)
             {

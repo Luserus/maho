@@ -171,11 +171,14 @@ internal sealed partial class ExpressionResolutionPass
     private static string FormatReceiverKind(ReceiverKind kind) => kind switch
     {
         ReceiverKind.MutReference => "this mut&",
+        ReceiverKind.OutReference => "this out&",
         ReceiverKind.MutPointer => "this mut*",
         ReceiverKind.MutAlias => "mut &this",
+        ReceiverKind.OutAlias => "out &this",
         ReceiverKind.MutUnsafeAlias => "mut *this",
         ReceiverKind.ManagedReference => "ref this",
         ReceiverKind.MutManagedReference => "ref mut this",
+        ReceiverKind.OutManagedReference => "out this",
         _ => "mut"
     };
 

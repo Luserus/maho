@@ -265,6 +265,9 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             if (context.DiscoveredOperators.ReflectsEmitAttribute is null && project.DiscoveredOperators.ReflectsEmitAttribute is not null)
                 context.DiscoveredOperators.ReflectsEmitAttribute = project.DiscoveredOperators.ReflectsEmitAttribute;
 
+            if (context.DiscoveredOperators.MustUseAttribute is null && project.DiscoveredOperators.MustUseAttribute is not null)
+                context.DiscoveredOperators.MustUseAttribute = project.DiscoveredOperators.MustUseAttribute;
+
             for (int fi = 0; fi < project.FunctionSymbols.Count; fi++)
             {
                 var fn = project.FunctionSymbols[fi];
@@ -338,7 +341,10 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
                 attr.Name.Text != KnownIntrinsics.ExportAttribute &&
                 attr.Name.Text != KnownIntrinsics.ImportAttribute &&
                 attr.Name.Text != KnownIntrinsics.ReflectsReadOnlyAttribute &&
-                attr.Name.Text != KnownIntrinsics.ReflectsEmitAttribute)
+                attr.Name.Text != KnownIntrinsics.ReflectsEmitAttribute &&
+                attr.Name.Text != KnownIntrinsics.MustUseAttribute &&
+                attr.Name.Text != KnownIntrinsics.AllowUninit &&
+                attr.Name.Text != KnownIntrinsics.WhenInitOnly)
             {
                 var span = attr.Syntax?.Name.GetSpan() ?? default;
                 context.Diagnostics.ReportUnknownIntrinsicAttribute(span, attr.Name.Text, attr.Syntax?.GetSource());
@@ -406,6 +412,24 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             {
                 if (HasSingleAttributeParameter(attr, KnownIntrinsics.ExportAttribute, isMarkedIntrinsic))
                     context.DiscoveredOperators.ExportAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.MustUseAttribute)
+            {
+                if (HasSingleAttributeParameter(attr, KnownIntrinsics.MustUseAttribute, isMarkedIntrinsic))
+                    context.DiscoveredOperators.MustUseAttribute = attr;
+            }
+            else if (attr.Name.Text == KnownIntrinsics.AllowUninit || attr.Name.Text == KnownIntrinsics.WhenInitOnly)
+            {
+                int paramCount = attr.Syntax?.Parameters?.Parameters.Count ?? 0;
+                if (paramCount > 0 && isMarkedIntrinsic)
+                {
+                    var span = attr.Syntax?.GetSpan() ?? default;
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        span,
+                        "must not declare parameters",
+                        attr.Syntax?.GetSource(),
+                        attr.Name.Text);
+                }
             }
             else if (attr.Name.Text == KnownIntrinsics.ReflectsReadOnlyAttribute)
             {
@@ -556,6 +580,7 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidateStrIntrinsicAttribute(context.DiscoveredIntrinsics.IntrinsicConstTypeAttribute, KnownIntrinsics.IntrinsicConstTypeAttribute, candidateStrHandle);
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicConstFuncAttribute, KnownIntrinsics.IntrinsicConstFuncAttribute, candidateStrHandle);
         ValidateStrIntrinsicAttribute(context.DiscoveredOperators.IntrinsicConstPropertyAttribute, KnownIntrinsics.IntrinsicConstPropertyAttribute, candidateStrHandle);
+        ValidateStrIntrinsicAttribute(context.DiscoveredOperators.MustUseAttribute, KnownIntrinsics.MustUseAttribute, candidateStrHandle);
 
         context.DiscoveredIntrinsics.IntrinsicTypeAttribute = candidateAttr;
         return candidateAttr;
@@ -697,8 +722,10 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidatePointerLike(KnownIntrinsics.MutablePointer, typesByIntrinsic);
         ValidatePointerLike(KnownIntrinsics.Reference, typesByIntrinsic);
         ValidatePointerLike(KnownIntrinsics.MutableReference, typesByIntrinsic);
+        ValidatePointerLike(KnownIntrinsics.OutReference, typesByIntrinsic);
         ValidatePointerLike(KnownIntrinsics.ManagedReference, typesByIntrinsic);
         ValidatePointerLike(KnownIntrinsics.MutableManagedReference, typesByIntrinsic);
+        ValidatePointerLike(KnownIntrinsics.ManagedOutReference, typesByIntrinsic);
 
         // Enforce that Object and Class exist whenever any class declaration exists in the compilation.
         ValidateClassHierarchyIntrinsicsExist();
@@ -715,11 +742,15 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
         ValidateRangeType(KnownIntrinsics.Range, 2, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.RangeInclusive, 2, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.RangeFrom, 1, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.RangeFromChecked, 1, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.RangeFromCheckedInclusive, 1, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.RangeTo, 1, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.RangeToInclusive, 1, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.RangeFull, 0, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.SteppingRange, 3, typesByIntrinsic);
         ValidateRangeType(KnownIntrinsics.SteppingRangeInclusive, 3, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.CheckedSteppingRange, 3, typesByIntrinsic);
+        ValidateRangeType(KnownIntrinsics.CheckedSteppingRangeInclusive, 3, typesByIntrinsic);
 
         if (typesByIntrinsic.TryGetValue(KnownIntrinsics.TypeInfo, out var tiList) &&
             tiList.Count == 1 &&
@@ -729,9 +760,42 @@ internal sealed partial class IntrinsicDiscoveryPass : ResolutionPass
             context.DiscoveredIntrinsics.Register(KnownIntrinsics.TypeInfo, entry.Handle, entry.Span, entry.Source);
         }
 
-        // Group 7: Async traits (Future, AsyncIterator)
+        if (typesByIntrinsic.TryGetValue(KnownIntrinsics.MaybeUninit, out var muList) &&
+            muList.Count == 1 &&
+            !context.DiscoveredIntrinsics.Contains(KnownIntrinsics.MaybeUninit))
+        {
+            var entry = muList[0];
+            context.DiscoveredIntrinsics.Register(KnownIntrinsics.MaybeUninit, entry.Handle, entry.Span, entry.Source);
+        }
+
+        // Group 7: Async traits (Future, AsyncIterator) and ownership marker traits (PureDeref)
         ValidateAsyncTrait(KnownIntrinsics.Future, typesByIntrinsic);
         ValidateAsyncTrait(KnownIntrinsics.AsyncIterator, typesByIntrinsic);
+        ValidateMarkerTrait(KnownIntrinsics.PureDeref, typesByIntrinsic);
+    }
+
+    private void ValidateMarkerTrait(
+        string intrinsicName,
+        Dictionary<string, List<(SymbolHandle Handle, Symbol Symbol, TextSpan Span, SourceText? Source)>> typesByIntrinsic)
+    {
+        if (!typesByIntrinsic.TryGetValue(intrinsicName, out var list) ||
+            list.Count != 1 ||
+            context.DiscoveredIntrinsics.Contains(intrinsicName))
+        {
+            return;
+        }
+        var entry = list[0];
+        if (entry.Symbol is not TypeSymbol ts || ts.TypeKind != TypeKind.Trait)
+        {
+            context.Diagnostics.ReportIntrinsicAbiMismatch(entry.Span, entry.Symbol.Name.Text, intrinsicName, "must be declared as a trait", entry.Source);
+            return;
+        }
+        if (ts.GenericParameters.Count != 0)
+        {
+            context.Diagnostics.ReportIntrinsicAbiMismatch(entry.Span, entry.Symbol.Name.Text, intrinsicName, "must not declare generic parameters", entry.Source);
+            return;
+        }
+        context.DiscoveredIntrinsics.Register(intrinsicName, entry.Handle, entry.Span, entry.Source);
     }
 
     private void ValidateAsyncTrait(

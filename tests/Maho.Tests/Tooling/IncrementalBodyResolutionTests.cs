@@ -21,11 +21,11 @@ public sealed class IncrementalBodyResolutionTests
             [IntrinsicType("Str")] public struct Str;
             [IntrinsicType("Reference")] public struct Reference<T>;
             public unsealed noninherit trait New<TReturn, TArgs...> { [OperatorFunction("New")] func New(args: TArgs...) -> TReturn; }
-            public unsealed noninherit trait Constructor<TParams...> { [OperatorFunction("Constructor")] func Init(this mut&, params: TParams...) -> (); }
+            public unsealed noninherit trait Constructor<TParams...> { [OperatorFunction("Constructor")] func Init(this out&, params: TParams...) -> (); }
             public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
             {
                 [IntrinsicFunction("Struct.New()")] func New.New() -> T;
-                [IntrinsicFunction("Struct.DefaultInit()")] func Constructor.Init(this mut&) -> ();
+                [IntrinsicFunction("Struct.DefaultInit()")] func Constructor.Init(this out&) -> ();
             }
         }
         using Std;

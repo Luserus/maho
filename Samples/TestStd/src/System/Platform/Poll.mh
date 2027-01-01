@@ -1,0 +1,51 @@
+namespace Std.System;
+
+// Safe cross-platform readiness polling and non-blocking mode helpers over OS descriptors.
+public struct Poll
+{
+    public func SetNonBlocking(handle: NUInt, nonBlocking: Bool) -> Result<(), SysError>
+    {
+        unsafe
+        {
+            let err: SysError = SysSetNonBlocking(handle, nonBlocking);
+            return if (err == SysError.Ok) { Result<(), SysError>.Ok(()) } else { Result<(), SysError>.Err(err) };
+        }
+    }
+
+    public func Wait(fds: SysPollFd mut*, count: NUInt, timeoutMillis: Int64) -> Result<NUInt, SysError>
+    {
+        unsafe
+        {
+            let mut ready: NUInt = 0;
+            let err: SysError = SysPoll(fds, count, timeoutMillis, (&ready) as NUInt mut*);
+            return if (err == SysError.Ok) { Result<NUInt, SysError>.Ok(ready) } else { Result<NUInt, SysError>.Err(err) };
+        }
+    }
+
+    public func IsReadable(handle: NUInt, timeoutMillis: Int64) -> Result<Bool, SysError>
+    {
+        unsafe
+        {
+            let mut fd: SysPollFd = new SysPollFd { handle = handle, requested = 1 | 4 | 8, returned = 0 };
+            let mut ready: NUInt = 0;
+            let err: SysError = SysPoll((&fd) as SysPollFd mut*, 1, timeoutMillis, (&ready) as NUInt mut*);
+            if (err != SysError.Ok)
+                return Result<Bool, SysError>.Err(err);
+            return Result<Bool, SysError>.Ok(ready > 0 && (fd.returned & (1 | 4 | 8)) != 0);
+        }
+    }
+
+    public func IsWritable(handle: NUInt, timeoutMillis: Int64) -> Result<Bool, SysError>
+    {
+        unsafe
+        {
+            let mut fd: SysPollFd = new SysPollFd { handle = handle, requested = 2 | 4 | 8, returned = 0 };
+            let mut ready: NUInt = 0;
+            let err: SysError = SysPoll((&fd) as SysPollFd mut*, 1, timeoutMillis, (&ready) as NUInt mut*);
+            if (err != SysError.Ok)
+                return Result<Bool, SysError>.Err(err);
+            return Result<Bool, SysError>.Ok(ready > 0 && (fd.returned & (2 | 4 | 8)) != 0);
+        }
+    }
+}
+

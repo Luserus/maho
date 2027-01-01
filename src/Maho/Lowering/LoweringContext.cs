@@ -47,6 +47,10 @@ internal sealed class LoweringContext
     public MetaToken USizeAddFuncToken { get; set; } = MetaToken.Null;
     public MetaToken USizeSubFuncToken { get; set; } = MetaToken.Null;
     public Dictionary<MetaToken, IL.GeneratorLoweringInfo> Generators { get; } = [];
+    public Dictionary<MetaToken, IL.AsyncLoweringInfo> AsyncStateMachines { get; } = [];
+    public Dictionary<SymbolHandle, (MetaToken StateMachineTypeToken, IReadOnlyList<SymbolHandle> GenericParameters)> PendingStateMachineTypes { get; } = [];
+    public Dictionary<Maho.Syntax.LambdaExpression, MetaToken> LambdaFuncTokens { get; } = [];
+    public List<(MetaToken FuncTok, Maho.Syntax.LambdaExpression Lambda, Scope Scope, TypeRef ReturnType, IReadOnlyList<TypeRef> ParamTypes)> LoweredLambdas { get; } = [];
 
     public LoweringContext(
         ResolutionContext resolution,

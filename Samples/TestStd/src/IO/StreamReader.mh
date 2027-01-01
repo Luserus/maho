@@ -1,4 +1,5 @@
 using Std.Runtime;
+using Std.System;
 
 namespace Std.IO;
 
@@ -7,6 +8,9 @@ public struct StreamReader : Reader, Seeker, Destructor
     internal handle: NUInt;
     internal isOpen: Bool;
     internal ownsHandle: Bool;
+
+    public func IsOpen(this&) -> Bool => this->isOpen;
+    public func Handle(this&) -> NUInt => this->handle;
 
     func Destructor.Drop(this mut&) -> ()
     {
@@ -65,6 +69,49 @@ public struct StreamReader : Reader, Seeker, Destructor
             {
                 Ok => Result<SysFileInfo, IoError>.Ok(info),
                 _ => Result<SysFileInfo, IoError>.Err(new IoError { kind = err })
+            };
+        }
+    }
+
+    public func SetNonBlocking(this mut&, nonBlocking: Bool) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result<(), IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        return match (Poll.SetNonBlocking(this->handle, nonBlocking))
+        {
+            Ok(_) => Result<(), IoError>.Ok(()),
+            Err(e) => Result<(), IoError>.Err(new IoError { kind = e })
+        };
+    }
+
+    public func PollReadable(this&, timeoutMillis: Int64) -> Result<Bool, IoError>
+    {
+        if (!this->isOpen)
+            return Result<Bool, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        return match (Poll.IsReadable(this->handle, timeoutMillis))
+        {
+            Ok(ready) => Result<Bool, IoError>.Ok(ready),
+            Err(e) => Result<Bool, IoError>.Err(new IoError { kind = e })
+        };
+    }
+
+    public func TryRead(this mut&, buf: UInt8[] mut&) -> Result<Optional<NUInt>, IoError>
+    {
+        if (!this->isOpen)
+            return Result<Optional<NUInt>, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        unsafe
+        {
+            let mut count: NUInt = 0;
+            let rawPtr: UInt8 mut* = buf as UInt8 mut*;
+            let err: SysError = SysRead(this->handle, rawPtr as Struct mut*, buf->Length, (&count) as NUInt mut*);
+            return match (err)
+            {
+                Ok => Result<Optional<NUInt>, IoError>.Ok(Optional<NUInt>.Some(count)),
+                WouldBlock => Result<Optional<NUInt>, IoError>.Ok(Optional<NUInt>.None),
+                _ => Result<Optional<NUInt>, IoError>.Err(new IoError { kind = err })
             };
         }
     }

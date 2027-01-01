@@ -242,6 +242,14 @@ internal sealed class TraitSolver
             return TraitSolveStatus.Unsatisfied;
         }
 
+        // 3b. Opaque return types (`some Trait`, async `Future<T>`) satisfy their declared trait and supertraits.
+        if (target.SpecialType is OpaqueSemanticType op &&
+            op.TargetTrait.Handle is { } opTraitH &&
+            (context.UnwrapAlias(opTraitH) == traitH || TypeRef.IsSubtypeOf(context.UnwrapAlias(opTraitH), traitH, context)))
+        {
+            return TraitSolveStatus.Satisfied;
+        }
+
         // 4. Direct/extension conformances with backtracking snapshot on sub-obligations.
         if (HasMatchingPositiveConformance(target, traitH, depth))
             return TraitSolveStatus.Satisfied;

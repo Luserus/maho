@@ -4,6 +4,7 @@ ImplicitTopLevel: false
 References: [
     "../Core",
     "../Runtime",
+    "../System/Platform",
     "../Text",
     "../IO"
 ]

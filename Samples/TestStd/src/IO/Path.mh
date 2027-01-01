@@ -7,8 +7,10 @@ public struct Path
 {
     public const Separator: UInt8 = 47; // '/'
 
+    [MustUse("pure path helper")]
     public func IsSeparator(b: UInt8) -> Bool => b == 47 || b == 92; // '/' or '\'
 
+    [MustUse("pure path helper")]
     public func IsAbsolute(path: Str&) -> Bool
     {
         let bytes: UInt8[]& = path as UInt8[]&;
@@ -21,8 +23,10 @@ public struct Path
         return false;
     }
 
+    [MustUse("pure path helper")]
     public func IsRelative(path: Str&) -> Bool => !Path.IsAbsolute(path);
 
+    [MustUse("returns joined path without mutating inputs")]
     public func Join(left: Str&, right: Str&) -> String
     {
         if (Path.IsAbsolute(right))
@@ -43,6 +47,7 @@ public struct Path
         return out;
     }
 
+    [MustUse("returns parent path without mutating input")]
     public func Parent(path: Str&) -> String
     {
         let bytes: UInt8[]& = path as UInt8[]&;
@@ -70,6 +75,7 @@ public struct Path
         return out;
     }
 
+    [MustUse("returns file name without mutating input")]
     public func FileName(path: Str&) -> String
     {
         let bytes: UInt8[]& = path as UInt8[]&;
@@ -89,6 +95,7 @@ public struct Path
         return out;
     }
 
+    [MustUse("returns file extension without mutating input")]
     public func Extension(path: Str&) -> String
     {
         let name: String = Path.FileName(path);
@@ -121,6 +128,7 @@ public struct Path
         return out;
     }
 
+    [MustUse("returns file stem without mutating input")]
     public func Stem(path: Str&) -> String
     {
         let name: String = Path.FileName(path);

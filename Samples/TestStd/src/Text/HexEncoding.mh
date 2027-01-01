@@ -23,6 +23,7 @@ func HexNibbleValue(b: UInt8) -> Optional<UInt8>
 }
 
 /// <summary>Hexadecimal encoding and decoding utilities.</summary>
+[MustUse("returns encoded hex string")]
 public func Encode(bytes: UInt8[]&, upper: Bool) -> String
 {
     let len: NUInt = bytes->Length;
@@ -39,6 +40,7 @@ public func Encode(bytes: UInt8[]&, upper: Bool) -> String
     return out;
 }
 
+[MustUse("returns decoded bytes or parse error")]
 public func Decode(text: Str&) -> Result<List<UInt8>, ParseError>
 {
     let bytes: UInt8[]& = text as UInt8[]&;

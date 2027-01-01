@@ -1,0 +1,170 @@
+using Std.Runtime;
+using Std.System;
+
+namespace Std.Async;
+
+// Future that resolves immediately on its first poll with a pre-computed value.
+public struct ReadyFuture<T> : Constructor<T>, Future<T> where T : Struct, Sized
+{
+    internal value: Optional<T>;
+
+    func Constructor.Init(this out&, value: T) -> ()
+    {
+        this.value = Optional<T>.Some(value);
+    }
+
+    func Future.Poll(this mut&, _cx: Context mut&) -> Poll<T>
+    {
+        let taken: Optional<T> = this->value;
+        this->value = Optional<T>.None;
+        return match (taken)
+        {
+            Some(v) => Poll<T>.Ready(v),
+            None => throw new UnwrapException()
+        };
+    }
+}
+
+// Future that always yields Pending.
+public struct PendingFuture<T> : Constructor<>, Future<T> where T : Struct, Sized
+{
+    func Constructor.Init(this out&) -> ()
+    {
+    }
+
+    func Future.Poll(this mut&, _cx: Context mut&) -> Poll<T> => Poll<T>.Pending;
+}
+
+// Future that yields control once (returning Pending and waking the caller) before resolving to ().
+public struct YieldNow : Constructor<>, Future<()>
+{
+    internal yielded: Bool;
+
+    func Constructor.Init(this out&) -> ()
+    {
+        this.yielded = false;
+    }
+
+    func Future.Poll(this mut&, cx: Context mut&) -> Poll<()>
+    {
+        if (this->yielded)
+            return Poll<()>.Ready(());
+        this->yielded = true;
+        cx.GetWakerMut()->Wake();
+        return Poll<()>.Pending;
+    }
+}
+
+// Non-blocking timer future that polls Instant.Now() until its deadline has elapsed.
+public struct SleepFuture : Future<()>
+{
+    internal start: Instant;
+    internal duration: Duration;
+    internal started: Bool;
+
+    public func After(duration: Duration) -> SleepFuture
+    {
+        return new SleepFuture
+        {
+            start = Instant.Now(),
+            duration = duration,
+            started = true
+        };
+    }
+
+    public func Remaining(this&) -> Duration
+    {
+        if (!this->started)
+            return this->duration;
+        let elapsed: Duration = this->start.Elapsed();
+        if (!(elapsed < this->duration))
+            return Duration.Zero;
+        return this->duration - elapsed;
+    }
+
+    func Future.Poll(this mut&, _cx: Context mut&) -> Poll<()>
+    {
+        if (!this->started)
+        {
+            this->start = Instant.Now();
+            this->started = true;
+        }
+        if (!(this->start.Elapsed() < this->duration))
+            return Poll<()>.Ready(());
+        return Poll<()>.Pending;
+    }
+}
+
+// Polls two futures cooperatively until both complete, yielding their combined pair.
+public struct Join2<FA, FB, TA, TB> : Constructor<FA, FB>, Future<(TA, TB)>
+    where FA : Future<TA>, Struct, Sized
+    where FB : Future<TB>, Struct, Sized
+    where TA : Struct, Sized
+    where TB : Struct, Sized
+{
+    internal first: FA;
+    internal second: FB;
+    internal firstOut: Optional<TA>;
+    internal secondOut: Optional<TB>;
+    internal hasFirst: Bool;
+    internal hasSecond: Bool;
+
+    func Constructor.Init(this out&, first: FA, second: FB) -> ()
+    {
+        this.first = first;
+        this.second = second;
+        this.firstOut = Optional<TA>.None;
+        this.secondOut = Optional<TB>.None;
+        this.hasFirst = false;
+        this.hasSecond = false;
+    }
+
+    func Future.Poll(this mut&, cx: Context mut&) -> Poll<(TA, TB)>
+    {
+        if (!this->hasFirst)
+        {
+            match (this->first.Poll(cx))
+            {
+                Ready(v) =>
+                {
+                    this->firstOut = Optional<TA>.Some(v);
+                    this->hasFirst = true;
+                },
+                Pending => { }
+            };
+        }
+        if (!this->hasSecond)
+        {
+            match (this->second.Poll(cx))
+            {
+                Ready(v) =>
+                {
+                    this->secondOut = Optional<TB>.Some(v);
+                    this->hasSecond = true;
+                },
+                Pending => { }
+            };
+        }
+        if (this->hasFirst && this->hasSecond)
+        {
+            let aOpt: Optional<TA> = this->firstOut;
+            let bOpt: Optional<TB> = this->secondOut;
+            this->firstOut = Optional<TA>.None;
+            this->secondOut = Optional<TB>.None;
+            this->hasFirst = false;
+            this->hasSecond = false;
+            let aVal: TA = match (aOpt)
+            {
+                Some(v) => v,
+                None => throw new UnwrapException()
+            };
+            let bVal: TB = match (bOpt)
+            {
+                Some(v) => v,
+                None => throw new UnwrapException()
+            };
+            return Poll<(TA, TB)>.Ready((aVal, bVal));
+        }
+        return Poll<(TA, TB)>.Pending;
+    }
+}

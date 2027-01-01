@@ -1114,7 +1114,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (receiverType.SpecialType is ReferenceSemanticType refSemRecv)
             {
-                string req = refSemRecv.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+                string req = refSemRecv.IsOut ? KnownIntrinsics.OutReference : (refSemRecv.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
                 if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
                     recvHandle = refH;
             }
@@ -2006,7 +2006,7 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         if (actualType.SpecialType is ReferenceSemanticType actualRef &&
-            context.DiscoveredIntrinsics.TryGet(actualRef.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH) &&
+            context.DiscoveredIntrinsics.TryGet(actualRef.IsOut ? KnownIntrinsics.OutReference : (actualRef.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference), out var refH) &&
             targetH == context.UnwrapAlias(refH) &&
             targetGst.TypeArguments.Count == 1)
         {
@@ -2158,7 +2158,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (type.SpecialType is ReferenceSemanticType rSem)
             {
-                string req = rSem.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+                string req = rSem.IsOut ? KnownIntrinsics.OutReference : (rSem.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
                 if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
                     handle = refH;
             }
@@ -2592,12 +2592,15 @@ internal sealed partial class ExpressionResolutionPass
         if (typeSymObj is null)
             return ([], false, null);
 
-        var recvScope = GetOwnedScope(typeSymObj);
-        var directSyms = LookupScopeMembersIncludingGenericCallables(recvScope, memberName, genericArity);
-        var directAccessible = FilterAccessibleMemberEntries(directSyms, isExplicitTraitAccess);
+        if (typeSymObj is not GenericParameterSymbol)
+        {
+            var recvScope = GetOwnedScope(typeSymObj);
+            var directSyms = LookupScopeMembersIncludingGenericCallables(recvScope, memberName, genericArity);
+            var directAccessible = FilterAccessibleMemberEntries(directSyms, isExplicitTraitAccess);
 
-        if (directAccessible.Count > 0)
-            return (directAccessible, false, null);
+            if (directAccessible.Count > 0)
+                return (directAccessible, false, null);
+        }
 
         IReadOnlyList<SymbolHandle> bases = typeSymObj switch
         {
@@ -3839,9 +3842,9 @@ internal sealed partial class ExpressionResolutionPass
     private static TypeRef DeduceInheritedReceiverParameterType(TypeRef origParamType, TypeRef concreteChildType) =>
         origParamType.SpecialType switch
         {
-            ReferenceSemanticType rf => TypeRef.Reference(concreteChildType, rf.IsMutable, rf.Lifetime),
+            ReferenceSemanticType rf => TypeRef.Reference(concreteChildType, rf.IsMutable, rf.Lifetime, isOut: rf.IsOut),
             PointerSemanticType ptr => TypeRef.Pointer(concreteChildType, ptr.IsMutable),
-            AliasSemanticType al => TypeRef.Alias(concreteChildType, al.IsMutable, al.IsUnsafe, al.Lifetime),
+            AliasSemanticType al => TypeRef.Alias(concreteChildType, al.IsMutable, al.IsUnsafe, al.Lifetime, al.IsRValue, isOut: al.IsOut),
             DynSemanticType dyn => dyn.ComposedTypes.Count > 0 || dyn.NegativeBounds.Count > 0 || dyn.AssociatedBindings.Count > 0
                 ? TypeRef.Dyn(
                     DeduceInheritedReceiverParameterType(dyn.TargetType, concreteChildType),

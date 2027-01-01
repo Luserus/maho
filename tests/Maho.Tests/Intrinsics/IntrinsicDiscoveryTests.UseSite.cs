@@ -840,4 +840,52 @@ public sealed partial class IntrinsicDiscoveryTests
         Assert.True(compilation.Context.DiscoveredOperators.TryGetOperators(OperatorKind.CallableMut, out _));
         Assert.True(compilation.Context.DiscoveredOperators.TryGetOperators(OperatorKind.CallableOnce, out _));
     }
+
+    [Fact]
+    public void MustUse_WarnsOnDiscardedPureCalls_AndAllowsExplicitDiscardAndUnit()
+    {
+        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            public intrinsic attribute MustUse(reason: Str& = "");
+
+            [MustUse("pure math function")]
+            public func Square(x: int32) -> int32 => x;
+
+            [MustUse]
+            public func Double(x: int32) -> int32 => x;
+
+            [MustUse("generic")]
+            public func Identity<T>(x: T) -> T => x;
+
+            public func Run(flag: bool) -> int32
+            {
+                Square(5);
+                Double(3);
+                if (flag) Square(2);
+                if (flag) Square(1); else Square(4);
+                let _ = Square(7);
+                Identity(());
+                let kept: int32 = Square(8);
+                return kept;
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("\n", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        var warnings = compilation.Diagnostics.Where(d => d.Code == "MH3009").ToList();
+        Assert.Equal(5, warnings.Count);
+        Assert.Contains(warnings, w => w.Message.Contains("Square") && w.Message.Contains("pure math function"));
+        Assert.Contains(warnings, w => w.Message.Contains("Double") && !w.Message.EndsWith(": "));
+        Assert.DoesNotContain(warnings, w => w.Message.Contains("Identity"));
+    }
+
+    [Fact]
+    public void MustUse_OnModuleTarget_IsRejected()
+    {
+        var compilation = Compilation.FromSource(CompilerTestBed.FullPrelude + """
+            [module: MustUse("nope")]
+            public intrinsic attribute MustUse(reason: Str& = "");
+            """);
+
+        Assert.True(compilation.HasErrors);
+        Assert.Contains(compilation.Diagnostics, d => d.Message.Contains("MustUse"));
+    }
 }

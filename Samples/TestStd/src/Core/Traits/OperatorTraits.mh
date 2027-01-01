@@ -71,6 +71,12 @@ public unsealed trait AddressOfMut<TReturn>
     func AddressOf(this mut&) -> TReturn;
 }
 
+public unsealed trait AddressOfOut<TReturn>
+{
+    [OperatorFunction("AddressOfOut")]
+    func AddressOfOut(this out&) -> TReturn;
+}
+
 public unsealed trait Deref<TReturn>
 {
     [OperatorFunction("Dereference")]
@@ -338,7 +344,7 @@ public unsealed noninherit trait New<TReturn, TArgs...>
 public unsealed noninherit trait Constructor<TParams...>
 {
     [OperatorFunction("Constructor")]
-    func Init(this mut&, params: TParams...) -> ();
+    func Init(this out&, params: TParams...) -> ();
 }
 
 public unsealed noninherit managed trait ManagedNew<TArgs...>
@@ -350,7 +356,7 @@ public unsealed noninherit managed trait ManagedNew<TArgs...>
 public unsealed noninherit managed trait ManagedConstructor<TParams...>
 {
     [OperatorFunction("ManagedConstructor")]
-    func Init(ref mut this, params: TParams...) -> ();
+    func Init(out this, params: TParams...) -> ();
 }
 
 public unsealed noninherit trait StaticConstructor

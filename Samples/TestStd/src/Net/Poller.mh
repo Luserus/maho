@@ -1,17 +1,18 @@
 using Std.Runtime;
+using Std.System;
 using Std.Collections;
 using Std.IO;
 
 namespace Std.Net;
 
 // Cross-platform poll-based I/O readiness multiplexer.
-public struct Poller
+public struct Poller : Constructor<>
 {
     internal entries: List<SysPollFd>;
 
-    public func New() -> Poller
+    func Constructor.Init(this out&) -> ()
     {
-        return new Poller { entries = new List<SysPollFd>() };
+        this.entries = new List<SysPollFd>();
     }
 
     public func Register(this mut&, handle: NUInt, events: UInt32) -> ()

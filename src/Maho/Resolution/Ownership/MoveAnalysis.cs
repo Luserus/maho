@@ -219,7 +219,7 @@ internal sealed class MoveAnalysis
         int idx = count++;
         placeIds[place] = idx;
         placeTypes[place] = type;
-        alwaysInitList.Add(ownership.IsZeroSizedEmptyStruct(type));
+        alwaysInitList.Add(ownership.IsZeroSizedEmptyStruct(UnwrapOutRef(type)));
         endList.Add(idx + 1);
         parentList.Add(parent);
         childrenList.Add(null);
@@ -238,6 +238,9 @@ internal sealed class MoveAnalysis
         List<int[]?> childrenList,
         HashSet<SymbolHandle> visited)
     {
+        bool isOutRef = type.SpecialType is ReferenceSemanticType { IsOut: true } or ManagedReferenceSemanticType { IsOut: true } or AliasSemanticType { IsOut: true };
+        type = UnwrapOutRef(type);
+
         if (type.Handle is not { } h)
             return;
 
@@ -247,7 +250,7 @@ internal sealed class MoveAnalysis
 
         List<int>? directChildren = null;
 
-        if (ownership.IsOwningIndirection(type, out var pointeeType))
+        if (!isOutRef && ownership.IsOwningIndirection(type, out var pointeeType))
         {
             var derefPlace = parent.Dereference();
             int derefIdx = AddTrackedPlace(derefPlace, pointeeType, parentIdx, ref count, alwaysInitList, endList, parentList, childrenList);
@@ -257,7 +260,9 @@ internal sealed class MoveAnalysis
             endList[derefIdx] = count;
         }
 
-        var fields = GetTypeFields(type);
+        var fields = isOutRef && type.Handle is { } outH
+            ? OwnershipTypeClassifier.GetAllObjectFields(context, outH)
+            : GetTypeFields(type);
         if (fields.Count > 0)
         {
             Dictionary<SymbolHandle, TypeRef>? genericSubs = BuildGenericSubstitutionMap(type);
@@ -328,10 +333,35 @@ internal sealed class MoveAnalysis
         ownership.GetAllStructFields(type);
 
     /// <summary>Determines whether <paramref name="place"/> is a zero-sized empty struct that is always considered initialized.</summary>
-    private bool IsPlaceAlwaysInitialized(Place place) =>
-        placeIds.TryGetValue(place, out int idx)
-            ? alwaysInitialized[idx]
-            : placeTypes.TryGetValue(place, out var type) && ownership.IsZeroSizedEmptyStruct(type);
+    private bool IsPlaceAlwaysInitialized(Place place)
+    {
+        if (placeIds.TryGetValue(place, out int idx))
+            return alwaysInitialized[idx];
+        if (placeTypes.TryGetValue(place, out var type))
+        {
+            var unwrapped = UnwrapOutRef(type);
+            if (ownership.IsZeroSizedEmptyStruct(unwrapped))
+                return true;
+            if (body.OutParameters.Contains(place.Root) &&
+                unwrapped.Handle is { } uh &&
+                OwnershipTypeClassifier.GetAllObjectFields(context, uh).Count == 0 &&
+                context.GetTypeSymbol(context.UnwrapAlias(uh)) is { TypeKind: TypeKind.Class or TypeKind.Struct })
+                return true;
+        }
+        return false;
+    }
+
+    private static TypeRef UnwrapOutRef(TypeRef type)
+    {
+        type = TypeRef.UnwrapDyn(type);
+        while (type.SpecialType is ReferenceSemanticType { IsOut: true } rOut)
+            type = rOut.ElementType;
+        while (type.SpecialType is ManagedReferenceSemanticType { IsOut: true } mrOut)
+            type = mrOut.ElementType;
+        while (type.SpecialType is AliasSemanticType { IsOut: true } alOut)
+            type = alOut.TargetType;
+        return type;
+    }
 
     /// <summary>Looks up the initialization and moved state of <paramref name="place"/>, falling back to its nearest tracked ancestor prefix.</summary>
     private InitializationState GetEffectiveState(
@@ -477,7 +507,17 @@ internal sealed class MoveAnalysis
     /// <summary>Updates initialization and may-be-moved state for a single ownership statement.</summary>
     private void Apply(InitializationState[] state, bool[] mayBeMoved, OwnershipStatement statement)
     {
-        if (!placeIds.TryGetValue(statement.Place, out int idx))
+        var place = statement.Place;
+        if (place.Projections.Count > 0 &&
+            place.Projections[0].Kind == PlaceProjectionKind.Dereference &&
+            body.OutParameters.Contains(place.Root))
+        {
+            var projs = new PlaceProjection[place.Projections.Count - 1];
+            for (int i = 1; i < place.Projections.Count; i++)
+                projs[i - 1] = place.Projections[i];
+            place = new Place(place.Root, projs);
+        }
+        if (!placeIds.TryGetValue(place, out int idx))
             return;
 
         switch (statement.Kind)
@@ -660,11 +700,17 @@ internal sealed class MoveAnalysis
 
                 if (statement.Kind is OwnershipStatementKind.Use or OwnershipStatementKind.Borrow)
                 {
-                    var current = GetEffectiveState(state, mayBeMoved, statement.Place, out var placeMoved);
-                    if (statement.IsReturnUse &&
-                        ownership.IsAllocationOperatorMethod(body.ContainingSymbol, out var allocTargetType) &&
-                        TryHandleAllocationOperatorReturnUse(state, mayBeMoved, statement, current, placeMoved, allocTargetType))
+                    if (statement.Kind == OwnershipStatementKind.Borrow && statement.BorrowKind == BorrowKind.Out)
                     {
+                        Apply(state, mayBeMoved, statement);
+                        continue;
+                    }
+
+                    var current = GetEffectiveState(state, mayBeMoved, statement.Place, out var placeMoved);
+                    if (statement.RequiresInitProof)
+                    {
+                        if (current != InitializationState.Initialized)
+                            context.Diagnostics.ReportWhenInitOnlyUnproven(statement.Span, GetPlaceName(statement.Place), statement.Source);
                         Apply(state, mayBeMoved, statement);
                         continue;
                     }
@@ -686,33 +732,44 @@ internal sealed class MoveAnalysis
                     }
                 }
 
+                if (statement.Kind == OwnershipStatementKind.StorageDead &&
+                    statement.Place.Projections.Count == 0 &&
+                    body.OutParameters.Contains(statement.Place.Root))
+                {
+                    var outParam = statement.Place.Root;
+                    var outState = GetEffectiveState(state, mayBeMoved, statement.Place, out _);
+                    if (outState != InitializationState.Initialized && !IsPlaceAlwaysInitialized(statement.Place))
+                    {
+                        var outSyntax = (outParam as ParameterSymbol)?.Syntax;
+                        context.Diagnostics.ReportOutParameterNotInitialized(
+                            outSyntax?.GetSpan() ?? statement.Span,
+                            outParam.Name.Text,
+                            outSyntax?.GetSource() ?? statement.Source);
+                    }
+                }
+
                 Apply(state, mayBeMoved, statement);
             }
+
+            if (body.OutParameters.Count > 0 && block.Terminator.Kind == OwnershipTerminatorKind.Return)
+            {
+                foreach (var outParam in body.OutParameters)
+                {
+                    var outPlace = new Place(outParam);
+                    if (!placeIds.ContainsKey(outPlace))
+                        continue;
+                    var outState = GetEffectiveState(state, mayBeMoved, outPlace, out _);
+                    if (outState != InitializationState.Initialized && !IsPlaceAlwaysInitialized(outPlace))
+                    {
+                        var outSyntax = (outParam as ParameterSymbol)?.Syntax;
+                        context.Diagnostics.ReportOutParameterNotInitialized(
+                            outSyntax?.GetSpan() ?? block.Terminator.Condition?.GetSpan() ?? default,
+                            outParam.Name.Text,
+                            outSyntax?.GetSource() ?? block.Terminator.Condition?.GetSource());
+                    }
+                }
+            }
         }
-    }
-
-    /// <summary>Allows returning a matching, unmoved target place from an allocation operator method even when not marked initialized at the whole-place level.</summary>
-    private bool TryHandleAllocationOperatorReturnUse(
-        InitializationState[] state,
-        bool[] mayBeMoved,
-        OwnershipStatement statement,
-        InitializationState current,
-        bool placeMoved,
-        TypeRef allocTargetType)
-    {
-        if (current == InitializationState.Moved || placeMoved)
-            return false;
-
-        if (placeIds.TryGetValue(statement.Place, out int idx) && HasMovedDescendant(state, mayBeMoved, idx))
-            return false;
-
-        if (current == InitializationState.Initialized)
-            return false;
-
-        if (!placeTypes.TryGetValue(statement.Place, out var placeType))
-            return false;
-
-        return MatchesAllocationTargetType(placeType, allocTargetType);
     }
 
     /// <summary>Determines whether any strict descendant of <paramref name="idx"/> is currently moved or may be moved.</summary>
@@ -724,16 +781,6 @@ internal sealed class MoveAnalysis
             if (state[i] == InitializationState.Moved || mayBeMoved[i])
                 return true;
         }
-        return false;
-    }
-
-    /// <summary>Checks whether <paramref name="actual"/> matches <paramref name="target"/> directly or after unwrapping type aliases.</summary>
-    private bool MatchesAllocationTargetType(TypeRef actual, TypeRef target)
-    {
-        if (actual.Equals(target))
-            return true;
-        if (actual.Handle is { } ah && target.Handle is { } th)
-            return context.UnwrapAlias(ah) == context.UnwrapAlias(th);
         return false;
     }
 

@@ -1,18 +1,22 @@
 using Std.Runtime;
+using Std.System;
 using Std.Collections;
 
 namespace Std.IO;
 
 // Buffered wrapper around any Writer with a configurable heap-backed byte buffer (default 8 KiB).
-public struct BufferedWriter<W> : Writer, Destructor where W : Writer
+public struct BufferedWriter<W> : Constructor<W>, Writer, Destructor where W : Writer
 {
     internal inner: W;
     internal buf: List<UInt8>;
     internal capacity: NUInt;
 
-    public func New(inner: W) -> BufferedWriter<W>
+    func Constructor.Init(this out&, inner: W) -> ()
     {
-        return BufferedWriter<W>.WithCapacity(inner, 8192);
+        let cap: NUInt = 8192;
+        this.inner = inner;
+        this.buf = List<UInt8>.WithCapacity(cap);
+        this.capacity = cap;
     }
 
     public func WithCapacity(inner: W, capacity: NUInt) -> BufferedWriter<W>

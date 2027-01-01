@@ -396,13 +396,16 @@ internal sealed partial class DeclarationResolutionPass
             ReceiverKind.Value => baseType,
             ReceiverKind.Alias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime), out isAliasReceiver),
             ReceiverKind.MutAlias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime), out isAliasReceiver),
+            ReceiverKind.OutAlias => MarkAliasReceiver(TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime, isOut: true), out isAliasReceiver),
             ReceiverKind.UnsafeAlias or ReceiverKind.MutUnsafeAlias => ReportInvalidAliasReceiver(symbol),
             ReceiverKind.Reference => TypeRef.Reference(baseType, isMutable: false, lifetime: recvLifetime),
             ReceiverKind.MutReference => TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime),
+            ReceiverKind.OutReference => TypeRef.Reference(baseType, isMutable: true, lifetime: recvLifetime, isOut: true),
             ReceiverKind.Pointer => TypeRef.Pointer(baseType, isMutable: false),
             ReceiverKind.MutPointer => TypeRef.Pointer(baseType, isMutable: true),
             ReceiverKind.ManagedReference => TypeRef.ManagedReference(baseType, isMutable: false),
             ReceiverKind.MutManagedReference => TypeRef.ManagedReference(baseType, isMutable: true),
+            ReceiverKind.OutManagedReference => TypeRef.ManagedReference(baseType, isMutable: true, isOut: true),
             _ => baseType
         };
         symbol.IsAlias = isAliasReceiver;
@@ -468,9 +471,9 @@ internal sealed partial class DeclarationResolutionPass
     private static TypeRef NormalizeManagedFieldLifetimes(TypeRef type) => type.SpecialType switch
     {
         ReferenceSemanticType r when r.Lifetime.Kind is LifetimeKind.None or LifetimeKind.Inferred =>
-            TypeRef.Reference(NormalizeManagedFieldLifetimes(r.ElementType), r.IsMutable, LifetimeRef.Static),
+            TypeRef.Reference(NormalizeManagedFieldLifetimes(r.ElementType), r.IsMutable, LifetimeRef.Static, isOut: r.IsOut),
         ReferenceSemanticType r =>
-            TypeRef.Reference(NormalizeManagedFieldLifetimes(r.ElementType), r.IsMutable, r.Lifetime),
+            TypeRef.Reference(NormalizeManagedFieldLifetimes(r.ElementType), r.IsMutable, r.Lifetime, isOut: r.IsOut),
         OptionalSemanticType opt =>
             TypeRef.Optional(NormalizeManagedFieldLifetimes(opt.ElementType), type.Handle),
         ArraySemanticType arr =>

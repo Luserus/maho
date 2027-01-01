@@ -96,7 +96,7 @@ internal sealed partial class DeclarationResolutionPass
                 return baseRef.SpecialType switch
                 {
                     PointerSemanticType p => TypeRef.Pointer(RewriteSelfDerivedTemplate(m.Type, p.ElementType, originBaseHandle, unwrappedTraitHandle), p.IsMutable),
-                    ReferenceSemanticType r => TypeRef.Reference(RewriteSelfDerivedTemplate(m.Type, r.ElementType, originBaseHandle, unwrappedTraitHandle), r.IsMutable, lifetime: r.Lifetime),
+                    ReferenceSemanticType r => TypeRef.Reference(RewriteSelfDerivedTemplate(m.Type, r.ElementType, originBaseHandle, unwrappedTraitHandle), r.IsMutable, lifetime: r.Lifetime, isOut: r.IsOut),
                     OptionalSemanticType o => TypeRef.Optional(RewriteSelfDerivedTemplate(m.Type, o.ElementType, originBaseHandle, unwrappedTraitHandle), baseRef.Handle),
                     SliceSemanticType s => TypeRef.Slice(RewriteSelfDerivedTemplate(m.Type, s.ElementType, originBaseHandle, unwrappedTraitHandle), s.Dimension, baseRef.Handle),
                     ArraySemanticType a => TypeRef.Array(RewriteSelfDerivedTemplate(m.Type, a.ElementType, originBaseHandle, unwrappedTraitHandle), a.Sizes, baseRef.Handle),
@@ -110,7 +110,7 @@ internal sealed partial class DeclarationResolutionPass
                     DynSemanticType dyn when pm.Modifier is SafeAliasTypeModifier or UnsafeAliasTypeModifier =>
                         TypeRef.Dyn(RewriteSelfDerivedTemplate(pm.Type, dyn.TargetType, originBaseHandle, unwrappedTraitHandle), dyn.IsExplicitDyn),
                     UntaggedSemanticType un => TypeRef.Untagged(RewriteSelfDerivedTemplate(pm.Type, un.InnerType, originBaseHandle, unwrappedTraitHandle)),
-                    ReferenceSemanticType r => TypeRef.Reference(RewriteSelfDerivedTemplate(pm.Type, r.ElementType, originBaseHandle, unwrappedTraitHandle), r.IsMutable, lifetime: r.Lifetime),
+                    ReferenceSemanticType r => TypeRef.Reference(RewriteSelfDerivedTemplate(pm.Type, r.ElementType, originBaseHandle, unwrappedTraitHandle), r.IsMutable, lifetime: r.Lifetime, isOut: r.IsOut),
                     PointerSemanticType p => TypeRef.Pointer(RewriteSelfDerivedTemplate(pm.Type, p.ElementType, originBaseHandle, unwrappedTraitHandle), p.IsMutable),
                     _ => baseRef
                 };

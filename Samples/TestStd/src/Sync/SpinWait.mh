@@ -1,0 +1,45 @@
+using Std.Runtime;
+using Std.System;
+
+namespace Std.Sync;
+
+// Adaptive spin-then-yield-then-sleep backoff helper for lock-free wait loops.
+public struct SpinWait : Constructor<>
+{
+    internal count: UInt32;
+
+    func Constructor.Init(this out&) -> ()
+    {
+        this.count = 0;
+    }
+
+    public func Reset(this mut&) -> ()
+    {
+        this->count = 0;
+    }
+
+    [MustUse("returns current spin iteration count")]
+    public func Count(this&) -> UInt32 => this->count;
+
+    public func SpinOnce(this mut&) -> ()
+    {
+        let c: UInt32 = this->count;
+        if (c < 10)
+        {
+            Thread.Yield();
+        }
+        else if (c < 20)
+        {
+            let _r: Result<(), SysError> = Thread.Sleep(Duration.FromMicros(50));
+        }
+        else
+        {
+            let _r: Result<(), SysError> = Thread.Sleep(Duration.FromMillis(1));
+        }
+        if (c < 1000)
+        {
+            this->count = c + 1;
+        }
+    }
+}
+

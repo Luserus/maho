@@ -29,7 +29,7 @@ public struct Stack<T, A = GlobalAllocator> where T : Struct, Sized where A : Al
 
 public extension<T, A> Stack<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->items = new List<T, A>();
     }

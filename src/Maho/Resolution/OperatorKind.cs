@@ -68,6 +68,8 @@ internal enum OperatorKind
     AddressOf,
     /// <summary>Mutable address-of operator (<c>&amp;x</c> targeting a mutable borrow).</summary>
     AddressOfMut,
+    /// <summary>Out address-of operator (<c>&amp;out x</c> targeting a write-first out borrow).</summary>
+    AddressOfOut,
     /// <summary>Pointer dereference operator (<c>*p</c>).</summary>
     Dereference,
     /// <summary>Indirect member access operator (<c>-&gt;</c>).</summary>

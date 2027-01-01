@@ -1,7 +1,7 @@
 namespace Std;
 
 // Deterministic 64-bit FNV-1a hasher for hash tables and non-cryptographic digests.
-public struct Fnv1a64 : Hasher, Default
+public struct Fnv1a64 : Hasher, Default, Constructor<>
 {
     internal state: UInt64;
 
@@ -10,12 +10,12 @@ public struct Fnv1a64 : Hasher, Default
 
     func Default.Default() -> Fnv1a64
     {
-        return new Fnv1a64 { state = Fnv1a64.OffsetBasis };
+        return new Fnv1a64();
     }
 
-    public func New() -> Fnv1a64
+    func Constructor.Init(this out&) -> ()
     {
-        return new Fnv1a64 { state = Fnv1a64.OffsetBasis };
+        this.state = Fnv1a64.OffsetBasis;
     }
 
     public func WriteByte(this mut&, value: UInt8) -> ()
@@ -52,13 +52,15 @@ public struct Fnv1a64 : Hasher, Default
         this->WriteUInt32(((value >> 32) & 0xFFFFFFFF) as UInt32);
     }
 
+    [MustUse("returns computed FNV-1a hash")]
     public func Finish(this&) -> UInt64 => this->state;
 
     func Hasher.Finish(this&) -> UInt64 => this->state;
 
+    [MustUse("returns computed FNV-1a hash")]
     public func Compute(bytes: UInt8[]&) -> UInt64
     {
-        let mut h: Fnv1a64 = Fnv1a64.New();
+        let mut h: Fnv1a64 = new Fnv1a64();
         h.WriteBytes(bytes);
         return h.Finish();
     }

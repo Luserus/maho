@@ -19,6 +19,8 @@ internal sealed partial class IlLowerer
     {
         if (s.Generator is { } genOwner && genOwner.OwningInitFlags.ContainsKey(varIndex))
             return; // Owned by the synthesized generator state machine's Drop() method.
+        if (s.Async is { } asyncOwner && asyncOwner.OwningInitFlags.ContainsKey(varIndex))
+            return; // Owned by the synthesized async state machine's Drop() method.
         if (!s.VarTypes.TryGetValue(varIndex, out var type) || !type.IsResolved)
             return;
 

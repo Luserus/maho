@@ -1,0 +1,14 @@
+namespace Std;
+
+[IntrinsicType("ManagedOutReference")]
+public managed struct ManagedOutReference<T> : unsafe PureDeref where T : Object
+{
+    address: NUInt;
+
+    public Address: NUInt
+    {
+        get(this) => address;
+        unsafeonly set(this mut*) => address = value;
+    }
+}
+

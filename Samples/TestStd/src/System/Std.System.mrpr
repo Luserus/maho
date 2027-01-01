@@ -1,0 +1,12 @@
+Name: "StdSystem"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../Core",
+    "../Runtime",
+    "./Platform",
+    "../Memory",
+    "../Collections",
+    "../Text",
+    "../IO"
+]

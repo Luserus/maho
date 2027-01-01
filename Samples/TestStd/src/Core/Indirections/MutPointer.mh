@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("MutablePointer")]
-public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*> where T : ?Sized, ?Managed
+public struct MutPointer<T> : Arrow<T mut*>, Deref<T mut*>, ExplicitCast<Struct*>, ExplicitCast<Struct mut*>, ExplicitCast<T*>, unsafe PureDeref where T : ?Sized, ?Managed
 {
     public address: NUInt;
     public metadata: Metadata<T>;

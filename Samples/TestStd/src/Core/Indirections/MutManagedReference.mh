@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("MutableManagedReference")]
-public managed struct MutManagedReference<T> : ManagedArrow<ref mut T>, ManagedDeref<ref mut T> where T : Object
+public managed struct MutManagedReference<T> : ManagedArrow<ref mut T>, ManagedDeref<ref mut T>, unsafe PureDeref where T : Object
 {
     address: NUInt;
 

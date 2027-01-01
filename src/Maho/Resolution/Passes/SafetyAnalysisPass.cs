@@ -82,6 +82,7 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
     public override void Resolve(ResolutionContext context)
     {
         this.context = context;
+        CheckUnsafeTraitConformances();
         int baseUnsafe = context.Options.GlobalUnsafeEnabled ? 1 : 0;
 
         var items = new List<SafetyWorkItem>(
@@ -259,6 +260,73 @@ internal sealed partial class SafetyAnalysisPass : ResolutionPass
     /// <summary>
     /// Returns whether <paramref name="typeHandle"/> refers to an <c>unsafe</c> type, nested type, or extension.
     /// </summary>
+    private void CheckUnsafeTraitConformances()
+    {
+        for (int i = 0; i < context.Conformances.Count; i++)
+        {
+            var conf = context.Conformances[i];
+            if (conf.ModuleProjectId != context.ProjectId || conf.IsCompilerSynthesized || conf.InheritedFromTypeHandle is not null)
+                continue;
+
+            var traitH = context.UnwrapAlias(conf.TraitHandle);
+            if (context.GetTypeSymbol(traitH) is not { TypeKind: TypeKind.Trait } traitSym ||
+                !traitSym.Flags.HasFlag(TypeFlags.Unsafe))
+            {
+                continue;
+            }
+
+            if (context.GetSymbol(conf.OwnerHandle) is TypeSymbol { TypeKind: TypeKind.Trait })
+                continue;
+
+            if (conf.Syntax?.UnsafeModifier is not null || IsContainingTypeUnsafe(conf.OwnerHandle))
+                continue;
+
+            var ownerSym = context.GetSymbol(conf.OwnerHandle);
+            SyntaxNode? ownerSyntax = ownerSym switch
+            {
+                TypeSymbol ts => ts.Syntax,
+                ExtensionSymbol ext => ext.Syntax,
+                _ => null
+            };
+            var span = conf.Syntax?.GetSpan() ?? ownerSyntax?.GetSpan() ?? default;
+            var source = conf.Syntax?.GetSource() ?? ownerSyntax?.GetSource();
+            string implName = conf.TargetType.ToDisplayString(context);
+
+            if (conf.MethodMap.Count == 0)
+            {
+                context.Diagnostics.ReportUnsafeTraitRequiresUnsafeImpl(span, implName, traitSym.Name.Text, hasMethods: false, source);
+                continue;
+            }
+
+            foreach (var (_, concreteH) in conf.MethodMap)
+            {
+                var concreteSym = context.GetSymbol(concreteH);
+                if (concreteSym is FunctionSymbol fn &&
+                    !fn.Flags.HasFlag(FunctionFlags.Unsafe) &&
+                    !fn.Flags.HasFlag(FunctionFlags.UnsafeOnly))
+                {
+                    context.Diagnostics.ReportUnsafeTraitRequiresUnsafeImpl(
+                        fn.Syntax?.Signature.Identifier.GetSpan() ?? span,
+                        implName,
+                        traitSym.Name.Text,
+                        hasMethods: true,
+                        fn.Syntax?.GetSource() ?? source);
+                }
+                else if (concreteSym is PropertySymbol prop &&
+                    !prop.Flags.HasFlag(FunctionFlags.Unsafe) &&
+                    !prop.Flags.HasFlag(FunctionFlags.UnsafeOnly))
+                {
+                    context.Diagnostics.ReportUnsafeTraitRequiresUnsafeImpl(
+                        prop.Syntax?.Identifier.GetSpan() ?? span,
+                        implName,
+                        traitSym.Name.Text,
+                        hasMethods: true,
+                        prop.Syntax?.GetSource() ?? source);
+                }
+            }
+        }
+    }
+
     private bool IsContainingTypeUnsafe(SymbolHandle? typeHandle)
     {
         if (typeHandle is not { } th)

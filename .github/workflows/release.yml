@@ -135,15 +135,26 @@ jobs:
           }
           EOF
 
-          # 3. Eisho runtime (eil2llvmir, eisho-dump + EishoCodec.dll library)
+          # 3. Eisho runtime (eil2llvmir, eisho-dump, libeisho-llvm plugin + EishoCodec.dll library)
           dotnet publish src/Eil2LlvmIr/Eil2LlvmIr.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$EISHO_VER" -o "$STAGE/eisho/tools/v${EISHO_LAYOUT}"
           dotnet publish src/EishoDump/EishoDump.csproj "${AOT_ARGS[@]}" -p:InformationalVersion="$EISHO_VER" -o "$STAGE/eisho/tools/v${EISHO_LAYOUT}"
+          if [[ "$RID" == osx-* ]]; then
+            RAW_PLUGIN="libEishoLlvm.dylib"; PLUGIN_NAME="libeisho-llvm.dylib"
+          elif [[ "$RID" == win-* ]]; then
+            RAW_PLUGIN="EishoLlvm.dll"; PLUGIN_NAME="eisho-llvm.dll"
+          else
+            RAW_PLUGIN="libEishoLlvm.so"; PLUGIN_NAME="libeisho-llvm.so"
+          fi
+          dotnet publish src/EishoLlvm/EishoLlvm.csproj "${AOT_ARGS[@]}" -p:NativeLib=Shared -p:InformationalVersion="$EISHO_VER" -o "$STAGE/eisho/tools/v${EISHO_LAYOUT}/.plugin_tmp"
+          mv -f "$STAGE/eisho/tools/v${EISHO_LAYOUT}/.plugin_tmp/${RAW_PLUGIN}" "$STAGE/eisho/tools/v${EISHO_LAYOUT}/${PLUGIN_NAME}"
+          rm -rf "$STAGE/eisho/tools/v${EISHO_LAYOUT}/.plugin_tmp"
           cat > "$STAGE/eisho/tools/v${EISHO_LAYOUT}/manifest.json" <<EOF
           {
             "version": "${EISHO_VER}",
             "tools": {
               "eisho-dump": "eisho-dump${EXT}",
-              "eil2llvmir": "eil2llvmir${EXT}"
+              "eil2llvmir": "eil2llvmir${EXT}",
+              "backend-plugin": "${PLUGIN_NAME}"
             }
           }
           EOF

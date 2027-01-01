@@ -1,0 +1,75 @@
+using Std.Runtime;
+using Std.System;
+using Std.Sync;
+
+namespace Std.Async;
+
+// Cooperative wake handle backed by an optional AtomicBool flag pointer.
+public struct Waker
+{
+    internal flag: AtomicBool mut*;
+
+    public func Noop() -> Waker
+    {
+        unsafe
+        {
+            return new Waker { flag = PtrFromAddressMut::<AtomicBool>(0) };
+        }
+    }
+
+    public unsafeonly func FromFlag(flag: AtomicBool mut*) -> Waker
+    {
+        return new Waker { flag = flag };
+    }
+
+    public func Wake(this mut&) -> ()
+    {
+        if (this->flag.address != 0)
+        {
+            unsafe
+            {
+                let f: AtomicBool mut& = this->flag as AtomicBool mut&;
+                f.Store(true, MemoryOrder.Release);
+            }
+        }
+    }
+
+    [MustUse("returns whether this waker has been signaled")]
+    public func IsWoken(this&) -> Bool
+    {
+        if (this->flag.address == 0)
+            return false;
+        unsafe
+        {
+            let f: AtomicBool& = this->flag as AtomicBool&;
+            return f.Load(MemoryOrder.Acquire);
+        }
+    }
+
+    public func Reset(this mut&) -> ()
+    {
+        if (this->flag.address != 0)
+        {
+            unsafe
+            {
+                let f: AtomicBool mut& = this->flag as AtomicBool mut&;
+                f.Store(false, MemoryOrder.Release);
+            }
+        }
+    }
+}
+
+// Asynchronous polling context passed to Future.Poll and AsyncIterator.PollNext.
+public struct Context
+{
+    internal waker: Waker;
+
+    public func Noop() -> Context => new Context { waker = Waker.Noop() };
+
+    public func FromWaker(waker: Waker) -> Context => new Context { waker = waker };
+
+    public func GetWaker(this&) -> Waker& => &this->waker;
+
+    public func GetWakerMut(this mut&) -> Waker mut& => &mut this->waker;
+}
+

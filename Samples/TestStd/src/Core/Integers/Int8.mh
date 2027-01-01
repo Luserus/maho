@@ -392,7 +392,7 @@ public struct Int8 : SignedInteger, Addition<Int8, Int8>,
     [IntrinsicFunction("Int8.Cast<NUInt>()")]
     func ExplicitCast.Cast(this&) -> NUInt;
 
-    func Comparable.Compare(this&, other: Int8&) -> Ordering
+    public func Compare(this&, other: Int8&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

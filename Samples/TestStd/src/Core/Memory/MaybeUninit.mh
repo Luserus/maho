@@ -1,0 +1,40 @@
+namespace Std.Memory;
+
+// Layout-transparent wrapper for a possibly-uninitialized value of type T.
+// Implicitly coerces to T via [WhenInitOnly] when definite initialization is proven
+// for a local/field place within the current function; otherwise requires unsafe AssumeInit().
+[IntrinsicType("MaybeUninit")]
+public struct MaybeUninit<T> : ImplicitCast<T>, ExplicitCast<T*>, ExplicitCast<T mut*> where T : Struct, Sized
+{
+    value: T;
+
+    public func Uninit() -> MaybeUninit<T>
+    {
+        unsafe
+        {
+            return new MaybeUninit<T> { value = Uninit::<T>() };
+        }
+    }
+
+    [WhenInitOnly]
+    func ImplicitCast.ImplicitCast(this&) -> T
+    {
+        return this.value;
+    }
+
+    public unsafeonly func AssumeInit(this) -> T
+    {
+        return this.value;
+    }
+
+    unsafeonly func ExplicitCast.Cast(this&) -> T*
+    {
+        return (&this.value) as T*;
+    }
+
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut*
+    {
+        return (&out this.value) as T mut*;
+    }
+}
+

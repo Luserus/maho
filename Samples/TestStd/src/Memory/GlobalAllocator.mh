@@ -1,4 +1,5 @@
 using Std.Runtime;
+using Std.System;
 
 namespace Std.Memory;
 
@@ -9,7 +10,7 @@ namespace Std.Memory;
 // Uses MallocAllocator on hosted OS targets by default (thread-safe, Valgrind-friendly).
 // Define ALLOCATOR_SELF_HOSTED to bypass libc malloc/calloc/realloc/free and use Maho's own allocator
 // (stateless PageHeapAllocator today; planned size-classed general allocator later).
-// Note: Std.Runtime.Platform may still use OS libc wrappers for virtual memory mappings.
+// Note: Std.System.Platform may still use OS libc wrappers for virtual memory mappings.
 [Export("__eisho_alloc")]
 [Linkage(LinkageKind.Weak)]
 [CallingConvention(CallingAbi.C)]
@@ -82,7 +83,7 @@ public struct GlobalAllocator : Constructor<>, Allocator
     internal static mut deallocateFn: Function<(), Struct*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
     internal static mut reallocateFn: Function<Struct mut*, Struct*, Struct mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
 
-    func Constructor.Init(this mut&) -> () { }
+    func Constructor.Init(this out&) -> () { }
 
     internal func DefaultInstancePtr() -> Struct*
     {

@@ -146,7 +146,7 @@ public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Class
     func ManagedNew.New() -> T;
 
     [IntrinsicFunction("Class.DefaultInit()")]
-    func ManagedConstructor.Init(ref mut this) -> ();
+    func ManagedConstructor.Init(out this) -> ();
 }
 
 [IntrinsicType("Struct")]
@@ -167,7 +167,7 @@ extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
     func New.New() -> T;
 
     [IntrinsicFunction("Struct.DefaultInit()")]
-    func Constructor.Init(this mut&) -> ();
+    func Constructor.Init(this out&) -> ();
 }
 
 extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized
@@ -176,7 +176,7 @@ extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, S
     func ManagedNew.New() -> T;
 
     [IntrinsicFunction("Class.DefaultInit()")]
-    func ManagedConstructor.Init(ref mut this) -> ();
+    func ManagedConstructor.Init(out this) -> ();
 }
 
 [IntrinsicType("Enum")]
@@ -1886,6 +1886,22 @@ struct MutReference<T> : Arrow<T mut&>, Deref<T mut&>, ExplicitCast<Struct*>, Ex
     func Arrow.Arrow(this&) -> T mut&;
 }
 
+[IntrinsicType("OutReference")]
+struct OutReference<T> : Arrow<T out&>, Deref<T out&>, ExplicitCast<T mut*> where T : ?Sized, !Managed
+{
+    internal address: NUInt;
+    internal metadata: Metadata<T>;
+
+    [IntrinsicFunction("OutReference.Deref()")]
+    func Deref.Deref(this&) -> T out&;
+
+    [IntrinsicFunction("OutReference.Arrow()")]
+    func Arrow.Arrow(this&) -> T out&;
+
+    [IntrinsicFunction("OutReference.Cast<T mut*>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut*;
+}
+
 [IntrinsicType("ManagedReference")]
 managed struct ManagedReference<T> : ManagedArrow<ref T>, ManagedDeref<ref T> where T : Object
 {
@@ -1908,6 +1924,12 @@ managed struct MutManagedReference<T> : ManagedArrow<ref mut T>, ManagedDeref<re
 
     [IntrinsicFunction("MutableManagedReference.Arrow()")]
     func ManagedArrow.Arrow(ref this) -> ref mut T;
+}
+
+[IntrinsicType("ManagedOutReference")]
+managed struct ManagedOutReference<T> where T : Object
+{
+    internal address: NUInt;
 }
 
 [IntrinsicType("Pointer")]
@@ -2432,7 +2454,7 @@ unsealed noninherit trait New<TReturn, TArgs...>
 unsealed noninherit trait Constructor<TParams...>
 {
     [OperatorFunction("Constructor")]
-    func Init(this mut&, params: TParams...) -> ();
+    func Init(this out&, params: TParams...) -> ();
 }
 
 public unsealed noninherit managed trait ManagedNew<TArgs...>
@@ -2444,7 +2466,7 @@ public unsealed noninherit managed trait ManagedNew<TArgs...>
 public unsealed noninherit managed trait ManagedConstructor<TParams...>
 {
     [OperatorFunction("ManagedConstructor")]
-    func Init(ref mut this, params: TParams...) -> ();
+    func Init(out this, params: TParams...) -> ();
 }
 
 [IntrinsicType("Int32")]
@@ -2743,7 +2765,7 @@ public struct MutCell<T> : Constructor<T> where T : Sized
 {
     internal value: T;
 
-    func Constructor.Init(this mut&, value: T) -> ()
+    func Constructor.Init(this out&, value: T) -> ()
     {
         this->value = value;
     }
@@ -2974,7 +2996,7 @@ public struct PageHeapAllocator : Constructor<>, Allocator
 {
     internal state: MutCell<PageHeapState>;
 
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->state = new MutCell<PageHeapState>(new PageHeapState
         {
@@ -3103,7 +3125,7 @@ public struct GlobalAllocator : Constructor<>, Allocator
     internal static mut deallocateFn: Function<(), Struct*, Struct*, NUInt, NUInt> = GlobalAllocator.DefaultDeallocateThunk;
     internal static mut reallocateFn: Function<Struct mut*, Struct*, Struct mut*, NUInt, NUInt, NUInt> = GlobalAllocator.DefaultReallocateThunk;
 
-    func Constructor.Init(this mut&) -> () { }
+    func Constructor.Init(this out&) -> () { }
 
     internal func DefaultInstancePtr() -> Struct*
     {
@@ -3203,7 +3225,7 @@ public struct FreeListAllocator : Constructor<>, Allocator
     internal backing: PageHeapAllocator;
     internal head: MutCell<FreeBlockHeader mut*>;
 
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->backing = new PageHeapAllocator();
         this->head = unsafe { new MutCell<FreeBlockHeader mut*>(PtrFromAddressMut::<FreeBlockHeader>(0)) };
@@ -3384,7 +3406,7 @@ public struct Box<out T, A = GlobalAllocator> : Destructor, Arrow<T&>, ArrowMut<
 
 public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&, value: T) -> ()
+    func Constructor.Init(this out&, value: T) -> ()
     {
         unsafe
         {
@@ -3404,7 +3426,7 @@ public extension<T, A> Box<T, A> : Constructor<T> where T : Sized where A : Allo
 
 public extension<T, A> Box<T, A> : Constructor<T, A> where T : Sized where A : Allocator, Struct
 {
-    func Constructor.Init(this mut&, value: T, alloc: A) -> ()
+    func Constructor.Init(this out&, value: T, alloc: A) -> ()
     {
         unsafe
         {
@@ -4388,7 +4410,7 @@ public struct List<T, A = GlobalAllocator> : Destructor, IndexerGetter<NUInt, T&
 
 public extension<T, A> List<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->data = EmptyMutSlice::<T>();
         this->length = 0;
@@ -4409,7 +4431,7 @@ public extension<T, A> List<T, A> : Constructor<> where T : Struct, Sized where 
 
 public extension<T, A> List<T, A> : Constructor<A> where T : Struct, Sized where A : Allocator, Struct
 {
-    func Constructor.Init(this mut&, alloc: A) -> ()
+    func Constructor.Init(this out&, alloc: A) -> ()
     {
         this->data = EmptyMutSlice::<T>();
         this->length = 0;
@@ -4467,12 +4489,12 @@ public struct String : Constructor<>, Constructor<Str&>, IndexerGetter<NUInt, UI
     public Capacity: NUInt { get { return this->bytes.Capacity; } }
     public IsEmpty: Bool { get { return this->bytes.IsEmpty; } }
 
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->bytes = new List<UInt8>();
     }
 
-    func Constructor.Init(this mut&, text: Str&) -> ()
+    func Constructor.Init(this out&, text: Str&) -> ()
     {
         this->bytes = new List<UInt8>();
         this->PushStr(text);
@@ -5014,7 +5036,7 @@ public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, E
 
 public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->states = EmptyMutSlice::<UInt8>();
         this->hashes = EmptyMutSlice::<UInt64>();
@@ -5036,7 +5058,7 @@ public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equa
 
 public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
-    func Constructor.Init(this mut&, alloc: A) -> ()
+    func Constructor.Init(this out&, alloc: A) -> ()
     {
         this->states = EmptyMutSlice::<UInt8>();
         this->hashes = EmptyMutSlice::<UInt64>();
@@ -5222,7 +5244,7 @@ public constonly struct MacroSpan : Equality<Bool, MacroSpan>, Inequality<Bool, 
 public constonly struct MacroIdent : Equality<Bool, MacroIdent>, Inequality<Bool, MacroIdent>, Constructor<Str&, MacroSpan>
 {
     [IntrinsicConstFunc("MacroIdent.Constructor(Str&, MacroSpan)")]
-    constonly func Constructor.Init(this mut&, name: Str&, span: MacroSpan) -> ();
+    constonly func Constructor.Init(this out&, name: Str&, span: MacroSpan) -> ();
 
     [IntrinsicConstProperty("MacroIdent.Span")]
     public constonly Span: MacroSpan { get; }
@@ -5287,7 +5309,7 @@ public constonly struct TokenTree
 public constonly struct TokenStream : Addition<TokenStream, TokenStream>, IndexerGetter<Int32, TokenTree>, Constructor<>
 {
     [IntrinsicConstFunc("TokenStream.Constructor()")]
-    constonly func Constructor.Init(this mut&) -> ();
+    constonly func Constructor.Init(this out&) -> ();
 
     [IntrinsicConstFunc("TokenStream.Empty()")]
     public constonly func Empty() -> TokenStream;

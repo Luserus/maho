@@ -24,7 +24,10 @@ internal sealed partial class DeclarationResolutionPass
         KnownIntrinsics.ExportAttribute,
         KnownIntrinsics.ImportAttribute,
         KnownIntrinsics.ReflectsReadOnlyAttribute,
-        KnownIntrinsics.ReflectsEmitAttribute
+        KnownIntrinsics.ReflectsEmitAttribute,
+        KnownIntrinsics.MustUseAttribute,
+        KnownIntrinsics.AllowUninit,
+        KnownIntrinsics.WhenInitOnly
     ];
 
     /// <summary> Resolves and validates <c>[module: ...]</c> attributes across all compilation units. </summary>

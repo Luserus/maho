@@ -54,6 +54,31 @@ internal sealed class DropElaborator
             for (int si = 0; si < block.Statements.Count; si++)
             {
                 var statement = block.Statements[si];
+                if (statement.Kind == OwnershipStatementKind.Borrow &&
+                    statement.BorrowKind == BorrowKind.Out &&
+                    body.PlaceTypes.TryGetValue(statement.Place.Root, out var outTargetType) &&
+                    ownership.RequiresDrop(outTargetType))
+                {
+                    var curOutInit = GetState(placeIds, state, statement.Place);
+                    if (curOutInit is InitializationState.Initialized or InitializationState.MaybeInitialized)
+                    {
+                        if (!modified)
+                        {
+                            elaborated ??= new List<OwnershipStatement>(block.Statements.Count + 4);
+                            for (int k = 0; k < si; k++)
+                                elaborated.Add(block.Statements[k]);
+                            modified = true;
+                        }
+                        elaborated!.Add(new OwnershipStatement(
+                            OwnershipStatementKind.Drop,
+                            statement.Place,
+                            statement.Span,
+                            statement.Source,
+                            Conditional: curOutInit == InitializationState.MaybeInitialized,
+                            Origin: statement.Origin));
+                        SetState(placeIds, state, statement.Place, InitializationState.Uninitialized);
+                    }
+                }
                 if (statement.Place.Projections.Count == 0 &&
                     statement.Kind is OwnershipStatementKind.Assign or OwnershipStatementKind.StorageDead &&
                     body.PlaceTypes.TryGetValue(statement.Place.Root, out var type))

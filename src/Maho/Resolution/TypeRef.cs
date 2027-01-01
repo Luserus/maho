@@ -115,6 +115,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
                 case ConformanceSemanticType conf:
                     return conf.TargetType.IsSized(context, visited);
 
+                case OpaqueSemanticType:
+                    return true;
+
                 case GenericSemanticType gen:
                     return IsNamedTypeSized(context.UnwrapAlias(gen.TargetHandle), gen, context, visited);
 
@@ -302,17 +305,17 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
     public static TypeRef Pointer(TypeRef element, bool isMutable = false) =>
         new TypeRef(TypeRefKind.Pointer, null, new PointerSemanticType(element, isMutable));
 
-    /// <summary>Creates a reference <see cref="TypeRef"/> (<c>T&amp;</c> or <c>mut T&amp;</c>) with an optional lifetime.</summary>
-    public static TypeRef Reference(TypeRef element, bool isMutable = false, LifetimeRef lifetime = default) =>
-        new TypeRef(TypeRefKind.Reference, null, new ReferenceSemanticType(element, isMutable, lifetime));
+    /// <summary>Creates a reference <see cref="TypeRef"/> (<c>T&amp;</c>, <c>T mut&amp;</c>, or <c>T out&amp;</c>) with an optional lifetime.</summary>
+    public static TypeRef Reference(TypeRef element, bool isMutable = false, LifetimeRef lifetime = default, bool isOut = false) =>
+        new TypeRef(TypeRefKind.Reference, null, new ReferenceSemanticType(element, isMutable, lifetime, isOut));
 
-    /// <summary>Creates a GC-tracked managed interior reference <see cref="TypeRef"/> (<c>ref T</c> or <c>ref mut T</c>).</summary>
-    public static TypeRef ManagedReference(TypeRef element, bool isMutable = false) =>
-        new TypeRef(TypeRefKind.ManagedReference, null, new ManagedReferenceSemanticType(element, isMutable));
+    /// <summary>Creates a GC-tracked managed interior reference <see cref="TypeRef"/> (<c>ref T</c>, <c>ref mut T</c>, or <c>out T</c>).</summary>
+    public static TypeRef ManagedReference(TypeRef element, bool isMutable = false, bool isOut = false) =>
+        new TypeRef(TypeRefKind.ManagedReference, null, new ManagedReferenceSemanticType(element, isMutable, isOut));
 
-    /// <summary>Creates a storage alias <see cref="TypeRef"/> (<c>&amp;T</c>, <c>mut &amp;T</c>, <c>*T</c>, or <c>mut *T</c>).</summary>
-    public static TypeRef Alias(TypeRef element, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default, bool isRValue = false) =>
-        new TypeRef(TypeRefKind.Alias, null, new AliasSemanticType(element, isMutable, isUnsafe, lifetime, isRValue));
+    /// <summary>Creates a storage alias <see cref="TypeRef"/> (<c>&amp;T</c>, <c>mut &amp;T</c>, <c>out &amp;T</c>, <c>*T</c>, or <c>mut *T</c>).</summary>
+    public static TypeRef Alias(TypeRef element, bool isMutable = false, bool isUnsafe = false, LifetimeRef lifetime = default, bool isRValue = false, bool isOut = false) =>
+        new TypeRef(TypeRefKind.Alias, null, new AliasSemanticType(element, isMutable, isUnsafe, lifetime, isRValue, isOut));
 
     /// <summary>Creates a lifetime type argument <see cref="TypeRef"/> wrapping <paramref name="lifetime"/>.</summary>
     public static TypeRef Lifetime(LifetimeRef lifetime) =>
@@ -949,6 +952,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         {
             if (source.SpecialType is ReferenceSemanticType sourceRef)
             {
+                if (targetRef.IsOut != sourceRef.IsOut)
+                    return false;
+
                 if (targetRef.IsMutable && !sourceRef.IsMutable)
                     return false;
 
@@ -974,6 +980,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
         {
             if (source.SpecialType is ManagedReferenceSemanticType sourceManagedRef)
             {
+                if (targetManagedRef.IsOut != sourceManagedRef.IsOut)
+                    return false;
+
                 if (targetManagedRef.IsMutable && !sourceManagedRef.IsMutable)
                     return false;
 
@@ -1863,14 +1872,14 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             if (SameNode(elem, r.ElementType) && lt.Equals(r.Lifetime))
                 return this;
             return elem.SpecialType is DynSemanticType d
-                ? Dyn(Reference(d.TargetType, r.IsMutable, lt), d.IsExplicitDyn)
-                : Reference(elem, r.IsMutable, lt);
+                ? Dyn(Reference(d.TargetType, r.IsMutable, lt, isOut: r.IsOut), d.IsExplicitDyn)
+                : Reference(elem, r.IsMutable, lt, isOut: r.IsOut);
         }
 
         if (SpecialType is ManagedReferenceSemanticType mr)
         {
             var elem = mr.ElementType.TransformTypeRef(mapLeaf, tupleFlattenArgs, context, selfReplacement);
-            return SameNode(elem, mr.ElementType) ? this : ManagedReference(elem, mr.IsMutable);
+            return SameNode(elem, mr.ElementType) ? this : ManagedReference(elem, mr.IsMutable, isOut: mr.IsOut);
         }
 
         if (SpecialType is AliasSemanticType al)
@@ -1880,8 +1889,8 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
             if (SameNode(target, al.TargetType) && lt.Equals(al.Lifetime))
                 return this;
             return target.SpecialType is DynSemanticType d
-                ? Dyn(Alias(d.TargetType, al.IsMutable, al.IsUnsafe, lt), d.IsExplicitDyn)
-                : Alias(target, al.IsMutable, al.IsUnsafe, lt);
+                ? Dyn(Alias(d.TargetType, al.IsMutable, al.IsUnsafe, lt, al.IsRValue, al.IsOut), d.IsExplicitDyn)
+                : Alias(target, al.IsMutable, al.IsUnsafe, lt, al.IsRValue, al.IsOut);
         }
 
         if (SpecialType is LifetimeSemanticType ltSem)
@@ -2224,7 +2233,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is ReferenceSemanticType refType)
         {
-            string refIntrinsic = includeModule && refType.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+            string refIntrinsic = refType.IsOut
+                ? KnownIntrinsics.OutReference
+                : (includeModule && refType.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
             string qualifiedRefName = (context != null &&
                 (context.DiscoveredIntrinsics.TryGet(refIntrinsic, out var refH) ||
                  (includeModule && refType.IsMutable && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Reference, out refH))))
@@ -2238,7 +2249,9 @@ internal readonly struct TypeRef : IEquatable<TypeRef>
 
         if (SpecialType is ManagedReferenceSemanticType mrefType)
         {
-            string refIntrinsic = includeModule && mrefType.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference;
+            string refIntrinsic = mrefType.IsOut
+                ? KnownIntrinsics.ManagedOutReference
+                : (includeModule && mrefType.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference);
             string qualifiedRefName = (context != null &&
                 (context.DiscoveredIntrinsics.TryGet(refIntrinsic, out var mrefH) ||
                  (includeModule && mrefType.IsMutable && context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.ManagedReference, out mrefH))))

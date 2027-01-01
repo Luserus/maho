@@ -164,11 +164,11 @@ internal sealed class BorrowAnalysis
                     {
                         if (!Overlaps(loan.Referent, statement.Place))
                             continue;
-                        bool conflicts = kind == BorrowKind.Mutable ||
-                            loan.Kind == BorrowKind.Mutable ||
+                        bool conflicts = kind is BorrowKind.Mutable or BorrowKind.Out ||
+                            loan.Kind is BorrowKind.Mutable or BorrowKind.Out ||
                             (kind == BorrowKind.Reserved && loan.Kind == BorrowKind.Reserved);
                         if (conflicts)
-                            ReportConflict(statement, loan, kind == BorrowKind.Shared ? "borrow" : "mutably borrow");
+                            ReportConflict(statement, loan, kind == BorrowKind.Shared ? "borrow" : (kind == BorrowKind.Out ? "out-borrow" : "mutably borrow"));
                     }
                 }
 

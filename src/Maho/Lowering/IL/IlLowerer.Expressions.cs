@@ -233,29 +233,44 @@ internal sealed partial class IlLowerer
                 {
                     if (unary.OperatorToken.Kind == TokenKind.Ampersand)
                     {
+                        var targetPlace = LowerToPlace(s, ref bb, unary.Operand, out _);
                         if (!res.ResolvedTree.TryGetReference(unary, out var addrHandle))
                         {
+                            if (unary.IsOutAddressOf)
+                            {
+                                uint outPtrVar = s.AllocTemp(bb);
+                                s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(outPtrVar), targetPlace, EilBorrowKind.AliasOrRef);
+                                TrackBorrow(s, outPtrVar);
+                                return EilOperand.MoveVar(outPtrVar);
+                            }
                             s.Ctx.Diagnostics.ReportMissingLoweringTarget($"address-of operator '{unary.OperatorToken.Value}'", unary.OperatorToken.Span, unary.GetSource());
                             return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
                         }
 
-                        var targetPlace = LowerToPlace(s, ref bb, unary.Operand, out _);
                         if (TryGetIntrinsicFuncKind(res, addrHandle, out var addrKind) &&
-                            addrKind is IntrinsicFunctionKind.StructAddressOf or IntrinsicFunctionKind.StructAddressOfMut)
+                            addrKind is IntrinsicFunctionKind.StructAddressOf or IntrinsicFunctionKind.StructAddressOfMut or IntrinsicFunctionKind.StructAddressOfOut)
                         {
                             uint ptrVar = s.AllocTemp(bb);
-                            s.Body.EmitBorrow(bb, unary.IsMutableAddressOf, EilPlace.Var(ptrVar), targetPlace, EilBorrowKind.AliasOrRef);
+                            s.Body.EmitBorrow(bb, unary.IsMutableAddressOf || unary.IsOutAddressOf, EilPlace.Var(ptrVar), targetPlace, EilBorrowKind.AliasOrRef);
                             TrackBorrow(s, ptrVar);
                             return EilOperand.MoveVar(ptrVar);
                         }
 
                         uint recvPtr = s.AllocTemp(bb);
-                        s.Body.EmitBorrow(bb, unary.IsMutableAddressOf, EilPlace.Var(recvPtr), targetPlace, EilBorrowKind.EphemeralCall);
+                        s.Body.EmitBorrow(bb, unary.IsMutableAddressOf || unary.IsOutAddressOf, EilPlace.Var(recvPtr), targetPlace, EilBorrowKind.EphemeralCall);
                         var addrRetType = res.GetExpressionType(unary);
                         uint addrDst = addrRetType.HasValue ? s.AllocTemp(bb, addrRetType.Value) : s.AllocTemp(bb);
                         EmitResolvedCall(s, bb, EilPlace.Var(addrDst), addrHandle, [EilOperand.MoveVar(recvPtr)], ExtractGenericTypeArgs(res, unary.Operand));
                         s.Body.EmitBorrowEnd(bb, recvPtr);
                         return EilOperand.MoveVar(addrDst);
+                    }
+                    if (unary.IsOutManagedReference)
+                    {
+                        var outTarget = LowerToPlace(s, ref bb, unary.Operand, out _);
+                        uint outPtr = s.AllocTemp(bb);
+                        s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(outPtr), outTarget, EilBorrowKind.AliasOrRef);
+                        TrackBorrow(s, outPtr);
+                        return EilOperand.MoveVar(outPtr);
                     }
                     if (unary.OperatorToken.Kind == TokenKind.Asterisk)
                     {
@@ -1125,6 +1140,26 @@ internal sealed partial class IlLowerer
             case LambdaExpression lam:
                 return LowerLambdaExpr(s, ref bb, lam);
 
+            case OutLetExpression outLet:
+                {
+                    var elemType = res.GetExpressionType(outLet) is { } outExprTy
+                        ? (TypeRef.UnwrapDyn(outExprTy).SpecialType switch
+                        {
+                            ReferenceSemanticType rf => rf.ElementType,
+                            ManagedReferenceSemanticType mrf => mrf.ElementType,
+                            AliasSemanticType al => al.TargetType,
+                            _ => outExprTy
+                        })
+                        : TypeRef.Unresolved;
+                    uint localSlot = outLet.IsDiscard
+                        ? s.AllocTemp(bb, elemType)
+                        : s.EnsureVar(bb, outLet.Identifier.Value, type: elemType);
+                    uint ptrVar = s.AllocTemp(bb);
+                    s.Body.EmitBorrow(bb, isMut: true, EilPlace.Var(ptrVar), EilPlace.Var(localSlot), EilBorrowKind.AliasOrRef);
+                    TrackBorrow(s, ptrVar);
+                    return EilOperand.MoveVar(ptrVar);
+                }
+
             case BlockExpression block:
                 return LowerBlockExpr(s, ref bb, block);
 
@@ -1329,7 +1364,12 @@ internal sealed partial class IlLowerer
         }
 
         // Prepend implicit `this` for unqualified instance method calls inside a type or extension member (e.g. `Helper(x)`).
-        if (call.Callee is IdentifierNameExpression or GenericNameExpression &&
+        // Skip when the callee identifier names a local/parameter variable (e.g. `init()` invoking `F : CallableOnce<T>`).
+        bool calleeIsLocalOrParam = call.Callee is IdentifierNameExpression calLocalId &&
+            ((res.ResolvedTree.TryGetReference(calLocalId, out var calLocalH) && s.VarByHandle.ContainsKey(calLocalH)) ||
+             s.VarSlots.ContainsKey(calLocalId.Identifier.Value));
+        if (!calleeIsLocalOrParam &&
+            call.Callee is IdentifierNameExpression or GenericNameExpression &&
             s.VarSlots.TryGetValue("this", out uint implicitThisSlot))
         {
             SymbolHandle impCalleeH = default;
@@ -1478,6 +1518,16 @@ internal sealed partial class IlLowerer
                     uint zDst = s.AllocTemp(bb, zeroRetType);
                     s.Body.EmitAssignInit(bb, EilPlace.Var(zDst), EilOperand.Constant(EilConst.Init(EilConstInitKind.ZeroInit, zeroTok)));
                     return EilOperand.MoveVar(zDst);
+                }
+
+                if (callHandle.Kind is SymbolKind.Function &&
+                    calleeIsLocalOrParam &&
+                    args.Count == call.Arguments.Count)
+                {
+                    var callableOp = LowerExpr(s, ref bb, call.Callee);
+                    if (s.Body.IsBlockTerminated(bb))
+                        return callableOp;
+                    args.Insert(0, callableOp);
                 }
 
                 var callTypeArgs = CollectCallTypeArgs(res, call, callHandle, boundRecvType);
@@ -1887,6 +1937,14 @@ internal sealed partial class IlLowerer
             }
         }
 
+        if (captures.Count == 0 && s.Ctx.LambdaFuncTokens.TryGetValue(lam, out var lamFuncTok))
+        {
+            uint fnDst = s.AllocTemp(bb, res.GetExpressionType(lam) ?? TypeRef.Unresolved);
+            s.Body.EmitAggFnPtr(bb, EilPlace.Var(fnDst), lamFuncTok);
+            s.LambdaCounter++;
+            return EilOperand.MoveVar(fnDst);
+        }
+
         MetaToken closureTok = res.ResolvedTree.TryGetLambdaClosureType(lam, out var cType)
             ? ResolveTypeRefToken(s.Ctx, cType, s.IsOpenGeneric)
             : GetUnitTypeToken(s.Ctx);
@@ -1899,7 +1957,6 @@ internal sealed partial class IlLowerer
     private static EilOperand LowerBuiltInRangeSlice(LowerState s, ref uint bb, IndexExpression idx, RangeExpression range)
     {
         var res = s.Ctx.Resolution;
-        var srcSlice = LowerExpr(s, ref bb, idx.Expression);
         var srcType = res.GetExpressionType(idx.Expression) ?? TypeRef.Unresolved;
         var unwrapped = srcType;
         while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType or DynSemanticType)
@@ -1922,11 +1979,42 @@ internal sealed partial class IlLowerer
         var elemTok = elemType.IsResolved ? ResolveTypeRefToken(s.Ctx, elemType, s.IsOpenGeneric) : GetUnitTypeToken(s.Ctx);
 
         uint basePtrVar = s.AllocTemp(bb);
-        s.Body.EmitAggSlicePtr(bb, EilPlace.Var(basePtrVar), srcSlice);
+        EilOperand lenOp;
+        if (unwrapped.SpecialType is ArraySemanticType arrType)
+        {
+            var curRef = srcType;
+            while (curRef.SpecialType is AliasSemanticType al)
+                curRef = al.TargetType;
 
-        uint lenVar = s.AllocTemp(bb);
-        s.Body.EmitAggSliceLen(bb, EilPlace.Var(lenVar), srcSlice);
-        var lenOp = EilOperand.MoveVar(lenVar);
+            if (curRef.SpecialType is ReferenceSemanticType or PointerSemanticType)
+            {
+                var refOp = LowerExpr(s, ref bb, idx.Expression);
+                s.Body.EmitAssign(bb, EilPlace.Var(basePtrVar), refOp);
+            }
+            else if (TryLowerPlace(s, ref bb, idx.Expression, out var arrPlace, out _))
+            {
+                s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(basePtrVar), arrPlace, EilBorrowKind.AliasOrRef);
+            }
+            else
+            {
+                var arrVal = LowerExpr(s, ref bb, idx.Expression);
+                uint arrTmp = s.AllocTemp(bb, srcType);
+                s.Body.EmitAssign(bb, EilPlace.Var(arrTmp), arrVal);
+                s.Body.EmitBorrow(bb, isMut: false, EilPlace.Var(basePtrVar), EilPlace.Var(arrTmp), EilBorrowKind.AliasOrRef);
+            }
+
+            int totalLen = TryFoldArrayTotalLength(s.Ctx, arrType) ?? 0;
+            lenOp = EilOperand.Constant(EilConst.Int(s.Ctx.USizeTypeToken, totalLen));
+        }
+        else
+        {
+            var srcSlice = LowerExpr(s, ref bb, idx.Expression);
+            s.Body.EmitAggSlicePtr(bb, EilPlace.Var(basePtrVar), srcSlice);
+
+            uint lenVar = s.AllocTemp(bb);
+            s.Body.EmitAggSliceLen(bb, EilPlace.Var(lenVar), srcSlice);
+            lenOp = EilOperand.MoveVar(lenVar);
+        }
 
         var startOp = range.Start is not null
             ? LowerIndexBoundExpr(s, ref bb, range.Start, lenOp)
@@ -1991,6 +2079,7 @@ internal sealed partial class IlLowerer
     private static bool IsIntrinsicDerefKind(IntrinsicFunctionKind kind) =>
         kind is IntrinsicFunctionKind.ReferenceDeref
             or IntrinsicFunctionKind.MutableReferenceDeref
+            or IntrinsicFunctionKind.OutReferenceDeref
             or IntrinsicFunctionKind.PointerDeref
             or IntrinsicFunctionKind.MutablePointerDeref
             or IntrinsicFunctionKind.ManagedReferenceDeref

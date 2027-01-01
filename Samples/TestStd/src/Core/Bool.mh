@@ -51,7 +51,7 @@ public struct Bool : BitwiseAnd<Bool, Bool>,
     [IntrinsicFunction("Bool.Inequality(Bool)")]
     func Inequality.Inequality(this, rhs: Bool) -> Bool;
 
-    func Comparable.Compare(this&, other: Bool&) -> Ordering
+    public func Compare(this&, other: Bool&) -> Ordering
     {
         let a: Bool = *this;
         let b: Bool = *other;

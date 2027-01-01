@@ -1,4 +1,5 @@
 using Std.Runtime;
+using Std.System;
 
 namespace Std.IO;
 
@@ -129,6 +130,30 @@ public struct StreamWriter : Writer, Seeker, Destructor
                 _ => Result<SysFileInfo, IoError>.Err(new IoError { kind = err })
             };
         }
+    }
+
+    public func SetNonBlocking(this mut&, nonBlocking: Bool) -> Result<(), IoError>
+    {
+        if (!this->isOpen)
+            return Result<(), IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        return match (Poll.SetNonBlocking(this->handle, nonBlocking))
+        {
+            Ok(_) => Result<(), IoError>.Ok(()),
+            Err(e) => Result<(), IoError>.Err(new IoError { kind = e })
+        };
+    }
+
+    public func PollWritable(this&, timeoutMillis: Int64) -> Result<Bool, IoError>
+    {
+        if (!this->isOpen)
+            return Result<Bool, IoError>.Err(new IoError { kind = SysError.InvalidHandle });
+
+        return match (Poll.IsWritable(this->handle, timeoutMillis))
+        {
+            Ok(ready) => Result<Bool, IoError>.Ok(ready),
+            Err(e) => Result<Bool, IoError>.Err(new IoError { kind = e })
+        };
     }
 
     public func Close(this mut&) -> Result<(), IoError>

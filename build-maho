@@ -10,6 +10,7 @@ SERVER_MANAGER_PROJECT="$REPO_ROOT/src/MahoServerManager/MahoServerManager.cspro
 COMPILER_PROJECT="$REPO_ROOT/src/Maho/Maho.csproj"
 EISHO_CODEC_PROJECT="$REPO_ROOT/src/EishoCodec/EishoCodec.csproj"
 EISHO_DUMP_PROJECT="$REPO_ROOT/src/EishoDump/EishoDump.csproj"
+EISHO_LLVM_PROJECT="$REPO_ROOT/src/EishoLlvm/EishoLlvm.csproj"
 EIL2LLVMIR_PROJECT="$REPO_ROOT/src/Eil2LlvmIr/Eil2LlvmIr.csproj"
 MIRYO_PROJECT="$REPO_ROOT/src/Miryo/Miryo.csproj"
 MIRYO_UPDATE_PROJECT="$REPO_ROOT/src/MiryoUpdate/MiryoUpdate.csproj"
@@ -280,26 +281,37 @@ EOF
     "$DOTNET_BIN" publish "$EIL2LLVMIR_PROJECT" -c "$config" -o "$eisho_tools_dir" "${bin_args[@]}" --nologo -v q
     prune_rid_bin "$EIL2LLVMIR_PROJECT" "$rid"
 
-    # Also publish the native C-ABI backend plugin from the same Eil2LlvmIr project when building NativeAOT.
+    # Also publish the standalone native C-ABI backend plugin library (EishoLlvm -> libeisho-llvm.{so,dylib} / eisho-llvm.dll)
+    # for both plain ./build-maho and ./build-maho -n whenever target RID matches host RID.
     local plugin_lib_name="libeisho-llvm.so"
+    local raw_lib="libEishoLlvm.so"
     if [[ "$rid" == osx-* ]]; then
         plugin_lib_name="libeisho-llvm.dylib"
+        raw_lib="libEishoLlvm.dylib"
     elif [[ "$rid" == win-* ]]; then
         plugin_lib_name="eisho-llvm.dll"
+        raw_lib="EishoLlvm.dll"
     fi
-    if [ "$single_file" = true ]; then
+    local cur_host_rid
+    cur_host_rid="$(detect_host_rid)"
+    if [ "$rid" = "$cur_host_rid" ]; then
         local plugin_tmp="$eisho_tools_dir/.plugin_tmp"
         rm -rf "$plugin_tmp"
         mkdir -p "$plugin_tmp"
-        "$DOTNET_BIN" publish "$EIL2LLVMIR_PROJECT" -c "$config" -o "$plugin_tmp" "${bin_args[@]}" -p:OutputType=Library -p:NativeLib=Shared --no-restore --nologo -v q
-        prune_rid_bin "$EIL2LLVMIR_PROJECT" "$rid"
-        # Rename emitted NativeAOT shared lib (libeil2llvmir.{so,dylib} / eil2llvmir.dll) to canonical plugin name.
-        local raw_lib="libeil2llvmir.so"
-        if [[ "$rid" == osx-* ]]; then
-            raw_lib="libeil2llvmir.dylib"
-        elif [[ "$rid" == win-* ]]; then
-            raw_lib="eil2llvmir.dll"
-        fi
+        local plugin_aot_args=(
+            "${debug_props[@]}"
+            "-r" "$rid"
+            "--self-contained"
+            "-p:PublishAot=true"
+            "-p:NativeLib=Shared"
+            "-p:TrimMode=full"
+            "-p:OptimizationPreference=Speed"
+            "-p:InvariantGlobalization=true"
+            "-p:StripSymbols=true"
+            "-p:UseSystemResourceKeys=true"
+        )
+        "$DOTNET_BIN" publish "$EISHO_LLVM_PROJECT" -c "$config" -o "$plugin_tmp" "${plugin_aot_args[@]}" --nologo -v q
+        prune_rid_bin "$EISHO_LLVM_PROJECT" "$rid"
         if [ -f "$plugin_tmp/$raw_lib" ]; then
             mv -f "$plugin_tmp/$raw_lib" "$eisho_tools_dir/$plugin_lib_name"
         fi
@@ -486,6 +498,13 @@ else
     echo "  server-manager: $(find_binary "$BIN_DIR/maho/server" "server-manager")"
     echo "  eisho-dump:     $(find_binary "$BIN_DIR/eisho/tools/v$EISHO_LAYOUT" "eisho-dump")"
     echo "  eil2llvmir:     $(find_binary "$BIN_DIR/eisho/tools/v$EISHO_LAYOUT" "eil2llvmir")"
+    if [[ "$host_rid" == osx-* ]]; then
+        echo "  eisho-llvm:     $BIN_DIR/eisho/tools/v$EISHO_LAYOUT/libeisho-llvm.dylib"
+    elif [[ "$host_rid" == win-* ]]; then
+        echo "  eisho-llvm:     $BIN_DIR/eisho/tools/v$EISHO_LAYOUT/eisho-llvm.dll"
+    else
+        echo "  eisho-llvm:     $BIN_DIR/eisho/tools/v$EISHO_LAYOUT/libeisho-llvm.so"
+    fi
     echo "  Layout:         $BIN_DIR (miryo/, maho/, shims/, eisho/)"
 fi
 

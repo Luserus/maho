@@ -1,4 +1,5 @@
 using Std.Runtime;
+using Std.System;
 
 namespace Std.Memory;
 
@@ -7,7 +8,7 @@ namespace Std.Memory;
 // Over-aligned requests use posix_memalign on POSIX and _aligned_* on Windows.
 public struct MallocAllocator : Constructor<>, Allocator
 {
-    func Constructor.Init(this mut&) -> () { }
+    func Constructor.Init(this out&) -> () { }
 
     [Inline(InlineMode.Always)]
     public func Allocate(this&, size: NUInt, alignment: NUInt) -> Struct mut*

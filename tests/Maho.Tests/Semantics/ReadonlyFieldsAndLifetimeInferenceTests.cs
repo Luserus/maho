@@ -90,7 +90,7 @@ public sealed class ReadonlyFieldsAndLifetimeInferenceTests
                 public readonly inner: Inner;
                 public mutable: int32;
 
-                func Constructor.Init(this mut&, id: int32) -> ()
+                func Constructor.Init(this out&, id: int32) -> ()
                 {
                     this->id = id;
                     this->inner = new Inner { val = id };

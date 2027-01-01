@@ -57,6 +57,7 @@ public sealed partial class SemanticModel
         MemberAccessExpression? maSite = node as MemberAccessExpression;
         CallExpression? callSite = node as CallExpression;
         ConstructorCallExpression? ctorSite = node as ConstructorCallExpression;
+        ObjectCreationExpression? newSite = node as ObjectCreationExpression;
         IndexExpression? idxSite = node as IndexExpression;
         BinaryExpression? binSite = node as BinaryExpression;
         UnaryExpression? unarySite = node as UnaryExpression;
@@ -72,6 +73,9 @@ public sealed partial class SemanticModel
                 callSite = ce;
             if (ctorSite is null && anc is ConstructorCallExpression cce && !cce.Arguments.Any(a => IsNodeWithin(node, ancestors, a)))
                 ctorSite = cce;
+            if (newSite is null && anc is ObjectCreationExpression oce &&
+                node is Token nwt && nwt.Span.Start == oce.Keyword.Span.Start && nwt.Span.Length == oce.Keyword.Span.Length)
+                newSite = oce;
             if (idxSite is null && anc is IndexExpression ie && !IsNodeWithin(node, ancestors, ie.Expression) && !ie.Arguments.Any(a => IsNodeWithin(node, ancestors, a)))
                 idxSite = ie;
             if (binSite is null && anc is BinaryExpression be && !IsNodeWithin(node, ancestors, be.LeftExpression) && !IsNodeWithin(node, ancestors, be.RightExpression))
@@ -110,6 +114,8 @@ public sealed partial class SemanticModel
                 receiverType = wColTy;
             else if (colSite is not null && ExpressionTypes.TryGetValue(colSite, out var colTy))
                 receiverType = colTy;
+            else if (newSite is not null && ExpressionTypes.TryGetValue(newSite, out var newTy))
+                receiverType = newTy;
             else if (ctorSite is not null && ExpressionTypes.TryGetValue(ctorSite, out var ctorTy))
                 receiverType = ctorTy;
             else if (maSite?.Expression is not null && ExpressionTypes.TryGetValue(maSite.Expression, out var maRecvTy))
@@ -1500,16 +1506,16 @@ public sealed partial class SemanticModel
         return start < end ? text.ToString(new TextSpan(start, end - start)) : null;
     }
 
-    /// <summary> Resolves a qualified namespace path preceding a dot at <paramref name="dotOffset"/>. </summary>
-    private bool TryResolveNamespaceBefore(
+    /// <summary> Resolves a qualified namespace path preceding a dot at <paramref name="dotOffset"/> across all matching modules and populates completions. </summary>
+    private bool TryAddNamespaceCompletionsBefore(
         int dotOffset,
         Scope scope,
-        out ResolutionContext? targetModule,
-        out NamespaceTrieNode nsNode)
+        SymbolHandle? currentType,
+        ExtensionSymbol? currentExtension,
+        bool typesOnly,
+        List<CompletionItemInfo> results,
+        HashSet<string> seen)
     {
-        targetModule = null;
-        nsNode = null!;
-
         var chain = ReadQualifiedIdentifierChainBefore(dotOffset, out string? modQualifier);
         if (chain.Count == 0)
             return false;
@@ -1517,40 +1523,50 @@ public sealed partial class SemanticModel
         var context = Compilation.Context;
         if (modQualifier is not null)
         {
+            bool matched = false;
             foreach (var mod in ResolveCompletionModuleTargets(context, modQualifier))
             {
                 if (WalkNamespaceNode(mod.GlobalNamespace, chain) is { } found &&
                     ResolutionContext.HasOwnedSymbolsInSubtree(found, mod.ProjectId))
                 {
-                    targetModule = mod;
-                    nsNode = found;
-                    return true;
+                    AddNamespaceCompletions(mod, found, currentType, currentExtension, typesOnly, results, seen);
+                    matched = true;
                 }
             }
-            return false;
+            return matched;
         }
 
+        bool foundAny = false;
         foreach (var mod in GetAllSearchModules(context))
         {
-            if (WalkNamespaceNode(mod.GlobalNamespace, chain) is { } globalFound)
+            if (WalkNamespaceNode(mod.GlobalNamespace, chain) is { } globalFound &&
+                ResolutionContext.HasOwnedSymbolsInSubtree(globalFound, mod.ProjectId))
             {
-                targetModule = mod;
-                nsNode = globalFound;
-                return true;
+                AddNamespaceCompletions(mod, globalFound, currentType, currentExtension, typesOnly, results, seen);
+                foundAny = true;
             }
         }
 
-        foreach (var dir in GetActiveSearchNamespaces().Skip(1))
+        if (!foundAny)
         {
-            if (WalkNamespaceNode(dir, chain) is { } subFound)
+            var searchMods = GetAllSearchModules(context).ToList();
+            foreach (var dir in GetActiveSearchNamespaces().Skip(1))
             {
-                targetModule = context;
-                nsNode = subFound;
-                return true;
+                if (WalkNamespaceNode(dir, chain) is { } subFound)
+                {
+                    foreach (var mod in searchMods)
+                    {
+                        if (ResolutionContext.HasOwnedSymbolsInSubtree(subFound, mod.ProjectId))
+                        {
+                            AddNamespaceCompletions(mod, subFound, currentType, currentExtension, typesOnly, results, seen);
+                            foundAny = true;
+                        }
+                    }
+                }
             }
         }
 
-        return false;
+        return foundAny;
     }
 
     /// <summary> Walks down a <see cref="NamespaceTrieNode"/> along the specified segment names. </summary>

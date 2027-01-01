@@ -1706,11 +1706,87 @@ public sealed partial class ParserTests
         var (_, tripleDiags, _, _) = CompilerTestBed.Parse("func Main() -> () { let x = 0..10..2..1; }");
         Assert.NotEmpty(tripleDiags.Diagnostics);
 
-        var (_, inclusiveStepDiags, _, _) = CompilerTestBed.Parse("func Main() -> () { let x = 0..10..=2; }");
-        Assert.NotEmpty(inclusiveStepDiags.Diagnostics);
+        var (_, inclusiveStepDiags, _, inclusiveStepRoot) = CompilerTestBed.Parse("func Main() -> () { let x = 0..10..=2; }");
+        Assert.Empty(inclusiveStepDiags.Diagnostics);
+        var incStepFn = Assert.IsType<TopLevelFunctionDeclaration>(inclusiveStepRoot.Members[0]);
+        var incStepBody = Assert.IsType<FunctionBlockBody>(incStepFn.Function.Body);
+        var incStepRange = GetRange(incStepBody, 0);
+        Assert.True(incStepRange.HasStep);
+        Assert.True(incStepRange.IsChecked);
+        Assert.False(incStepRange.IsInclusive);
 
         var (_, quadDotDiags, _, _) = CompilerTestBed.Parse("func Main() -> () { let x = 0....2; }");
         Assert.NotEmpty(quadDotDiags.Diagnostics);
+    }
+
+    [Fact]
+    public void Parse_CheckedRanges_DisambiguatesFromEndAndBitwiseXor()
+    {
+        var (_, validDiags, _, root) = CompilerTestBed.Parse("""
+            func Main(a: int32, b: int32) -> ()
+            {
+                let r1 = 0..^;
+                let r2 = 0..=^;
+                let r3 = 0..^1;
+                let r4 = 0..=^2;
+                let r5 = 0..10..=2;
+                let r6 = 0..=10..=2;
+                let r7 = 0..10..a ^ b;
+                let r8 = 0..10..=a ^ b;
+            }
+            """);
+
+        Assert.Empty(validDiags.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+
+        static RangeExpression GetRange(FunctionBlockBody b, int index)
+        {
+            var decl = Assert.IsType<LocalVariableDeclarationStatement>(b.Locals[index]);
+            return Assert.IsType<RangeExpression>(decl.Declaration.Declarator.Initializer!.Initializer);
+        }
+
+        var r1 = GetRange(body, 0);
+        Assert.NotNull(r1.Start);
+        Assert.Null(r1.End);
+        Assert.False(r1.IsInclusive);
+        Assert.True(r1.IsChecked);
+
+        var r2 = GetRange(body, 1);
+        Assert.NotNull(r2.Start);
+        Assert.Null(r2.End);
+        Assert.True(r2.IsInclusive);
+        Assert.True(r2.IsChecked);
+
+        var r3 = GetRange(body, 2);
+        Assert.IsType<FromEndExpression>(r3.End);
+        Assert.False(r3.IsInclusive);
+        Assert.False(r3.IsChecked);
+
+        var r4 = GetRange(body, 3);
+        Assert.IsType<FromEndExpression>(r4.End);
+        Assert.True(r4.IsInclusive);
+        Assert.False(r4.IsChecked);
+
+        var r5 = GetRange(body, 4);
+        Assert.True(r5.HasStep);
+        Assert.False(r5.IsInclusive);
+        Assert.True(r5.IsChecked);
+
+        var r6 = GetRange(body, 5);
+        Assert.True(r6.HasStep);
+        Assert.True(r6.IsInclusive);
+        Assert.True(r6.IsChecked);
+
+        var r7 = GetRange(body, 6);
+        Assert.True(r7.HasStep);
+        Assert.False(r7.IsChecked);
+        Assert.IsType<BinaryExpression>(r7.Step);
+
+        var r8 = GetRange(body, 7);
+        Assert.True(r8.HasStep);
+        Assert.True(r8.IsChecked);
+        Assert.IsType<BinaryExpression>(r8.Step);
     }
 
     [Fact]

@@ -1,20 +1,32 @@
 using Std.Runtime;
+using Std.System;
 using Std.Collections;
 using Std.Text;
 
 namespace Std.IO;
 
 // Buffered wrapper around any Reader with a configurable heap-backed byte buffer (default 8 KiB).
-public struct BufferedReader<R> : Reader where R : Reader
+public struct BufferedReader<R> : Constructor<R>, Reader where R : Reader
 {
     internal inner: R;
     internal buf: List<UInt8>;
     internal pos: NUInt;
     internal filled: NUInt;
 
-    public func New(inner: R) -> BufferedReader<R>
+    func Constructor.Init(this out&, inner: R) -> ()
     {
-        return BufferedReader<R>.WithCapacity(inner, 8192);
+        let cap: NUInt = 8192;
+        let mut buf: List<UInt8> = List<UInt8>.WithCapacity(cap);
+        let mut i: NUInt = 0;
+        while (i < cap)
+        {
+            buf.Add(0);
+            i = i + 1;
+        }
+        this.inner = inner;
+        this.buf = buf;
+        this.pos = 0;
+        this.filled = 0;
     }
 
     public func WithCapacity(inner: R, capacity: NUInt) -> BufferedReader<R>

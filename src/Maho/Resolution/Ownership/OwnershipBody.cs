@@ -19,6 +19,7 @@ internal sealed class OwnershipBody
     public List<OwnershipBlock> Blocks { get; } = [];
     public Dictionary<Symbol, TypeRef> PlaceTypes => placeTypes;
     public Dictionary<Symbol, List<(Place Referent, BorrowKind Kind)>> ReferentMap { get; } = [];
+    public HashSet<Symbol> OutParameters { get; } = [];
 
     private readonly Dictionary<Symbol, TypeRef> placeTypes = [];
 
@@ -73,7 +74,8 @@ internal readonly record struct OwnershipStatement(
     Symbol? LoanOwner = null,
     bool Conditional = false,
     SyntaxNode? Origin = null,
-    bool IsReturnUse = false);
+    bool IsReturnUse = false,
+    bool RequiresInitProof = false);
 
 /// <summary>Control transfer for a lowered ownership block.</summary>
 internal sealed class OwnershipTerminator

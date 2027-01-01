@@ -1,0 +1,57 @@
+using Std.Runtime;
+using Std.System;
+
+namespace Std.Sync;
+
+// Lock-free counting semaphore controlling concurrent access to a fixed pool of permits.
+public struct Semaphore : Constructor<Int64>
+{
+    internal permits: AtomicInt64;
+
+    func Constructor.Init(this out&, initialPermits: Int64) -> ()
+    {
+        let clamped: Int64 = if (initialPermits < 0) { 0 } else { initialPermits };
+        this.permits = new AtomicInt64(clamped);
+    }
+
+    [MustUse("returns current available permit count")]
+    public func Available(this&) -> Int64
+    {
+        let p: Int64 = this->permits.Load(MemoryOrder.Acquire);
+        return if (p < 0) { 0 } else { p };
+    }
+
+    public func TryAcquire(this mut&) -> Bool
+    {
+        let mut cur: Int64 = this->permits.Load(MemoryOrder.Acquire);
+        while (cur > 0)
+        {
+            if (this->permits.CompareExchange(&mut cur, cur - 1, MemoryOrder.AcqRel, MemoryOrder.Relaxed))
+                return true;
+            cur = this->permits.Load(MemoryOrder.Acquire);
+        }
+        return false;
+    }
+
+    public func Acquire(this mut&) -> ()
+    {
+        let mut backoff: SpinWait = new SpinWait();
+        while (!this->TryAcquire())
+        {
+            backoff.SpinOnce();
+        }
+    }
+
+    public func Release(this mut&) -> ()
+    {
+        let _prev: Int64 = this->permits.FetchAdd(1, MemoryOrder.Release);
+    }
+
+    public func ReleaseMany(this mut&, count: Int64) -> ()
+    {
+        if (count > 0)
+        {
+            let _prev: Int64 = this->permits.FetchAdd(count, MemoryOrder.Release);
+        }
+    }
+}

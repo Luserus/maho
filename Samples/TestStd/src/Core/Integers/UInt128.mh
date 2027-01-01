@@ -564,7 +564,7 @@ public struct UInt128 : UnsignedInteger, Addition<UInt128, UInt128>,
     [IntrinsicFunction("UInt128.Cast<Float128>()")]
     func ExplicitCast.Cast(this&) -> Float128;
 
-    func Comparable.Compare(this&, other: UInt128&) -> Ordering
+    public func Compare(this&, other: UInt128&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

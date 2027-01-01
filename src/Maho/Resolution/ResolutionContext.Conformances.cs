@@ -1024,7 +1024,7 @@ internal sealed partial class ResolutionContext
 
         return unwrapped.SpecialType switch
         {
-            ReferenceSemanticType r when DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH) => UnwrapAlias(refH),
+            ReferenceSemanticType r when DiscoveredIntrinsics.TryGet(r.IsOut ? KnownIntrinsics.OutReference : (r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference), out var refH) => UnwrapAlias(refH),
             PointerSemanticType p when DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out var ptrH) => UnwrapAlias(ptrH),
             FunctionSemanticType f when DiscoveredIntrinsics.TryGet(f.IsMethod ? KnownIntrinsics.Method : KnownIntrinsics.Function, out var fnH) => UnwrapAlias(fnH),
             OptionalSemanticType when DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out var optH) => UnwrapAlias(optH),
@@ -1044,9 +1044,9 @@ internal sealed partial class ResolutionContext
         t = UnwrapConcreteTarget(t);
 
         if (t.SpecialType is ReferenceSemanticType r &&
-            DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out var refH))
+            DiscoveredIntrinsics.TryGet(r.IsOut ? KnownIntrinsics.OutReference : (r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference), out var refH))
         {
-            string name = r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+            string name = r.IsOut ? KnownIntrinsics.OutReference : (r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
             return TypeRef.Generic(UnwrapAlias(refH), name, [NormalizeTargetTypeForConformance(r.ElementType)]);
         }
 
@@ -1316,6 +1316,18 @@ internal sealed partial class ResolutionContext
 
             if (DeclarationResolutionPass.TrySatisfiesTransferHierarchyConstraint(this, argType, cH, out bool trSatisfied))
                 return new(trSatisfied ? GenericConstraintCheckStatus.Satisfied : GenericConstraintCheckStatus.Unsatisfied);
+
+            if (argType.SpecialType is OpaqueSemanticType opArg)
+            {
+                if (effectiveConstraint.IsAssignableFrom(opArg.TargetTrait, this))
+                    return new(GenericConstraintCheckStatus.Satisfied);
+                if (DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Struct, out var structReqH) &&
+                    UnwrapAlias(cH) == structReqH &&
+                    !DeclarationResolutionPass.IsManagedType(this, opArg.TargetTrait))
+                {
+                    return new(GenericConstraintCheckStatus.Satisfied);
+                }
+            }
         }
 
         var lookup = ResolveTraitConformance(argType, effectiveConstraint, explicitModuleQualifier: null, scope, containingFunction);

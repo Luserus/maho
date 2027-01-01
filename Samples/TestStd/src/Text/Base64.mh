@@ -32,6 +32,7 @@ func Base64DecodeChar(b: UInt8) -> Optional<UInt8>
 }
 
 /// <summary>Standard RFC 4648 Base64 encoding and decoding.</summary>
+[MustUse("returns encoded base64 string")]
 public func Encode(bytes: UInt8[]&) -> String
 {
     let len: NUInt = bytes->Length;
@@ -57,6 +58,7 @@ public func Encode(bytes: UInt8[]&) -> String
     return out;
 }
 
+[MustUse("returns decoded bytes or parse error")]
 public func Decode(text: Str&) -> Result<List<UInt8>, ParseError>
 {
     let bytes: UInt8[]& = text as UInt8[]&;

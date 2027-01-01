@@ -82,7 +82,7 @@ public sealed partial class MacroTests
         public unsealed noninherit trait Constructor<TParams...>
         {
             [OperatorFunction("Constructor")]
-            func Init(this mut&, params: TParams...) -> ();
+            func Init(this out&, params: TParams...) -> ();
         }
 
         public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
@@ -91,7 +91,7 @@ public sealed partial class MacroTests
             func New.New() -> T;
 
             [IntrinsicFunction("Struct.DefaultInit()")]
-            func Constructor.Init(this mut&) -> ();
+            func Constructor.Init(this out&) -> ();
         }
 
         public trait Callable<TReturn, TParams...>

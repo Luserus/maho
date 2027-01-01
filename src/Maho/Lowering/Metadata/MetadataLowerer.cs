@@ -96,15 +96,24 @@ internal sealed class MetadataLowerer
         {
             var f = res.FunctionSymbols[i];
             var h = res.MakeHandle(TableId.FuncDef, i);
-            if (f.IsMethod)
+            if (f.Parent?.Kind == SymbolKind.Extension)
+                extMethods.Add((h, f));
+            else if (f.IsMethod)
                 memberMethods.Add((h, f));
             else if (f.IsLocal)
                 localFuncs.Add((h, f));
             else
                 freeFuncs.Add((h, f));
         }
+        var typeOrder = new Dictionary<SymbolHandle, int>(allTypes.Count);
+        for (int i = 0; i < allTypes.Count; i++)
+            typeOrder[allTypes[i].Handle] = i;
+
         freeFuncs = freeFuncs.OrderBy(x => GetNsRow(x.Symbol.ContainingNamespace)).ToList();
-        memberMethods = memberMethods.OrderBy(x => x.Symbol.Parent?.RowIndex ?? 0).ToList();
+        memberMethods = memberMethods
+            .OrderBy(x => x.Symbol.Parent is { } mp && typeOrder.TryGetValue(mp, out int ord) ? ord : int.MaxValue)
+            .ToList();
+        extMethods = extMethods.OrderBy(x => x.Symbol.Parent?.RowIndex ?? 0).ToList();
         localFuncs = localFuncs.OrderBy(x => x.Symbol.Parent?.RowIndex ?? 0).ToList();
 
         var allFuncs = new List<(SymbolHandle Handle, FunctionSymbol Symbol)>(freeFuncs.Count + memberMethods.Count + extMethods.Count + localFuncs.Count);
@@ -534,6 +543,8 @@ internal sealed class MetadataLowerer
         var pendingGenNextMethods = new List<(MetaToken SmTypeTok, int SpecIndex)>();
         var pendingGenConformances = new List<(MetaToken SmTypeTok, MetaToken NextFuncTok, SymbolHandle IterTraitHandle, SymbolHandle IterNextMethodHandle, TypeRef IterTraitType, IReadOnlyList<SymbolHandle> GenericParams, EishoCodec.Accessibility Accessibility)>();
         var pendingGenDropConformances = new List<(MetaToken SmTypeTok, MetaToken DropFuncTok, IReadOnlyList<SymbolHandle> GenericParams, EishoCodec.Accessibility Accessibility)>();
+        var pendingAsyncSpecs = new List<(SymbolHandle CallableHandle, MetaToken FuncTok, MetaToken SmTypeTok, uint StateFieldIdx, List<(uint Slot, uint FieldIdx, TypeRef Type, bool IsParam, uint InitFlagFieldIdx)> Hoisted, List<(Expression Syntax, uint FieldIdx, uint InitFlagFieldIdx, TypeRef ReceiverType, bool IsForAwait)> SubFutures, TypeRef OutputType, TypeRef PollEnumType, TypeRef ContextType, SymbolHandle FutureTraitHandle, SymbolHandle PollMethodHandle, TypeRef FutureTraitType, IReadOnlyList<SymbolHandle> GenericParams, bool NeedsDrop)>();
+        var pendingAsyncPollMethods = new List<(MetaToken SmTypeTok, int SpecIndex)>();
         foreach (var (fh, fn) in allFuncs)
         {
             var syntax = fn.Syntax;
@@ -638,6 +649,164 @@ internal sealed class MetadataLowerer
             int specIdx = pendingGenSpecs.Count;
             pendingGenSpecs.Add((fh, fnTok, smTypeTok, stateFieldIdx, hoisted, itemType, MetaToken.Null, iterTraitH, iterNextH, iterTraitType, combinedGps, genNeedsDrop));
             pendingGenNextMethods.Add((smTypeTok, specIdx));
+            ctx.PendingStateMachineTypes[fh] = (smTypeTok, combinedGps);
+        }
+
+        // Synthesize state-machine structs for `async func` callables implementing Future<TOutput>.
+        foreach (var (fh, fn) in allFuncs)
+        {
+            if (!fn.Flags.HasFlag(FunctionFlags.Async) || fn.Syntax is not { Body: not FunctionEmptyBody } asyncSyntax)
+                continue;
+            if (IL.GeneratorLowerer.ContainsYield(asyncSyntax.Body))
+                continue;
+            if (!IL.AsyncLowerer.TryExtractAsyncFutureContract(
+                    res,
+                    fn,
+                    out var outputType,
+                    out var futTraitH,
+                    out var futPollH,
+                    out var futTraitType,
+                    out var pollEnumType,
+                    out var cxType))
+            {
+                continue;
+            }
+
+            var awaitSites = IL.AsyncLowerer.CollectAwaitSites(asyncSyntax.Body);
+            bool allSubFuturesResolved = true;
+            var subFutureSites = new List<(Expression Syntax, TypeRef ReceiverType, bool IsForAwait)>(awaitSites.Count);
+            foreach (var (siteExpr, isForAwait) in awaitSites)
+            {
+                var rawRecv = siteExpr switch
+                {
+                    AwaitExpression aw => res.GetExpressionType(aw.Operand) ?? TypeRef.Unresolved,
+                    ForExpression fe => res.GetExpressionType(fe.Collection) ?? TypeRef.Unresolved,
+                    _ => TypeRef.Unresolved
+                };
+                while (rawRecv.SpecialType is AliasSemanticType or ReferenceSemanticType)
+                    rawRecv = rawRecv.SpecialType is AliasSemanticType al ? al.TargetType : ((ReferenceSemanticType)rawRecv.SpecialType!).ElementType;
+                if (!rawRecv.IsResolved)
+                {
+                    allSubFuturesResolved = false;
+                    break;
+                }
+                subFutureSites.Add((siteExpr, rawRecv, isForAwait));
+            }
+            if (!allSubFuturesResolved)
+                continue;
+
+            var fnTok = ctx.SymbolTokens[fh];
+            var i32Ref = res.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Int32, out var ai32H) ? TypeRef.Resolved(ai32H) : TypeRef.Unresolved;
+
+            var combinedGps = new List<SymbolHandle>();
+            if (fn.Parent is { } aParent && res.GetTypeSymbol(aParent) is { GenericParameters.Count: > 0 } aParentTs)
+                combinedGps.AddRange(aParentTs.GenericParameters);
+            if (fn.GenericParameters.Count > 0)
+                combinedGps.AddRange(fn.GenericParameters);
+
+            uint smGpStart = (uint)b.GenericParamDefs.Count;
+            if (combinedGps.Count > 0)
+            {
+                var savedGp = new Dictionary<SymbolHandle, (bool HadIdx, uint OldIdx, bool HadTok, MetaToken OldTok)>();
+                foreach (var gh in combinedGps)
+                {
+                    savedGp[gh] = (
+                        ctx.GenericParamIndices.TryGetValue(gh, out uint oldIdx),
+                        oldIdx,
+                        ctx.SymbolTokens.TryGetValue(gh, out var oldTok),
+                        oldTok);
+                }
+                try
+                {
+                    smGpStart = EmitGenericParams(combinedGps, isMethod: false);
+                }
+                finally
+                {
+                    foreach (var (gh, (hadIdx, oldIdx, hadTok, oldTok)) in savedGp)
+                    {
+                        if (hadIdx) ctx.GenericParamIndices[gh] = oldIdx;
+                        else ctx.GenericParamIndices.Remove(gh);
+                        if (hadTok) ctx.SymbolTokens[gh] = oldTok;
+                        else ctx.SymbolTokens.Remove(gh);
+                    }
+                }
+            }
+
+            uint firstField = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+            var smFlags = combinedGps.Count > 0 ? EishoCodec.TypeFlags.IsGenericDef : EishoCodec.TypeFlags.None;
+            var smTypeTok = b.TypeDefs.Add(new TypeDefRow
+            {
+                NameStr = b.Strings.Add($"{fn.Name.Text}$AsyncStateMachine"),
+                Owner = MetaToken.Make(TableId.Namespace, 0),
+                PackedFlags = TypeDefRow.Pack(smFlags, EishoCodec.TypeKind.Struct),
+                FirstGenericParam = smGpStart,
+                FirstField = firstField,
+                FirstMethod = methodCursor,
+                FirstVariant = (uint)b.VariantDefs.Count
+            });
+
+            uint stateFieldIdx = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+            pendingGenFields.Add(("__state", i32Ref, true, combinedGps.Count > 0 ? combinedGps : null));
+
+            var hoisted = new List<(uint Slot, uint FieldIdx, TypeRef Type, bool IsParam, uint InitFlagFieldIdx)>();
+            bool asyncNeedsDrop = IL.AsyncLowerer.ContainsTryFinallyAwait(asyncSyntax.Body);
+            bool AsyncFieldMayNeedDrop(TypeRef fType) =>
+                fType.IsResolved &&
+                (genClassifier.RequiresDrop(fType) || (combinedGps.Count > 0 && fType.Handle is { Kind: SymbolKind.GenericParameter }));
+
+            var fnParams = fn.Parameters;
+            var fnLocals = fn.LocalVariables;
+            for (int pi = 0; pi < fnParams.Count; pi++)
+            {
+                if (res.GetParameterSymbol(fnParams[pi]) is { } ps)
+                {
+                    uint fIdx = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+                    pendingGenFields.Add(($"__p{pi}_{ps.Name.Text}", ps.Type, false, combinedGps.Count > 0 ? combinedGps : null));
+                    uint initIdx = EishoFormat.NoneIndex;
+                    if (AsyncFieldMayNeedDrop(ps.Type) && boolRef.IsResolved)
+                    {
+                        initIdx = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+                        pendingGenFields.Add(($"__init_p{pi}_{ps.Name.Text}", boolRef, false, null));
+                        asyncNeedsDrop = true;
+                    }
+                    hoisted.Add(((uint)pi, fIdx, ps.Type, true, initIdx));
+                }
+            }
+            for (int li = 0; li < fnLocals.Count; li++)
+            {
+                var ls = fnLocals[li];
+                uint fIdx = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+                pendingGenFields.Add(($"__l{li}_{ls.Name.Text}", ls.Type, false, combinedGps.Count > 0 ? combinedGps : null));
+                uint initIdx = EishoFormat.NoneIndex;
+                if (AsyncFieldMayNeedDrop(ls.Type) && boolRef.IsResolved)
+                {
+                    initIdx = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+                    pendingGenFields.Add(($"__init_l{li}_{ls.Name.Text}", boolRef, false, null));
+                    asyncNeedsDrop = true;
+                }
+                hoisted.Add(((uint)(fnParams.Count + li), fIdx, ls.Type, false, initIdx));
+            }
+
+            var subFutures = new List<(Expression Syntax, uint FieldIdx, uint InitFlagFieldIdx, TypeRef ReceiverType, bool IsForAwait)>(subFutureSites.Count);
+            for (int si = 0; si < subFutureSites.Count; si++)
+            {
+                var (siteExpr, recvType, isForAwait) = subFutureSites[si];
+                uint sfIdx = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+                pendingGenFields.Add((isForAwait ? $"__stream{si}" : $"__await{si}", recvType, false, combinedGps.Count > 0 ? combinedGps : null));
+                uint sfInitIdx = EishoFormat.NoneIndex;
+                if (AsyncFieldMayNeedDrop(recvType) && boolRef.IsResolved)
+                {
+                    sfInitIdx = (uint)(fieldDefsPending.Count + pendingGenFields.Count);
+                    pendingGenFields.Add(($"__init_await{si}", boolRef, false, null));
+                    asyncNeedsDrop = true;
+                }
+                subFutures.Add((siteExpr, sfIdx, sfInitIdx, recvType, isForAwait));
+            }
+
+            int aSpecIdx = pendingAsyncSpecs.Count;
+            pendingAsyncSpecs.Add((fh, fnTok, smTypeTok, stateFieldIdx, hoisted, subFutures, outputType, pollEnumType, cxType, futTraitH, futPollH, futTraitType, combinedGps, asyncNeedsDrop));
+            pendingAsyncPollMethods.Add((smTypeTok, aSpecIdx));
+            ctx.PendingStateMachineTypes[fh] = (smTypeTok, combinedGps);
         }
 
         uint typeGpEnd = (uint)b.GenericParamDefs.Count;
@@ -1190,7 +1359,200 @@ internal sealed class MetadataLowerer
                 DropFuncToken: dropFuncTok);
         }
 
-        if (pendingGenNextMethods.Count > 0)
+        foreach (var (smTypeTok, specIdx) in pendingAsyncPollMethods)
+        {
+            var spec = pendingAsyncSpecs[specIdx];
+            var smGps = spec.GenericParams;
+            bool isSmGeneric = smGps.Count > 0;
+            void WriteAsyncSmType(TypeSignatureEncoder e)
+            {
+                if (!isSmGeneric)
+                {
+                    e.Nominal(smTypeTok);
+                    return;
+                }
+                var args = new Action<TypeSignatureEncoder>[smGps.Count];
+                for (int gi = 0; gi < smGps.Count; gi++)
+                {
+                    uint gIndex = (uint)gi;
+                    args[gi] = ae => ae.TypeVar(gIndex);
+                }
+                e.Generic(smTypeTok, args);
+            }
+
+            MetaToken pollFuncTok;
+            MetaToken dropFuncTok = MetaToken.Null;
+            var savedGp = isSmGeneric ? new Dictionary<SymbolHandle, (bool Had, uint Old)>() : null;
+            if (savedGp is not null)
+            {
+                for (int gi = 0; gi < smGps.Count; gi++)
+                {
+                    var gh = smGps[gi];
+                    savedGp[gh] = (ctx.GenericParamIndices.TryGetValue(gh, out uint old), old);
+                    ctx.GenericParamIndices[gh] = (uint)gi;
+                }
+            }
+            try
+            {
+                uint pollFirstParam = (uint)b.ParamDefs.Count;
+                b.ParamDefs.Add(new ParamDefRow
+                {
+                    NameStr = b.Strings.Add("this"),
+                    Flags = VarFlags.None,
+                    TypeBlob = b.Blobs.Add(new TypeSignatureEncoder().Reference(isMutable: true, EishoCodec.LifetimeKind.None, 0, WriteAsyncSmType).ToBytes())
+                });
+                b.ParamDefs.Add(new ParamDefRow
+                {
+                    NameStr = b.Strings.Add("cx"),
+                    Flags = VarFlags.None,
+                    TypeBlob = b.Blobs.Add(new TypeSignatureEncoder().Reference(isMutable: true, EishoCodec.LifetimeKind.None, 0, e => WriteType(ctx, e, spec.ContextType, isMethod: false)).ToBytes())
+                });
+                var pollSigEnc = new TypeSignatureEncoder();
+                pollSigEnc.Function(
+                    CallingConventionKind.Default,
+                    [
+                        e => e.Reference(isMutable: true, EishoCodec.LifetimeKind.None, 0, WriteAsyncSmType),
+                        e => e.Reference(isMutable: true, EishoCodec.LifetimeKind.None, 0, ce => WriteType(ctx, ce, spec.ContextType, isMethod: false))
+                    ],
+                    r => WriteType(ctx, r, spec.PollEnumType, isMethod: false));
+                pollFuncTok = b.FuncDefs.Add(new FuncDefRow
+                {
+                    NameStr = b.Strings.Add("Poll"),
+                    Owner = smTypeTok,
+                    PackedFlags = FuncDefRow.Pack(EishoCodec.FuncFlags.HasBody, SpecialFunctionKind.None, CallingConventionKind.Default, 0),
+                    SignatureBlob = b.Blobs.Add(pollSigEnc.ToBytes()),
+                    FirstGenericParam = (uint)b.GenericParamDefs.Count,
+                    FirstParam = pollFirstParam,
+                    BodyRow = EishoFormat.NoneIndex
+                });
+                if (spec.NeedsDrop)
+                {
+                    uint dropFirstParam = (uint)b.ParamDefs.Count;
+                    b.ParamDefs.Add(new ParamDefRow
+                    {
+                        NameStr = b.Strings.Add("this"),
+                        Flags = VarFlags.None,
+                        TypeBlob = b.Blobs.Add(new TypeSignatureEncoder().Reference(isMutable: true, EishoCodec.LifetimeKind.None, 0, WriteAsyncSmType).ToBytes())
+                    });
+                    var dropSigEnc = new TypeSignatureEncoder();
+                    dropSigEnc.Function(
+                        CallingConventionKind.Default,
+                        [e => e.Reference(isMutable: true, EishoCodec.LifetimeKind.None, 0, WriteAsyncSmType)],
+                        r => WriteType(ctx, r, TypeRef.EmptyTuple, isMethod: false));
+                    dropFuncTok = b.FuncDefs.Add(new FuncDefRow
+                    {
+                        NameStr = b.Strings.Add("Drop"),
+                        Owner = smTypeTok,
+                        PackedFlags = FuncDefRow.Pack(EishoCodec.FuncFlags.HasBody, SpecialFunctionKind.None, CallingConventionKind.Default, 0),
+                        SignatureBlob = b.Blobs.Add(dropSigEnc.ToBytes()),
+                        FirstGenericParam = (uint)b.GenericParamDefs.Count,
+                        FirstParam = dropFirstParam,
+                        BodyRow = EishoFormat.NoneIndex
+                    });
+                }
+            }
+            finally
+            {
+                if (savedGp is not null)
+                {
+                    foreach (var (gh, (had, old)) in savedGp)
+                    {
+                        if (had) ctx.GenericParamIndices[gh] = old;
+                        else ctx.GenericParamIndices.Remove(gh);
+                    }
+                }
+            }
+
+            var smRow = b.TypeDefs[(int)smTypeTok.Row];
+            smRow.FirstMethod = pollFuncTok.Row;
+            b.TypeDefs[(int)smTypeTok.Row] = smRow;
+
+            var hoistedToks = new List<(uint Slot, MetaToken FieldToken, TypeRef Type, bool IsParam, MetaToken InitFlagFieldToken)>(spec.Hoisted.Count);
+            foreach (var (slot, fIdx, fType, isParam, initIdx) in spec.Hoisted)
+                hoistedToks.Add((slot, MetaToken.Make(TableId.FieldDef, fIdx), fType, isParam, initIdx == EishoFormat.NoneIndex ? MetaToken.Null : MetaToken.Make(TableId.FieldDef, initIdx)));
+
+            var subFutureToks = new List<IL.AsyncSubFutureInfo>(spec.SubFutures.Count);
+            foreach (var (siteExpr, sfIdx, sfInitIdx, recvType, isForAwait) in spec.SubFutures)
+            {
+                subFutureToks.Add(new IL.AsyncSubFutureInfo(
+                    siteExpr,
+                    MetaToken.Make(TableId.FieldDef, sfIdx),
+                    sfInitIdx == EishoFormat.NoneIndex ? MetaToken.Null : MetaToken.Make(TableId.FieldDef, sfInitIdx),
+                    recvType,
+                    isForAwait));
+            }
+
+            // Patch the async factory FuncDef return signature to its concrete (or generic) state-machine struct.
+            int asyncRowIdx = (int)spec.FuncTok.Row;
+            if (asyncRowIdx >= 0 && asyncRowIdx < b.FuncDefs.Count)
+            {
+                var asyncFnRow = b.FuncDefs[asyncRowIdx];
+                var asyncParamHandles = res.GetFunctionSymbol(spec.CallableHandle) is { } afn ? afn.Parameters : [];
+                var asyncParamEncs = new Action<TypeSignatureEncoder>[asyncParamHandles.Count];
+                for (int pi = 0; pi < asyncParamHandles.Count; pi++)
+                {
+                    var pType = res.GetParameterSymbol(asyncParamHandles[pi])?.Type ?? TypeRef.Unresolved;
+                    asyncParamEncs[pi] = e => WriteType(ctx, e, pType, isMethod: isSmGeneric);
+                }
+                var asyncSigEnc = new TypeSignatureEncoder();
+                asyncSigEnc.Function(CallingConventionKind.Default, asyncParamEncs, r =>
+                {
+                    if (!isSmGeneric)
+                    {
+                        r.Nominal(smTypeTok);
+                        return;
+                    }
+                    var args = new Action<TypeSignatureEncoder>[smGps.Count];
+                    for (int gi = 0; gi < smGps.Count; gi++)
+                    {
+                        var gh = smGps[gi];
+                        uint gIndex = ctx.GenericParamIndices.TryGetValue(gh, out uint mapped) ? mapped : (uint)gi;
+                        args[gi] = ae => ae.MethodVar(gIndex);
+                    }
+                    r.Generic(smTypeTok, args);
+                });
+                asyncFnRow.SignatureBlob = b.Blobs.Add(asyncSigEnc.ToBytes());
+                b.FuncDefs[asyncRowIdx] = asyncFnRow;
+            }
+
+            if (spec.FutureTraitHandle != default && spec.PollMethodHandle != default && spec.FutureTraitType.IsResolved)
+            {
+                var acc = res.GetFunctionSymbol(spec.CallableHandle) is { } afn
+                    ? AccessibilityExtensions.FromFunctionFlags(afn.Flags, isTopLevel: afn.IsFreeFunction)
+                    : Accessibility.Public;
+                pendingGenConformances.Add((smTypeTok, pollFuncTok, spec.FutureTraitHandle, spec.PollMethodHandle, spec.FutureTraitType, smGps, acc));
+                if (!dropFuncTok.IsNull)
+                    pendingGenDropConformances.Add((smTypeTok, dropFuncTok, smGps, acc));
+            }
+
+            IL.AsyncLowerer.TryResolvePollVariants(
+                ctx,
+                spec.PollEnumType,
+                out var readyVarTok,
+                out var pendingVarTok,
+                out long readyDisc,
+                out long pendingDisc);
+
+            ctx.AsyncStateMachines[spec.FuncTok] = new IL.AsyncLoweringInfo(
+                spec.CallableHandle,
+                smTypeTok,
+                MetaToken.Make(TableId.FieldDef, spec.StateFieldIdx),
+                pollFuncTok,
+                hoistedToks,
+                subFutureToks,
+                spec.OutputType,
+                spec.PollEnumType,
+                spec.ContextType,
+                readyVarTok,
+                pendingVarTok,
+                readyDisc,
+                pendingDisc,
+                IsOpenGeneric: isSmGeneric,
+                GenericParameters: isSmGeneric ? smGps : null,
+                DropFuncToken: dropFuncTok);
+        }
+
+        if (pendingGenNextMethods.Count > 0 || pendingAsyncPollMethods.Count > 0)
         {
             b.TypeDefs.SetSentinel(new TypeDefRow
             {
@@ -1199,6 +1561,46 @@ internal sealed class MetadataLowerer
                 FirstMethod = (uint)b.FuncDefs.Count,
                 FirstVariant = (uint)b.VariantDefs.Count
             });
+        }
+
+        // Emit synthetic static FuncDefs for captureless lambdas so AggFnPtr targets a real lowered body.
+        int lambdaIdx = 0;
+        for (int li = 0; li < res.ResolvedTree.ResolvedLambdas.Count; li++)
+        {
+            var entry = res.ResolvedTree.ResolvedLambdas[li];
+            if (res.ResolvedTree.TryGetLambdaCaptures(entry.Lambda, out var caps) && caps.Count > 0)
+                continue;
+            if (ctx.LambdaFuncTokens.ContainsKey(entry.Lambda))
+                continue;
+            var lamType = res.GetExpressionType(entry.Lambda);
+            if (lamType?.SpecialType is not FunctionSemanticType fnSem)
+                continue;
+
+            uint firstLamParam = (uint)b.ParamDefs.Count;
+            for (int pi = 0; pi < entry.Lambda.Parameters.Count && pi < fnSem.ParameterTypes.Count; pi++)
+            {
+                var lp = entry.Lambda.Parameters[pi];
+                string lpName = lp.Identifier is SimpleName lsn ? lsn.Name.Value : $"_p{pi}";
+                b.ParamDefs.Add(new ParamDefRow
+                {
+                    NameStr = b.Strings.Add(lpName),
+                    TypeBlob = EncodeType(ctx, fnSem.ParameterTypes[pi], isMethod: true),
+                    Flags = VarFlags.None
+                });
+            }
+
+            var lamFuncTok = b.FuncDefs.Add(new FuncDefRow
+            {
+                NameStr = b.Strings.Add($"$Lambda_{lambdaIdx++}"),
+                Owner = MetaToken.Make(TableId.Namespace, 0),
+                PackedFlags = FuncDefRow.Pack(EishoCodec.FuncFlags.Static | EishoCodec.FuncFlags.HasBody, SpecialFunctionKind.None, CallingConventionKind.Default, 0),
+                SignatureBlob = EncodeType(ctx, lamType.Value, isMethod: true),
+                FirstGenericParam = (uint)b.GenericParamDefs.Count,
+                FirstParam = firstLamParam,
+                BodyRow = EishoFormat.NoneIndex
+            });
+            ctx.LambdaFuncTokens[entry.Lambda] = lamFuncTok;
+            ctx.LoweredLambdas.Add((lamFuncTok, entry.Lambda, entry.Scope, fnSem.ReturnType, fnSem.ParameterTypes));
         }
 
         b.FuncDefs.SetSentinel(new FuncDefRow
@@ -1297,7 +1699,7 @@ internal sealed class MetadataLowerer
                 nonExtProps.Add((ph, p));
         }
         var orderedProps = new List<(SymbolHandle Handle, PropertySymbol Symbol)>(res.PropertySymbols.Count);
-        orderedProps.AddRange(nonExtProps.OrderBy(p => p.Symbol.Parent?.RowIndex ?? 0));
+        orderedProps.AddRange(nonExtProps.OrderBy(p => p.Symbol.Parent is { } pp && typeOrder.TryGetValue(pp, out int ord) ? ord : int.MaxValue));
         for (int ei = 0; ei < orderedExtensions.Count; ei++)
         {
             var eh = res.MakeHandle(TableId.ExtensionDef, ei);
@@ -2143,10 +2545,10 @@ internal sealed class MetadataLowerer
                     enc.Pointer(ptr.IsMutable, e => WriteType(ctx, e, ptr.ElementType, isMethod));
                     return;
                 case ReferenceSemanticType rf:
-                    enc.Reference(rf.IsMutable, rf.Lifetime.Kind, (uint)rf.Lifetime.ElidedSlot, e => WriteType(ctx, e, rf.ElementType, isMethod));
+                    enc.Reference(rf.IsMutable, rf.Lifetime.Kind, (uint)rf.Lifetime.ElidedSlot, e => WriteType(ctx, e, rf.ElementType, isMethod), isOut: rf.IsOut);
                     return;
                 case ManagedReferenceSemanticType mr:
-                    enc.ManagedReference(mr.IsMutable, e => WriteType(ctx, e, mr.ElementType, isMethod));
+                    enc.ManagedReference(mr.IsMutable, e => WriteType(ctx, e, mr.ElementType, isMethod), isOut: mr.IsOut);
                     return;
                 case SliceSemanticType sl:
                     enc.Slice(e => WriteType(ctx, e, sl.ElementType, isMethod));
@@ -2190,7 +2592,7 @@ internal sealed class MetadataLowerer
                         gen.TypeArguments.Select<TypeRef, Action<TypeSignatureEncoder>>(a => e => WriteType(ctx, e, a, isMethod)).ToList());
                     return;
                 case AliasSemanticType al:
-                    enc.StorageAlias(al.IsMutable, al.IsUnsafe, al.IsRValue, al.Lifetime.Kind, (uint)al.Lifetime.ElidedSlot, e => WriteType(ctx, e, al.TargetType, isMethod));
+                    enc.StorageAlias(al.IsMutable, al.IsUnsafe, al.IsRValue, al.Lifetime.Kind, (uint)al.Lifetime.ElidedSlot, e => WriteType(ctx, e, al.TargetType, isMethod), isOut: al.IsOut);
                     return;
                 case LifetimeSemanticType lt:
                     enc.LifetimeVar(lt.Lifetime.Kind, (uint)lt.Lifetime.ElidedSlot);
@@ -2231,6 +2633,43 @@ internal sealed class MetadataLowerer
                         else
                         {
                             enc.Nominal(genInfo.StateMachineTypeToken);
+                        }
+                    }
+                    else if (ctx.SymbolTokens.TryGetValue(op.OwnerCallable, out var asyncFnTok) &&
+                        ctx.AsyncStateMachines.TryGetValue(asyncFnTok, out var asyncInfo))
+                    {
+                        if (asyncInfo.IsOpenGeneric && asyncInfo.GenericParameters is { Count: > 0 } aParams)
+                        {
+                            var args = new Action<TypeSignatureEncoder>[aParams.Count];
+                            for (int gi = 0; gi < aParams.Count; gi++)
+                            {
+                                var gh = aParams[gi];
+                                uint idx = ctx.GenericParamIndices.TryGetValue(gh, out uint mapped) ? mapped : (uint)gi;
+                                args[gi] = isMethod ? ae => ae.MethodVar(idx) : ae => ae.TypeVar(idx);
+                            }
+                            enc.Generic(asyncInfo.StateMachineTypeToken, args);
+                        }
+                        else
+                        {
+                            enc.Nominal(asyncInfo.StateMachineTypeToken);
+                        }
+                    }
+                    else if (ctx.PendingStateMachineTypes.TryGetValue(op.OwnerCallable, out var pendingSm))
+                    {
+                        if (pendingSm.GenericParameters.Count > 0)
+                        {
+                            var args = new Action<TypeSignatureEncoder>[pendingSm.GenericParameters.Count];
+                            for (int gi = 0; gi < pendingSm.GenericParameters.Count; gi++)
+                            {
+                                var gh = pendingSm.GenericParameters[gi];
+                                uint idx = ctx.GenericParamIndices.TryGetValue(gh, out uint mapped) ? mapped : (uint)gi;
+                                args[gi] = isMethod ? ae => ae.MethodVar(idx) : ae => ae.TypeVar(idx);
+                            }
+                            enc.Generic(pendingSm.StateMachineTypeToken, args);
+                        }
+                        else
+                        {
+                            enc.Nominal(pendingSm.StateMachineTypeToken);
                         }
                     }
                     else if (ctx.Resolution.OpaqueReturnConcreteTypes.TryGetValue(op.OwnerCallable, out var conc))

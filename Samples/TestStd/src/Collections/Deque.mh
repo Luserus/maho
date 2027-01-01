@@ -123,7 +123,7 @@ public struct Deque<T, A = GlobalAllocator> : Destructor where T : Struct, Sized
 
 public extension<T, A> Deque<T, A> : Constructor<> where T : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->buf = EmptyMutSlice::<T>();
         this->head = 0;

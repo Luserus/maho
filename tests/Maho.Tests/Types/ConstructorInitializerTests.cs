@@ -55,6 +55,16 @@ public sealed class ConstructorInitializerTests
             func Arrow.Arrow(this&) -> T mut&;
         }
 
+        [IntrinsicType("OutReference")]
+        public struct OutReference<T> : Arrow<T out&> where T : ?Sized, !Managed
+        {
+            raw: nuint;
+            metadata: Metadata<T>;
+
+            [IntrinsicFunction("OutReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T out&;
+        }
+
         [IntrinsicType("Str")]
         public struct Str
         {
@@ -74,7 +84,7 @@ public sealed class ConstructorInitializerTests
         public unsealed noninherit trait Constructor<TParams...>
         {
             [OperatorFunction("Constructor")]
-            func Init(this mut&, params: TParams...) -> ();
+            func Init(this out&, params: TParams...) -> ();
         }
 
         public trait Callable<TReturn, TParams...>
@@ -134,7 +144,7 @@ public sealed class ConstructorInitializerTests
             public closed struct Base : Constructor<Int32>
             {
                 public x: Int32;
-                func Constructor.Init(this mut&, val: Int32) -> ()
+                func Constructor.Init(this out&, val: Int32) -> ()
                 {
                     this->x = val;
                 }
@@ -142,7 +152,7 @@ public sealed class ConstructorInitializerTests
 
             public struct Derived : Base, Constructor<Int32>
             {
-                func Constructor.Init(this mut&, v: Int32) -> () : Base(v)
+                func Constructor.Init(this out&, v: Int32) -> () : Base(v)
                 {
                 }
             }
@@ -160,7 +170,7 @@ public sealed class ConstructorInitializerTests
 
             public struct Derived : Constructor<>
             {
-                func Constructor.Init(this mut&) -> () : Other()
+                func Constructor.Init(this out&) -> () : Other()
                 {
                 }
             }
@@ -179,7 +189,7 @@ public sealed class ConstructorInitializerTests
 
             public struct Derived : Base, Constructor<>
             {
-                func Constructor.Init(this mut&) -> () : Base(), Base()
+                func Constructor.Init(this out&) -> () : Base(), Base()
                 {
                 }
             }
@@ -197,7 +207,7 @@ public sealed class ConstructorInitializerTests
             public closed struct Root : Constructor<Int32>
             {
                 public id: Int32;
-                func Constructor.Init(this mut&, i: Int32) -> ()
+                func Constructor.Init(this out&, i: Int32) -> ()
                 {
                     this->id = i;
                 }
@@ -208,7 +218,7 @@ public sealed class ConstructorInitializerTests
 
             public struct Derived : MiddleA, MiddleB, Constructor<>
             {
-                func Constructor.Init(this mut&) -> ()
+                func Constructor.Init(this out&) -> ()
                 {
                 }
             }
@@ -226,7 +236,7 @@ public sealed class ConstructorInitializerTests
             public closed struct Root : Constructor<Int32>
             {
                 public id: Int32;
-                func Constructor.Init(this mut&, i: Int32) -> ()
+                func Constructor.Init(this out&, i: Int32) -> ()
                 {
                     this->id = i;
                 }
@@ -237,7 +247,7 @@ public sealed class ConstructorInitializerTests
 
             public struct Derived : MiddleA, MiddleB, Constructor<Int32>
             {
-                func Constructor.Init(this mut&, i: Int32) -> () : Root(i)
+                func Constructor.Init(this out&, i: Int32) -> () : Root(i)
                 {
                 }
             }

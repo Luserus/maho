@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Reference")]
-public struct Reference<out T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<T*> where T : ?Sized, !Managed
+public struct Reference<out T> : Arrow<T&>, Deref<T&>, ExplicitCast<Struct*>, ExplicitCast<T*>, unsafe PureDeref where T : ?Sized, !Managed
 {
     address: NUInt;
     metadata: Metadata<T>;

@@ -43,5 +43,7 @@ internal enum BorrowKind : byte
     Shared,
     Mutable,
     /// <summary>Two-phase mutable borrow reservation: blocks mutation/mutable borrows while allowing shared reads until activation.</summary>
-    Reserved
+    Reserved,
+    /// <summary>Write-first out borrow: accepts uninitialized or initialized places (dropping live owning values before call) and guarantees initialization on normal return.</summary>
+    Out
 }

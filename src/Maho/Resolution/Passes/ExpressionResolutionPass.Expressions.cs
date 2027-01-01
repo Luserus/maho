@@ -80,6 +80,16 @@ internal sealed partial class ExpressionResolutionPass
                 result = ResolveUnary(unary, scope, containingFunction);
                 break;
 
+            case OutLetExpression outLet:
+                result = ResolveOutLet(outLet, scope, containingFunction);
+                break;
+
+            case NamedArgumentExpression namedArg:
+                if (expectedExpressionTypes.TryGetValue(namedArg, out var expNamedArg))
+                    expectedExpressionTypes[namedArg.Value] = expNamedArg;
+                result = ResolveExpression(namedArg.Value, scope, containingFunction);
+                break;
+
             case FromEndExpression fromEnd:
                 result = ResolveFromEnd(fromEnd, scope, containingFunction);
                 break;
@@ -2002,7 +2012,7 @@ internal sealed partial class ExpressionResolutionPass
             var unwrapped = TypeRef.UnwrapDyn(aliasParam.Type);
             if (unwrapped.SpecialType is ReferenceSemanticType refSem)
             {
-                var aliasType = TypeRef.Alias(refSem.ElementType, isMutable: refSem.IsMutable, lifetime: refSem.Lifetime, isRValue: aliasParam.IsRValueAlias);
+                var aliasType = TypeRef.Alias(refSem.ElementType, isMutable: refSem.IsMutable, lifetime: refSem.Lifetime, isRValue: aliasParam.IsRValueAlias, isOut: refSem.IsOut);
                 return isDyn ? TypeRef.Dyn(aliasType, isExplicitDyn: isExplicitDyn) : aliasType;
             }
         }
@@ -2235,7 +2245,13 @@ internal sealed partial class ExpressionResolutionPass
             var effStart = startType ?? endType ?? TypeRef.Error;
             var effEnd = endType ?? effStart;
             var effStep = stepType ?? effStart;
-            var stepKind = range.IsInclusive ? IntrinsicTypeKind.SteppingRangeInclusive : IntrinsicTypeKind.SteppingRange;
+            var stepKind = (range.IsInclusive, range.IsChecked) switch
+            {
+                (true, true) => IntrinsicTypeKind.CheckedSteppingRangeInclusive,
+                (false, true) => IntrinsicTypeKind.CheckedSteppingRange,
+                (true, false) => IntrinsicTypeKind.SteppingRangeInclusive,
+                (false, false) => IntrinsicTypeKind.SteppingRange
+            };
             if (context.DiscoveredIntrinsics.TryGet(stepKind, out var stepH))
                 return TypeRef.Generic(stepH, KnownIntrinsics.GetIntrinsicTypeName(stepKind), [effStart, effEnd, effStep]);
             return TypeRef.Error;
@@ -2251,8 +2267,14 @@ internal sealed partial class ExpressionResolutionPass
 
         if (startType is { } sf)
         {
-            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.RangeFrom, out var h))
-                return TypeRef.Generic(h, KnownIntrinsics.RangeFrom, [sf]);
+            var fromKind = (range.IsChecked, range.IsInclusive) switch
+            {
+                (true, true) => IntrinsicTypeKind.RangeFromCheckedInclusive,
+                (true, false) => IntrinsicTypeKind.RangeFromChecked,
+                _ => IntrinsicTypeKind.RangeFrom
+            };
+            if (context.DiscoveredIntrinsics.TryGet(fromKind, out var h))
+                return TypeRef.Generic(h, KnownIntrinsics.GetIntrinsicTypeName(fromKind), [sf]);
             return TypeRef.Error;
         }
 
@@ -2317,7 +2339,8 @@ internal sealed partial class ExpressionResolutionPass
     private bool TryGetRangeIntrinsicKind(TypeRef type, out IntrinsicTypeKind kind)
     {
         if (type.Handle is { } h && context.DiscoveredIntrinsics.TryGetKind(context.UnwrapAlias(h), out kind) &&
-            kind is IntrinsicTypeKind.Range or IntrinsicTypeKind.RangeInclusive or IntrinsicTypeKind.RangeFrom
+            kind is IntrinsicTypeKind.Range or IntrinsicTypeKind.RangeInclusive
+                or IntrinsicTypeKind.RangeFrom or IntrinsicTypeKind.RangeFromChecked or IntrinsicTypeKind.RangeFromCheckedInclusive
                 or IntrinsicTypeKind.RangeTo or IntrinsicTypeKind.RangeToInclusive or IntrinsicTypeKind.RangeFull)
         {
             return true;
@@ -2333,7 +2356,8 @@ internal sealed partial class ExpressionResolutionPass
         {
             var uh = context.UnwrapAlias(h);
             if (context.DiscoveredIntrinsics.TryGetKind(uh, out var kind) &&
-                kind is IntrinsicTypeKind.SteppingRange or IntrinsicTypeKind.SteppingRangeInclusive)
+                kind is IntrinsicTypeKind.SteppingRange or IntrinsicTypeKind.SteppingRangeInclusive
+                    or IntrinsicTypeKind.CheckedSteppingRange or IntrinsicTypeKind.CheckedSteppingRangeInclusive)
                 return true;
             if (context.GetTypeSymbol(uh) is { Name.Text: "SteppingRangeFrom" })
                 return true;
@@ -2374,11 +2398,15 @@ internal sealed partial class ExpressionResolutionPass
         requiredTraitH = context.UnwrapAlias(requiredTraitH);
 
         var unwrapped = TypeRef.UnwrapDyn(targetType);
-        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType)
+        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType or OpaqueSemanticType)
         {
-            unwrapped = unwrapped.SpecialType is AliasSemanticType al
-                ? al.TargetType
-                : ((ReferenceSemanticType)unwrapped.SpecialType!).ElementType;
+            unwrapped = unwrapped.SpecialType switch
+            {
+                AliasSemanticType al => al.TargetType,
+                ReferenceSemanticType rf => rf.ElementType,
+                OpaqueSemanticType op => op.TargetTrait,
+                _ => unwrapped
+            };
         }
 
         if (unwrapped.Handle is not { } rawH)

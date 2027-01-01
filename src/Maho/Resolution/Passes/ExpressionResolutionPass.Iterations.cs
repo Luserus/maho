@@ -58,7 +58,8 @@ internal sealed partial class ExpressionResolutionPass
                     }
                 }
             }
-            ResolveExpression(forExpr.Body, forScope, containingFunction);
+            var asyncBodyType = ResolveExpression(forExpr.Body, forScope, containingFunction);
+            CheckDiscardedMustUse(forExpr.Body, asyncBodyType);
             return voidType;
         }
 
@@ -348,7 +349,8 @@ internal sealed partial class ExpressionResolutionPass
         }
 
         // 4. Resolve the loop body
-        ResolveExpression(forExpr.Body, forScope, containingFunction);
+        var bodyType = ResolveExpression(forExpr.Body, forScope, containingFunction);
+        CheckDiscardedMustUse(forExpr.Body, bodyType);
 
         return voidType;
     }

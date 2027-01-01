@@ -1,24 +1,33 @@
 namespace Std.Text.Ascii;
 
 /// <summary>Zero-allocation ASCII byte classification and case conversion helpers.</summary>
+[MustUse("pure ASCII classification")]
 public func IsDigit(b: UInt8) -> Bool => b >= 48 && b <= 57;
 
+[MustUse("pure ASCII classification")]
 public func IsHexDigit(b: UInt8) -> Bool =>
     (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102);
 
+[MustUse("pure ASCII classification")]
 public func IsUpper(b: UInt8) -> Bool => b >= 65 && b <= 90;
 
+[MustUse("pure ASCII classification")]
 public func IsLower(b: UInt8) -> Bool => b >= 97 && b <= 122;
 
+[MustUse("pure ASCII classification")]
 public func IsAlpha(b: UInt8) -> Bool => IsUpper(b) || IsLower(b);
 
+[MustUse("pure ASCII classification")]
 public func IsAlphaNumeric(b: UInt8) -> Bool => IsAlpha(b) || IsDigit(b);
 
+[MustUse("pure ASCII classification")]
 public func IsWhitespace(b: UInt8) -> Bool =>
     b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
 
+[MustUse("returns lowercased ASCII byte")]
 public func ToLower(b: UInt8) -> UInt8 =>
     if (IsUpper(b)) { b + 32 } else { b };
 
+[MustUse("returns uppercased ASCII byte")]
 public func ToUpper(b: UInt8) -> UInt8 =>
     if (IsLower(b)) { b - 32 } else { b };

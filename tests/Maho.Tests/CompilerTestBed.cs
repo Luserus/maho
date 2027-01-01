@@ -378,6 +378,22 @@ internal static partial class CompilerTestBed
             func Arrow.Arrow(this&) -> T mut&;
         }
 
+        [IntrinsicType("OutReference")]
+        public struct OutReference<T> : Arrow<T out&>, Deref<T out&>, ExplicitCast<T mut*> where T : ?Sized, !Managed
+        {
+            public raw: nuint;
+            public metadata: Metadata<T>;
+
+            [IntrinsicFunction("OutReference.Deref()")]
+            func Deref.Deref(this&) -> T out&;
+
+            [IntrinsicFunction("OutReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T out&;
+
+            [IntrinsicFunction("OutReference.Cast<T mut*>()")]
+            unsafeonly func ExplicitCast.Cast(this&) -> T mut*;
+        }
+
         [IntrinsicType("ManagedReference")]
         public managed struct ManagedReference<T> : ManagedArrow<ref T>, ManagedDeref<ref T> where T : Object
         {
@@ -400,6 +416,12 @@ internal static partial class CompilerTestBed
 
             [IntrinsicFunction("MutableManagedReference.Arrow()")]
             func ManagedArrow.Arrow(ref this) -> ref mut T;
+        }
+
+        [IntrinsicType("ManagedOutReference")]
+        public managed struct ManagedOutReference<T> where T : Object
+        {
+            internal address: nuint;
         }
 
         public struct SliceIterator<T, D : int = 1> : Iterator<T>
@@ -488,7 +510,7 @@ internal static partial class CompilerTestBed
             func ManagedNew.New() -> T;
 
             [IntrinsicFunction("Class.DefaultInit()")]
-            func ManagedConstructor.Init(ref mut this) -> ();
+            func ManagedConstructor.Init(out this) -> ();
         }
 
         [IntrinsicType("Struct")]
@@ -509,7 +531,7 @@ internal static partial class CompilerTestBed
             func New.New() -> T;
 
             [IntrinsicFunction("Struct.DefaultInit()")]
-            func Constructor.Init(this mut&) -> ();
+            func Constructor.Init(this out&) -> ();
         }
 
         public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized
@@ -518,7 +540,7 @@ internal static partial class CompilerTestBed
             func ManagedNew.New() -> T;
 
             [IntrinsicFunction("Class.DefaultInit()")]
-            func ManagedConstructor.Init(ref mut this) -> ();
+            func ManagedConstructor.Init(out this) -> ();
         }
 
         [IntrinsicType("Enum")]
@@ -663,7 +685,7 @@ internal static partial class CompilerTestBed
 
         public extension<T> Box<T> : Constructor<T> where T : Sized
         {
-            func Constructor.Init(this mut&, value: T) -> ()
+            func Constructor.Init(this out&, value: T) -> ()
             {
                 let raw: T mut* = MutPointer::<T>.AllocUninit::<T>();
                 MutPointer::<T>.WriteUninit::<T>(raw, value);
@@ -696,7 +718,7 @@ internal static partial class CompilerTestBed
         public unsealed noninherit trait Constructor<TParams...>
         {
             [OperatorFunction("Constructor")]
-            func Init(this mut&, params: TParams...) -> ();
+            func Init(this out&, params: TParams...) -> ();
         }
 
         public unsealed noninherit managed trait ManagedNew<TArgs...>
@@ -708,7 +730,7 @@ internal static partial class CompilerTestBed
         public unsealed noninherit managed trait ManagedConstructor<TParams...>
         {
             [OperatorFunction("ManagedConstructor")]
-            func Init(ref mut this, params: TParams...) -> ();
+            func Init(out this, params: TParams...) -> ();
         }
 
         public unsealed noninherit trait StaticConstructor

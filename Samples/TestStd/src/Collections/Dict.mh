@@ -277,7 +277,7 @@ public struct Dict<K, V, A = GlobalAllocator> : Destructor, CollectionAdd<K, V>,
 
 public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Constructor<>, Struct
 {
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->states = EmptyMutSlice::<UInt8>();
         this->hashes = EmptyMutSlice::<UInt64>();
@@ -299,7 +299,7 @@ public extension<K, V, A> Dict<K, V, A> : Constructor<> where K : Hashable, Equa
 
 public extension<K, V, A> Dict<K, V, A> : Constructor<A> where K : Hashable, Equatable<K>, Struct, Sized where V : Struct, Sized where A : Allocator, Struct
 {
-    func Constructor.Init(this mut&, alloc: A) -> ()
+    func Constructor.Init(this out&, alloc: A) -> ()
     {
         this->states = EmptyMutSlice::<UInt8>();
         this->hashes = EmptyMutSlice::<UInt64>();

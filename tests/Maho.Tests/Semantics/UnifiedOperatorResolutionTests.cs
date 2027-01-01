@@ -341,7 +341,7 @@ public sealed class UnifiedOperatorResolutionTests
             public struct Inner : Constructor<>
             {
                 public v: Int32;
-                func Constructor.Init(this mut&) -> ()
+                func Constructor.Init(this out&) -> ()
                 {
                     (*this).v = 77;
                 }

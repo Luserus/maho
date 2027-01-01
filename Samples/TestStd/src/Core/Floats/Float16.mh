@@ -262,7 +262,7 @@ public struct Float16 : FloatingPoint, Addition<Float16, Float16>,
     public const Half: Float16 = 0.5f16;
     public const MaxExactTrunc: Float16 = 2048.0f16;
     
-    func Comparable.Compare(this&, other: Float16&) -> Ordering
+    public func Compare(this&, other: Float16&) -> Ordering
     {
         let aBits: UInt16 = Std.Memory.Transmute::<Float16, UInt16>(*this);
         let bBits: UInt16 = Std.Memory.Transmute::<Float16, UInt16>(*other);

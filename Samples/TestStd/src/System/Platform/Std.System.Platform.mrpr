@@ -1,0 +1,8 @@
+Name: "StdSystemPlatform"
+OutputType: lib
+ImplicitTopLevel: false
+References: [
+    "../../Core",
+    "../../Runtime"
+]
+

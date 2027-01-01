@@ -9,5 +9,5 @@ public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Class
     func ManagedNew.New() -> T;
 
     [IntrinsicFunction("Class.DefaultInit()")]
-    func ManagedConstructor.Init(ref mut this) -> ();
+    func ManagedConstructor.Init(out this) -> ();
 }

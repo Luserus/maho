@@ -500,7 +500,7 @@ public struct NInt : SignedInteger, Addition<NInt, NInt>,
     [IntrinsicFunction("NInt.Cast<Float64>()")]
     func ImplicitCast.ImplicitCast(this&) -> Float64;
 
-    func Comparable.Compare(this&, other: NInt&) -> Ordering
+    public func Compare(this&, other: NInt&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

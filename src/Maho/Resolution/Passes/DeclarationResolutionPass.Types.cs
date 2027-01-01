@@ -704,7 +704,7 @@ internal sealed partial class DeclarationResolutionPass
                     return TypeRef.Error;
                 var inner = ResolveType(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
                 var refLt = context.ResolveLifetimeToken(refMod.Lifetime, scope, refMod, reportDiagnostics);
-                return ResolveReferenceModifier(modified, inner, refMod.IsMutable, refLt, reportDiagnostics);
+                return ResolveReferenceModifier(modified, inner, refMod.IsMutable, refLt, reportDiagnostics, isOut: refMod.IsOut);
             }
 
             var innerType = ResolveType(modified.Type, scope, reportDiagnostics);
@@ -739,14 +739,14 @@ internal sealed partial class DeclarationResolutionPass
                         prefixModified.Type.GetSpan() ?? prefixModified.GetSpan() ?? default,
                         inner.ToDisplayString(context),
                         "T",
-                        safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference,
+                        safeMod.IsOut ? KnownIntrinsics.OutReference : (safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference),
                         "!Managed",
                         prefixModified.GetSource());
                     return TypeRef.Error;
                 }
                 var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
-                context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt, isRValue: safeMod.IsRValue);
+                context.RecordIntrinsicTypeReference(safeMod, safeMod.IsOut ? KnownIntrinsics.OutReference : (safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference));
+                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt, isRValue: safeMod.IsRValue, isOut: safeMod.IsOut);
             }
 
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
@@ -834,7 +834,10 @@ internal sealed partial class DeclarationResolutionPass
             if (prefixModified.Modifier is ManagedReferenceTypeModifier managedRefMod)
             {
                 var inner = ResolveType(prefixModified.Type, scope, reportDiagnostics, allowInference, isUntaggedContext, isDynTargetContext: isDynTargetContext);
-                context.RecordIntrinsicTypeReference(managedRefMod, managedRefMod.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference);
+                string managedIntrinsic = managedRefMod.IsOut
+                    ? KnownIntrinsics.ManagedOutReference
+                    : (managedRefMod.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference);
+                context.RecordIntrinsicTypeReference(managedRefMod, managedIntrinsic);
 
                 if (reportDiagnostics && !inner.IsError && !inner.IsUnresolved && !inner.IsSized(context))
                 {
@@ -842,12 +845,12 @@ internal sealed partial class DeclarationResolutionPass
                         prefixModified.Type.GetSpan() ?? prefixModified.GetSpan() ?? default,
                         inner.ToDisplayString(context),
                         "T",
-                        managedRefMod.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference,
+                        managedIntrinsic,
                         "Sized",
                         prefixModified.GetSource());
                 }
 
-                return TypeRef.ManagedReference(inner, isMutable: managedRefMod.IsMutable);
+                return TypeRef.ManagedReference(inner, isMutable: managedRefMod.IsMutable, isOut: managedRefMod.IsOut);
             }
 
             return TypeRef.Error;
@@ -1700,12 +1703,14 @@ internal sealed partial class DeclarationResolutionPass
         return TypeRef.Optional(innerType, optionalHandle);
     }
 
-    /// <summary>Resolves a reference type modifier (<c>&amp;</c> or <c>mut&amp;</c>) with its lifetime and records the intrinsic reference.</summary>
-    private TypeRef ResolveReferenceModifier(ModifiedType modified, TypeRef innerType, bool isMutable, LifetimeRef lifetime, bool reportDiagnostics)
+    /// <summary>Resolves a reference type modifier (<c>&amp;</c>, <c>mut&amp;</c>, or <c>out&amp;</c>) with its lifetime and records the intrinsic reference.</summary>
+    private TypeRef ResolveReferenceModifier(ModifiedType modified, TypeRef innerType, bool isMutable, LifetimeRef lifetime, bool reportDiagnostics, bool isOut = false)
     {
-        string requiredIntrinsic = isMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+        string requiredIntrinsic = isOut
+            ? KnownIntrinsics.OutReference
+            : (isMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
         bool isDeclared = context.DiscoveredIntrinsics.Contains(requiredIntrinsic) || IsInsideIntrinsicDeclaration(requiredIntrinsic);
-        if (reportDiagnostics && !isDeclared)
+        if (reportDiagnostics && !isDeclared && !isOut)
         {
             var span = modified.Modifier.GetSpan() ?? modified.GetSpan() ?? default;
             context.Diagnostics.ReportMissingIntrinsicForSyntax(span, isMutable ? "mutable reference type syntax" : "reference type syntax", requiredIntrinsic, modified.GetSource());
@@ -1726,7 +1731,7 @@ internal sealed partial class DeclarationResolutionPass
         }
 
         context.RecordIntrinsicTypeReference(modified.Modifier, requiredIntrinsic);
-        return TypeRef.Reference(innerType, isMutable, lifetime);
+        return TypeRef.Reference(innerType, isMutable, lifetime, isOut: isOut);
     }
 
     private static bool SatisfiesUnmanagedForReference(ResolutionContext context, TypeRef type)

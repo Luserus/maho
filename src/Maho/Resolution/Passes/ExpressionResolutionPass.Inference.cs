@@ -18,6 +18,31 @@ internal sealed partial class ExpressionResolutionPass
         return GetMatchingLiteralMethods(targetType, lit.LiteralKind).Count > 0;
     }
 
+    /// <summary>
+    /// Returns the uncollapsed literal type if <paramref name="type"/> is an uncollapsed literal
+    /// or an unbound literal-tagged inference variable (<c>let x = 1;</c>).
+    /// </summary>
+    private bool TryGetUncollapsedLiteralType(TypeRef type, out TypeRef literalType)
+    {
+        if (ContainsUncollapsedLiteral(type))
+        {
+            literalType = type;
+            return true;
+        }
+        if (type.IsTypeVar)
+        {
+            int root = inference.FindTypeVar(type.TypeVarId);
+            if (!inference.TryGetBoundType(root, out _) &&
+                inference.GetTypeVarLiteral(root) is { } tvLit)
+            {
+                literalType = TypeRef.Literal(tvLit);
+                return true;
+            }
+        }
+        literalType = default;
+        return false;
+    }
+
     /// <summary>Attempts to unify two types via <see cref="inference"/> and reports structured diagnostics on conflict or cycle.</summary>
     private bool TryUnifyInference(
         TypeRef lhs,

@@ -1,17 +1,19 @@
 using Std.Runtime;
+using Std.System;
 using Std.Collections;
 
 namespace Std.IO;
 
 // In-memory seekable byte buffer implementing Reader, Writer, and Seeker.
-public struct Cursor : Reader, Writer, Seeker
+public struct Cursor : Constructor<>, Reader, Writer, Seeker
 {
     internal data: List<UInt8>;
     internal pos: NUInt;
 
-    public func New() -> Cursor
+    func Constructor.Init(this out&) -> ()
     {
-        return new Cursor { data = new List<UInt8>(), pos = 0 };
+        this.data = new List<UInt8>();
+        this.pos = 0;
     }
 
     public func WithCapacity(capacity: NUInt) -> Cursor

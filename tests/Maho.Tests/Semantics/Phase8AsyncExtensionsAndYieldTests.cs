@@ -187,4 +187,47 @@ public sealed class Phase8AsyncExtensionsAndYieldTests
         Assert.DoesNotContain(comp.Diagnostics, d => d.Code != "MH2040");
         Assert.Equal(3, comp.Diagnostics.Count(d => d.Code == "MH2040"));
     }
+
+    [Fact]
+    public void AsyncStateMachine_LowersFuturePollDropAndComposableAwait()
+    {
+        var comp = Compile(FuturePrelude + """
+            public async func Step(f: IntFuture) -> int32
+            {
+                let a: int32 = await f;
+                let b: int32 = await new IntFuture { val = a };
+                return b;
+            }
+
+            public async func Outer(f: IntFuture) -> int32
+            {
+                let v: int32 = await Step(f);
+                return v;
+            }
+
+            public func Drive<F>(fut: F) -> int32 where F : Future<int32>, Struct, Sized
+            {
+                let mut localFut: F = fut;
+                let mut cx: Context = new Context { id = 0 };
+                return match (localFut.Poll(&mut cx))
+                {
+                    Ready(v) => v,
+                    Pending => 0
+                };
+            }
+
+            public func Run() -> int32
+            {
+                return Drive(Outer(new IntFuture { val = 31 }));
+            }
+            """);
+
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+
+        var lowered = Lowerer.Lower(comp, EishoEmitOptions.AotJit, emitIlText: true);
+        Assert.False(comp.HasErrors, string.Join("\n", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.NotNull(lowered.IlText);
+        Assert.Contains("Step$AsyncStateMachine", lowered.IlText);
+        Assert.Contains("Outer$AsyncStateMachine", lowered.IlText);
+    }
 }

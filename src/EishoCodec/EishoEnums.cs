@@ -346,7 +346,10 @@ public enum ReceiverKind : byte
     Pointer = 8,
     MutPointer = 9,
     ManagedReference = 10,
-    MutManagedReference = 11
+    MutManagedReference = 11,
+    OutAlias = 12,
+    OutReference = 13,
+    OutManagedReference = 14
 }
 
 public enum GenericParameterKind : byte

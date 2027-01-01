@@ -572,7 +572,7 @@ public struct Int128 : SignedInteger, Addition<Int128, Int128>,
     [IntrinsicFunction("Int128.Cast<Float128>()")]
     func ExplicitCast.Cast(this&) -> Float128;
 
-    func Comparable.Compare(this&, other: Int128&) -> Ordering
+    public func Compare(this&, other: Int128&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

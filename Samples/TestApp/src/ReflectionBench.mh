@@ -2,7 +2,8 @@ using Std;
 using Std.Collections;
 using Std.IO;
 using Std.Runtime;
-using Std.Runtime.NativeLib;
+using Std.System;
+using Std.System.NativeLib;
 using Std.Runtime.Reflection;
 using Std.Text;
 

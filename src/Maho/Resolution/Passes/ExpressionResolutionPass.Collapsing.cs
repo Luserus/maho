@@ -744,10 +744,27 @@ internal sealed partial class ExpressionResolutionPass
         if (TryResolveImplicitCast(source, target, out var castHandle, out var castMethod))
         {
             if (useSiteSyntax is not null && castMethod is not null)
+            {
                 context.ResolvedTree.AddSecondaryReference(useSiteSyntax, castHandle != default ? castHandle : FindHandle(castMethod));
+                if (useSiteSyntax is Expression castExpr && HasWhenInitOnlyAttribute(castMethod))
+                    context.ResolvedTree.MarkWhenInitOnlyCoercion(castExpr);
+            }
             return true;
         }
 
+        return false;
+    }
+
+    private bool HasWhenInitOnlyAttribute(FunctionSymbol method)
+    {
+        for (int i = 0; i < method.Attributes.Count; i++)
+        {
+            if (context.GetAttributeSymbol(method.Attributes[i]) is { } attrSym &&
+                string.Equals(attrSym.Name.Text, KnownIntrinsics.WhenInitOnly, System.StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -774,7 +791,7 @@ internal sealed partial class ExpressionResolutionPass
             if (TryResolveCastOperatorCore(kind, unwrapped, to, includePointeeOperands: true, out castMethodHandle, out castMethod))
                 return true;
 
-            var derefAlias = TypeRef.Alias(rf.ElementType, isMutable: rf.IsMutable, lifetime: rf.Lifetime);
+            var derefAlias = TypeRef.Alias(rf.ElementType, isMutable: rf.IsMutable, lifetime: rf.Lifetime, isOut: rf.IsOut);
             if (TryResolveCastOperatorCore(kind, derefAlias, to, includePointeeOperands: true, out castMethodHandle, out castMethod))
                 return true;
         }
@@ -1115,7 +1132,9 @@ internal sealed partial class ExpressionResolutionPass
         if (tr.SpecialType is OptionalSemanticType)
             return context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.Optional, out handle);
         if (tr.SpecialType is ReferenceSemanticType r)
-            return context.DiscoveredIntrinsics.TryGet(r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference, out handle);
+            return context.DiscoveredIntrinsics.TryGet(r.IsOut ? KnownIntrinsics.OutReference : (r.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference), out handle);
+        if (tr.SpecialType is ManagedReferenceSemanticType mr)
+            return context.DiscoveredIntrinsics.TryGet(mr.IsOut ? KnownIntrinsics.ManagedOutReference : (mr.IsMutable ? KnownIntrinsics.MutableManagedReference : KnownIntrinsics.ManagedReference), out handle);
         if (tr.SpecialType is PointerSemanticType p)
             return context.DiscoveredIntrinsics.TryGet(p.IsMutable ? KnownIntrinsics.MutablePointer : KnownIntrinsics.Pointer, out handle);
         if (tr.SpecialType is ArraySemanticType)

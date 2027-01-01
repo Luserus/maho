@@ -13,7 +13,7 @@ public struct StringInterner : Constructor<>
     public Length: NUInt { get { return this->offsets.Length; } }
     public IsEmpty: Bool { get { return this->offsets.Length == 0; } }
 
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this->storage = new List<UInt8>();
         this->offsets = new List<NUInt>();

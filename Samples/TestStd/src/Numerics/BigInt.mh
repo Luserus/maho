@@ -12,14 +12,16 @@ public struct BigInt : Constructor<>, Comparable<BigInt>, Clone
     public IsNegative: Bool { get { return this.negative && this.limbs.Length > 0; } }
     public LimbCount: NUInt { get { return this.limbs.Length; } }
 
-    func Constructor.Init(this mut&) -> ()
+    func Constructor.Init(this out&) -> ()
     {
         this.negative = false;
         this.limbs = new List<UInt32>();
     }
 
+    [MustUse("pure constructor")]
     public func Zero() -> BigInt => new BigInt();
 
+    [MustUse("pure constructor")]
     public func FromUInt64(value: UInt64) -> BigInt
     {
         let mut out: BigInt = new BigInt();
@@ -34,6 +36,7 @@ public struct BigInt : Constructor<>, Comparable<BigInt>, Clone
         return out;
     }
 
+    [MustUse("pure constructor")]
     public func FromInt64(value: Int64) -> BigInt
     {
         if (value >= 0)
@@ -49,7 +52,7 @@ public struct BigInt : Constructor<>, Comparable<BigInt>, Clone
         return BigInt.FromInt64(v as Int64);
     }
 
-    func Clone.Clone(this&) -> BigInt
+    public func Clone(this&) -> BigInt
     {
         let mut out: BigInt = new BigInt();
         out.negative = this.negative;
@@ -67,7 +70,7 @@ public struct BigInt : Constructor<>, Comparable<BigInt>, Clone
         return out;
     }
 
-    func Comparable.Compare(this&, other: BigInt&) -> Ordering
+    public func Compare(this&, other: BigInt&) -> Ordering
     {
         let aNeg: Bool = this.IsNegative;
         let bNeg: Bool = other.IsNegative;
@@ -103,6 +106,7 @@ public struct BigInt : Constructor<>, Comparable<BigInt>, Clone
             this.negative = !this.negative;
     }
 
+    [MustUse("pure arithmetic function")]
     public func AddMagnitude(a: BigInt&, b: BigInt&) -> BigInt
     {
         let mut out: BigInt = new BigInt();
@@ -126,6 +130,7 @@ public struct BigInt : Constructor<>, Comparable<BigInt>, Clone
         return out;
     }
 
+    [MustUse("pure comparison function")]
     public func CompareMagnitude(a: BigInt&, b: BigInt&) -> Ordering
     {
         let lenA: NUInt = a.limbs.Length;

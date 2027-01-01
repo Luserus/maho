@@ -525,7 +525,7 @@ public sealed class ProjectReferencesAndMetadataTests
 
             public extension<K, V> Lookup<K, V> : Constructor<> where K : Struct, Sized where V : Struct, Sized
             {
-                func Constructor.Init(this mut&) -> ()
+                func Constructor.Init(this out&) -> ()
                 {
                     this->placeholder = 0;
                 }

@@ -31,3 +31,11 @@ public intrinsic attribute CallingConvention(abi: CallingAbi);
 public intrinsic attribute ReflectsReadOnly;
 
 public intrinsic attribute ReflectsEmit;
+
+public intrinsic attribute MustUse(reason: Str& = "");
+
+public attribute MayDangle;
+
+public intrinsic attribute AllowUninit;
+
+public intrinsic attribute WhenInitOnly;

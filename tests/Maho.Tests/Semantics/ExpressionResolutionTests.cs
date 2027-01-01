@@ -137,6 +137,15 @@ public sealed partial class ExpressionResolutionTests
             [IntrinsicFunction("MutableReference.Arrow()")] func Arrow.Arrow(this&) -> T mut&;
         }
 
+        [IntrinsicType("OutReference")]
+        public struct OutReference<T> : Arrow<T out&>, Deref<T out&> where T : ?Sized, !Managed
+        {
+            raw: nuint;
+            metadata: Metadata<T>;
+            [IntrinsicFunction("OutReference.Deref()")] func Deref.Deref(this&) -> T out&;
+            [IntrinsicFunction("OutReference.Arrow()")] func Arrow.Arrow(this&) -> T out&;
+        }
+
         [IntrinsicType("Str")]
         public struct Str
         {
@@ -184,7 +193,7 @@ public sealed partial class ExpressionResolutionTests
         public unsealed noninherit trait Constructor<TParams...>
         {
             [OperatorFunction("Constructor")]
-            func Init(this mut&, params: TParams...) -> ();
+            func Init(this out&, params: TParams...) -> ();
         }
 
         public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
@@ -193,7 +202,7 @@ public sealed partial class ExpressionResolutionTests
             func New.New() -> T;
 
             [IntrinsicFunction("Struct.DefaultInit()")]
-            func Constructor.Init(this mut&) -> ();
+            func Constructor.Init(this out&) -> ();
         }
 
         public trait Deconstruct<T...>
@@ -1150,7 +1159,7 @@ public sealed partial class ExpressionResolutionTests
             where T : Struct, Sized
         {
             public value: T;
-            func Constructor.Init(this mut&, value: T) -> ()
+            func Constructor.Init(this out&, value: T) -> ()
             {
                 this.value = value;
             }
@@ -1617,8 +1626,8 @@ public sealed partial class ExpressionResolutionTests
             public struct Boxed : Constructor<>, Constructor<int32>
             {
                 public v: int32;
-                func Constructor.Init(this mut&) -> () { this.v = 0; }
-                func Constructor.Init(this mut&, v: int32) -> () { this.v = v; }
+                func Constructor.Init(this out&) -> () { this.v = 0; }
+                func Constructor.Init(this out&, v: int32) -> () { this.v = v; }
             }
 
             public struct NoCtor

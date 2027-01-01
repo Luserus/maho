@@ -31,7 +31,7 @@ public struct Char : Equality<Bool, Char>,
     [IntrinsicFunction("Char.Cast<UInt32>()")]
     func ExplicitCast.Cast(this&) -> UInt32;
 
-    func Comparable.Compare(this&, other: Char&) -> Ordering
+    public func Compare(this&, other: Char&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

@@ -446,12 +446,12 @@ public struct NUInt : UnsignedInteger, Addition<NUInt, NUInt>,
     [IntrinsicFunction("NUInt.BitwiseNot()")]
     func BitwiseNot.BitwiseNot(this) -> NUInt;
 
-    func Hashable.Hash(this&) -> UInt64
+    public func Hash(this&) -> UInt64
     {
         return ((*this) as UInt64) * 11400714819323198485;
     }
 
-    func Equatable.Equals(this&, other: NUInt&) -> Bool
+    public func Equals(this&, other: NUInt&) -> Bool
     {
         return (*this) == (*other);
     }
@@ -504,7 +504,7 @@ public struct NUInt : UnsignedInteger, Addition<NUInt, NUInt>,
     [IntrinsicFunction("NUInt.Cast<Float64>()")]
     func ExplicitCast.Cast(this&) -> Float64;
 
-    func Comparable.Compare(this&, other: NUInt&) -> Ordering
+    public func Compare(this&, other: NUInt&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

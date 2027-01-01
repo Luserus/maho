@@ -1,24 +1,30 @@
+using Std.Memory;
+
 namespace Std;
 
 [IntrinsicType("Struct")]
 public struct Struct : Object;
 
-public extension<T> T : AddressOf<T&>, AddressOfMut<T mut&> where T : ?Sized, !Managed
+public extension<T> T : AddressOf<T&>, AddressOfMut<T mut&>, AddressOfOut<T out&> where T : ?Sized, !Managed
 {
     [IntrinsicFunction("Struct.AddressOf()")]
     func AddressOf.AddressOf(this&) -> T&;
 
     [IntrinsicFunction("Struct.AddressOfMut()")]
     func AddressOfMut.AddressOf(this mut&) -> T mut&;
+
+    [AllowUninit]
+    [IntrinsicFunction("Struct.AddressOfOut()")]
+    func AddressOfOut.AddressOfOut(this out&) -> T out&;
 }
 
-public extension<T> T : New<T>, Constructor<> where T : Struct, !Managed, Sized
+public extension<T> T : New<MaybeUninit<T>>, Constructor<> where T : Struct, !Managed, Sized
 {
     [IntrinsicFunction("Struct.New()")]
-    func New.New() -> T;
+    func New.New() -> MaybeUninit<T>;
 
     [IntrinsicFunction("Struct.DefaultInit()")]
-    func Constructor.Init(this mut&) -> ();
+    func Constructor.Init(this out&) -> ();
 }
 
 public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized
@@ -27,5 +33,5 @@ public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Man
     func ManagedNew.New() -> T;
 
     [IntrinsicFunction("Class.DefaultInit()")]
-    func ManagedConstructor.Init(ref mut this) -> ();
+    func ManagedConstructor.Init(out this) -> ();
 }

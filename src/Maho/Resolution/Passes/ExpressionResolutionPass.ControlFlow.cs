@@ -56,7 +56,10 @@ internal sealed partial class ExpressionResolutionPass
 
         var thenType = ResolveExpression(conditional.ThenExpression, thenScope, containingFunction);
         if (conditional.ElseExpression is null)
+        {
+            CheckDiscardedMustUse(conditional.ThenExpression, thenType);
             return voidType;
+        }
 
         var elseType = ResolveExpression(conditional.ElseExpression.Expression, ifScope, containingFunction);
 
@@ -134,7 +137,8 @@ internal sealed partial class ExpressionResolutionPass
                 source: loop.GetSource());
         }
 
-        ResolveExpression(loop.Body, whileScope, containingFunction);
+        var bodyType = ResolveExpression(loop.Body, whileScope, containingFunction);
+        CheckDiscardedMustUse(loop.Body, bodyType);
         return voidType;
     }
 
@@ -1761,6 +1765,15 @@ internal sealed partial class ExpressionResolutionPass
             allocArgTypes,
             containingFunction);
 
+        if (allocResultType.SpecialType is GenericSemanticType allocGen &&
+            context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MaybeUninit, out var maybeUninitH) &&
+            context.UnwrapAlias(allocGen.TargetHandle) == context.UnwrapAlias(maybeUninitH) &&
+            allocGen.TypeArguments.Count == 1 &&
+            allocGen.TypeArguments[0].Equals(targetType))
+        {
+            allocResultType = allocGen.TypeArguments[0];
+        }
+
         ctorTargetType = targetType;
     }
 
@@ -3365,8 +3378,8 @@ internal sealed partial class ExpressionResolutionPass
                     return TypeRef.Error;
                 var innerRef = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
                 var refLt = context.ResolveLifetimeToken(refMod.Lifetime, scope, refMod, reportDiagnostics);
-                context.RecordIntrinsicTypeReference(refMod, refMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Reference(innerRef, refMod.IsMutable, refLt);
+                context.RecordIntrinsicTypeReference(refMod, refMod.IsOut ? KnownIntrinsics.OutReference : (refMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference));
+                return TypeRef.Reference(innerRef, refMod.IsMutable, refLt, isOut: refMod.IsOut);
             }
 
             var inner = ResolveTypeSyntax(modified.Type, scope, reportDiagnostics);
@@ -3442,8 +3455,8 @@ internal sealed partial class ExpressionResolutionPass
                     return TypeRef.Error;
                 var inner = ResolveTypeSyntax(prefixModified.Type, scope, reportDiagnostics, isDynTargetContext: isDynTargetContext);
                 var safeLt = context.ResolveLifetimeToken(safeMod.Lifetime, scope, safeMod, reportDiagnostics);
-                context.RecordIntrinsicTypeReference(safeMod, safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
-                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt, isRValue: safeMod.IsRValue);
+                context.RecordIntrinsicTypeReference(safeMod, safeMod.IsOut ? KnownIntrinsics.OutReference : (safeMod.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference));
+                return TypeRef.Alias(inner, isMutable: safeMod.IsMutable, isUnsafe: false, lifetime: safeLt, isRValue: safeMod.IsRValue, isOut: safeMod.IsOut);
             }
             if (prefixModified.Modifier is UnsafeAliasTypeModifier unsafeMod)
             {

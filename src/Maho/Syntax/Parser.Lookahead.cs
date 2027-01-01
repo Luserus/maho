@@ -750,6 +750,18 @@ internal sealed partial class Parser
             {
                 prefixModifiers.Add(new SomeTypeModifier(LookaheadConsume()));
             }
+            else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Out && LookaheadPeek().Kind is TokenKind.Ampersand)
+            {
+                var outTok = LookaheadConsume();
+                var amp = LookaheadConsume();
+                Token? lifetime = LookaheadCurrentToken.Kind is TokenKind.Lifetime ? LookaheadConsume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp, lifetime: lifetime, outToken: outTok));
+            }
+            else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Out && LookaheadIsOutTypeModifierStart())
+            {
+                var outTok = LookaheadConsume();
+                prefixModifiers.Add(new ManagedReferenceTypeModifier(outTok, outToken: outTok));
+            }
             else if (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Ref && LookaheadIsRefTypeModifierStart())
             {
                 var refTok = LookaheadConsume();
@@ -769,6 +781,7 @@ internal sealed partial class Parser
 
         if (LookaheadCurrentToken.Kind is TokenKind.LeftBracket or TokenKind.QuestionMark or TokenKind.Asterisk or TokenKind.Ampersand ||
             (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut && (LookaheadPeek().Kind is TokenKind.Ampersand || LookaheadPeek().Kind is TokenKind.Asterisk)) ||
+            (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Out && LookaheadPeek().Kind is TokenKind.Ampersand) ||
             (LookaheadCurrentToken.Kind is TokenKind.Dot && LookaheadPeek(1).Kind is TokenKind.Dot && LookaheadPeek(2).Kind is TokenKind.Dot))
             (type, success) = LookaheadParseModifiedType(type);
 
@@ -1065,6 +1078,7 @@ internal sealed partial class Parser
 
         while (LookaheadCurrentToken.Kind is TokenKind.LeftBracket or TokenKind.QuestionMark or TokenKind.Asterisk or TokenKind.Ampersand ||
                (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut && (LookaheadPeek().Kind is TokenKind.Ampersand || LookaheadPeek().Kind is TokenKind.Asterisk)) ||
+               (LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Out && LookaheadPeek().Kind is TokenKind.Ampersand) ||
                (LookaheadCurrentToken.Kind is TokenKind.Dot && LookaheadPeek(1).Kind is TokenKind.Dot && LookaheadPeek(2).Kind is TokenKind.Dot))
         {
             var (modifier, success) = LookaheadCurrentToken.Kind switch
@@ -1075,6 +1089,7 @@ internal sealed partial class Parser
                 TokenKind.Ampersand => ((PostfixTypeModifier, bool))LookaheadParseReferenceTypeModifier(),
                 TokenKind.Dot => LookaheadParseVariadicTypeModifier(),
                 _ when LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut && LookaheadPeek().Kind is TokenKind.Ampersand => ((PostfixTypeModifier, bool))LookaheadParseMutReferenceTypeModifier(),
+                _ when LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Out && LookaheadPeek().Kind is TokenKind.Ampersand => ((PostfixTypeModifier, bool))LookaheadParseOutReferenceTypeModifier(),
                 _ when LookaheadCurrentToken.MatchingKind is MatchingKeywordKind.Mut && LookaheadPeek().Kind is TokenKind.Asterisk => ((PostfixTypeModifier, bool))LookaheadParseMutPointerTypeModifier(),
                 _ => throw new System.InvalidOperationException(),
             };
@@ -1119,6 +1134,22 @@ internal sealed partial class Parser
         var ampersand = LookaheadConsume();
         Token? lifetime = LookaheadCurrentToken.Kind is TokenKind.Lifetime ? LookaheadConsume() : null;
         return (new ReferenceTypeModifier(ampersand, mutToken, lifetime), true);
+    }
+
+    /// <summary> Speculatively parses an out reference type modifier (<c>out &amp;</c> with optional lifetime). </summary>
+    private (ReferenceTypeModifier Modifier, bool Success) LookaheadParseOutReferenceTypeModifier()
+    {
+        var outToken = LookaheadConsume();
+        var ampersand = LookaheadConsume();
+        Token? lifetime = LookaheadCurrentToken.Kind is TokenKind.Lifetime ? LookaheadConsume() : null;
+        return (new ReferenceTypeModifier(ampersand, lifetime: lifetime, outToken: outToken), true);
+    }
+
+    private bool LookaheadIsOutTypeModifierStart()
+    {
+        var next = LookaheadPeek();
+        return next.Kind is TokenKind.Identifier or TokenKind.LeftParen &&
+               next.Span.GetStartLine(text) == LookaheadCurrentToken.Span.GetStartLine(text);
     }
 
     /// <summary> Speculatively parses a slice or fixed-size array type modifier. </summary>

@@ -39,6 +39,8 @@ internal sealed class FunctionSymbol : Symbol
     public string? LiteralSuffix { get; internal set; }
     /// <summary> Gets or sets the explicit exported C/linker symbol name from <c>[Export("...")]</c>. </summary>
     public string? ExportSymbol { get; internal set; }
+    /// <summary> Gets or sets the reason string from <c>[MustUse("...")]</c> (<c>""</c> when marked without a message; <see langword="null"/> when not marked). </summary>
+    public string? MustUseReason { get; internal set; }
     /// <summary> Lifetimes that the enclosing <c>self</c> type must outlive (<c>where self : 'a</c>). </summary>
     public List<LifetimeRef> SelfOutlivesLifetimes { get; } = [];
     /// <summary> Gets or sets the calling convention parsed from <c>[CallingConvention(CallingAbi.*)]</c>. </summary>

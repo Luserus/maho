@@ -1,8 +1,10 @@
 namespace Std.Math;
 
 // Pure generic IEEE-754 floating-point math helpers (zero libm dependency).
+[MustUse("pure math function")]
 public func IsNaN<T>(value: T) -> Bool where T : FloatingPoint, Copy => value != value;
 
+[MustUse("pure math function")]
 public func IsInfinite<T>(value: T) -> Bool where T : FloatingPoint, Copy
 {
     if (value != value)
@@ -11,9 +13,11 @@ public func IsInfinite<T>(value: T) -> Bool where T : FloatingPoint, Copy
     return diff != diff;
 }
 
+[MustUse("pure math function")]
 public func IsFinite<T>(value: T) -> Bool where T : FloatingPoint, Copy =>
     !IsNaN(value) && !IsInfinite(value);
 
+[MustUse("pure math function")]
 public func Trunc<T>(value: T) -> T where T : FloatingPoint, Copy
 {
     if (!IsFinite(value))
@@ -23,6 +27,7 @@ public func Trunc<T>(value: T) -> T where T : FloatingPoint, Copy
     return T.FromInt64(value.ToInt64());
 }
 
+[MustUse("pure math function")]
 public func Floor<T>(value: T) -> T where T : FloatingPoint, Copy
 {
     let t: T = Trunc(value);
@@ -31,6 +36,7 @@ public func Floor<T>(value: T) -> T where T : FloatingPoint, Copy
     return t;
 }
 
+[MustUse("pure math function")]
 public func Ceil<T>(value: T) -> T where T : FloatingPoint, Copy
 {
     let t: T = Trunc(value);
@@ -39,6 +45,7 @@ public func Ceil<T>(value: T) -> T where T : FloatingPoint, Copy
     return t;
 }
 
+[MustUse("pure math function")]
 public func Round<T>(value: T) -> T where T : FloatingPoint, Copy
 {
     let half: T = T.Half;
@@ -47,8 +54,10 @@ public func Round<T>(value: T) -> T where T : FloatingPoint, Copy
     return Ceil(value - half);
 }
 
+[MustUse("pure math function")]
 public func Fract<T>(value: T) -> T where T : FloatingPoint, Copy => value - Trunc(value);
 
+[MustUse("pure math function")]
 public func Sqrt<T>(value: T) -> T where T : FloatingPoint, Copy
 {
     let zero: T = T.Zero;

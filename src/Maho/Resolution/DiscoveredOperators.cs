@@ -66,6 +66,9 @@ internal sealed class DiscoveredOperators
     /// <summary>The symbol handle of the <c>[ReflectsEmit]</c> intrinsic attribute.</summary>
     public AttributeSymbol? ReflectsEmitAttribute { get; internal set; }
 
+    /// <summary>The symbol handle of the <c>[MustUse]</c> intrinsic attribute.</summary>
+    public AttributeSymbol? MustUseAttribute { get; internal set; }
+
     private readonly Dictionary<SymbolHandle, string> constFunctions = [];
     private readonly Dictionary<SymbolHandle, Const.ConstIntrinsicContract> boundConstContracts = [];
     private readonly Dictionary<SymbolHandle, IntrinsicPropertyKind> intrinsicProperties = [];
@@ -221,7 +224,8 @@ internal sealed class DiscoveredOperators
             ExportAttribute = ExportAttribute,
             ImportAttribute = ImportAttribute,
             ReflectsReadOnlyAttribute = ReflectsReadOnlyAttribute,
-            ReflectsEmitAttribute = ReflectsEmitAttribute
+            ReflectsEmitAttribute = ReflectsEmitAttribute,
+            MustUseAttribute = MustUseAttribute
         };
 
         foreach (var (key, value) in operatorsByKind)

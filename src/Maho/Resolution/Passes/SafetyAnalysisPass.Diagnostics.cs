@@ -306,7 +306,14 @@ internal sealed partial class SafetyAnalysisPass
                     return;
                 }
                 if (lhsHandle.Kind == SymbolKind.Parameter)
+                {
+                    if (context.GetParameterSymbol(lhsHandle) is { } lhsParam &&
+                        (lhsParam.IsAlias || OwnershipLowerer.IsOutType(lhsParam.Type)))
+                    {
+                        readParams.Add(lhsHandle);
+                    }
                     return;
+                }
             }
 
             CollectUsageFromExpr(assign.LhsExpression, readLocals, readParams, firstEventByLocal, trackFirstEvent: false);

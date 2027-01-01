@@ -898,10 +898,20 @@ internal sealed class OwnershipTypeClassifier
     /// Collects all instance fields declared directly on or inherited by <paramref name="typeHandle"/>.
     /// </summary>
     public static IReadOnlyList<SymbolHandle> GetAllStructFields(ResolutionContext context, SymbolHandle typeHandle)
+        => GetAllFieldsCore(context, typeHandle, includeClasses: false);
+
+    /// <summary>
+    /// Collects all instance fields declared directly on or inherited by <paramref name="typeHandle"/>, including classes (used for definite-init checking of <c>out this</c>).
+    /// </summary>
+    public static IReadOnlyList<SymbolHandle> GetAllObjectFields(ResolutionContext context, SymbolHandle typeHandle)
+        => GetAllFieldsCore(context, typeHandle, includeClasses: true);
+
+    private static IReadOnlyList<SymbolHandle> GetAllFieldsCore(ResolutionContext context, SymbolHandle typeHandle, bool includeClasses)
     {
         var unwrapped = context.UnwrapAlias(typeHandle);
         var sym = context.GetSymbol(unwrapped);
-        if (sym is TypeSymbol { TypeKind: TypeKind.Class or TypeKind.Trait })
+        if (sym is TypeSymbol { TypeKind: TypeKind.Trait } ||
+            (!includeClasses && sym is TypeSymbol { TypeKind: TypeKind.Class }))
             return [];
 
         IReadOnlyList<SymbolHandle> hierarchy = sym switch

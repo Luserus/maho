@@ -1,21 +1,29 @@
 namespace Std.Net;
 
 // IPv4 socket address pairing an Ipv4Addr with a TCP/UDP port.
-public struct SocketAddrV4
+public struct SocketAddrV4 : Constructor<Ipv4Addr, UInt16>
 {
     public ip: Ipv4Addr;
     public port: UInt16;
 
-    public func New(ip: Ipv4Addr, port: UInt16) -> SocketAddrV4 => new SocketAddrV4 { ip = ip, port = port };
+    func Constructor.Init(this out&, ip: Ipv4Addr, port: UInt16) -> ()
+    {
+        this.ip = ip;
+        this.port = port;
+    }
 }
 
 // IPv6 socket address pairing an Ipv6Addr with a TCP/UDP port.
-public struct SocketAddrV6
+public struct SocketAddrV6 : Constructor<Ipv6Addr, UInt16>
 {
     public ip: Ipv6Addr;
     public port: UInt16;
 
-    public func New(ip: Ipv6Addr, port: UInt16) -> SocketAddrV6 => new SocketAddrV6 { ip = ip, port = port };
+    func Constructor.Init(this out&, ip: Ipv6Addr, port: UInt16) -> ()
+    {
+        this.ip = ip;
+        this.port = port;
+    }
 }
 
 // Tagged union representing either an IPv4 or IPv6 socket address.

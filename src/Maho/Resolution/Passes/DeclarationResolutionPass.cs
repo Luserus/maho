@@ -744,7 +744,7 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
             bool isMarkerTrait = context.IsBuiltInLayoutTrait(unwrappedBaseH) ||
                 (context.DiscoveredIntrinsics.TryGetKind(unwrappedBaseH, out var markerKind) &&
-                 markerKind is IntrinsicTypeKind.Managed or IntrinsicTypeKind.Transfer);
+                 markerKind is IntrinsicTypeKind.Managed or IntrinsicTypeKind.Transfer or IntrinsicTypeKind.PureDeref);
 
             if (!isMarkerTrait)
             {
@@ -1987,6 +1987,9 @@ internal sealed partial class DeclarationResolutionPass : ResolutionPass
 
         if (argType.SpecialType is DynSemanticType)
             return false;
+
+        if (argType.SpecialType is OpaqueSemanticType op)
+            return !IsManagedType(context, op.TargetTrait);
 
         if (argType.SpecialType is TupleSemanticType or ArraySemanticType or SliceSemanticType or PointerSemanticType or ReferenceSemanticType or FunctionSemanticType)
             return true;

@@ -1,0 +1,100 @@
+using Std.Memory;
+using Std.Runtime;
+using Std.System;
+using Std.Sync;
+
+namespace Std.Async;
+
+// Bounded non-blocking asynchronous ring-buffer channel implementing AsyncIterator<T>.
+public struct AsyncChannel<T> : Destructor, AsyncIterator<T> where T : Struct, Sized
+{
+    internal lock: Mutex<Bool>;
+    internal buffer: T[] mut&;
+    internal head: NUInt;
+    internal tail: NUInt;
+    internal count: NUInt;
+    internal isClosed: AtomicBool;
+
+    public func Bounded(capacity: NUInt) -> AsyncChannel<T>
+    {
+        let cap: NUInt = if (capacity == 0) { 1 } else { capacity };
+        return new AsyncChannel<T>
+        {
+            lock = new Mutex<Bool>(false),
+            buffer = AllocCheckedSlice::<T>(cap),
+            head = 0,
+            tail = 0,
+            count = 0,
+            isClosed = new AtomicBool(false)
+        };
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        let mut i: NUInt = 0;
+        while (i < this->count)
+        {
+            let idx: NUInt = (this->head + i) % this->buffer->Length;
+            SliceDropAt::<T>(this->buffer, idx);
+            i = i + 1;
+        }
+        FreeCheckedSlice::<T>(this->buffer);
+        this->buffer = EmptyMutSlice::<T>();
+        this->head = 0;
+        this->tail = 0;
+        this->count = 0;
+    }
+
+    [MustUse("returns channel capacity")]
+    public func Capacity(this&) -> NUInt => this->buffer->Length;
+
+    [MustUse("returns whether this channel has been closed")]
+    public func IsClosed(this&) -> Bool => this->isClosed.Load(MemoryOrder.Acquire);
+
+    public func Close(this mut&) -> ()
+    {
+        this->isClosed.Store(true, MemoryOrder.Release);
+    }
+
+    public func TrySend(this mut&, item: T) -> Result<(), T>
+    {
+        this->lock.Acquire();
+        if (this->isClosed.Load(MemoryOrder.Relaxed) || this->count >= this->buffer->Length)
+        {
+            this->lock.Release();
+            return Result<(), T>.Err(item);
+        }
+        SliceWriteUninit::<T>(this->buffer, this->tail, item);
+        this->tail = (this->tail + 1) % this->buffer->Length;
+        this->count = this->count + 1;
+        this->lock.Release();
+        return Result<(), T>.Ok(());
+    }
+
+    public func TryRecv(this mut&) -> Optional<T>
+    {
+        this->lock.Acquire();
+        if (this->count == 0)
+        {
+            this->lock.Release();
+            return Optional<T>.None;
+        }
+        let item: T = SliceReadMove::<T>(this->buffer, this->head);
+        this->head = (this->head + 1) % this->buffer->Length;
+        this->count = this->count - 1;
+        this->lock.Release();
+        return Optional<T>.Some(item);
+    }
+
+    func AsyncIterator.PollNext(this mut&, _cx: Context mut&) -> Poll<Optional<T>>
+    {
+        match (this->TryRecv())
+        {
+            Some(item) => { return Poll<Optional<T>>.Ready(Optional<T>.Some(item)); },
+            None => { }
+        };
+        if (this->isClosed.Load(MemoryOrder.Acquire))
+            return Poll<Optional<T>>.Ready(Optional<T>.None);
+        return Poll<Optional<T>>.Pending;
+    }
+}

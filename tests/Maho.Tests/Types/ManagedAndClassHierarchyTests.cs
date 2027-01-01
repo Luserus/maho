@@ -193,8 +193,8 @@ public sealed class ManagedAndClassHierarchyTests
             .Replace("[IntrinsicType(\"Unmanaged\")]\npublic trait Unmanaged : Layout;", "")
             .Replace("[IntrinsicType(\"Object\")]\npublic unsealed class Object;", "")
             .Replace("[IntrinsicType(\"Class\")]\npublic unsealed class Class : Object;", "")
-            .Replace("public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Class\n{\n    [IntrinsicFunction(\"Class.New()\")]\n    func ManagedNew.New() -> T;\n\n    [IntrinsicFunction(\"Class.DefaultInit()\")]\n    func ManagedConstructor.Init(ref mut this) -> ();\n}", "")
-            .Replace("public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized\n{\n    [IntrinsicFunction(\"Class.New()\")]\n    func ManagedNew.New() -> T;\n\n    [IntrinsicFunction(\"Class.DefaultInit()\")]\n    func ManagedConstructor.Init(ref mut this) -> ();\n}", "")
+            .Replace("public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Class\n{\n    [IntrinsicFunction(\"Class.New()\")]\n    func ManagedNew.New() -> T;\n\n    [IntrinsicFunction(\"Class.DefaultInit()\")]\n    func ManagedConstructor.Init(out this) -> ();\n}", "")
+            .Replace("public extension<T> T : ManagedNew<>, ManagedConstructor<> where T : Struct, Managed, Sized\n{\n    [IntrinsicFunction(\"Class.New()\")]\n    func ManagedNew.New() -> T;\n\n    [IntrinsicFunction(\"Class.DefaultInit()\")]\n    func ManagedConstructor.Init(out this) -> ();\n}", "")
             .Replace("public managed struct ManagedReference<T> : ManagedArrow<ref T>, ManagedDeref<ref T> where T : Object", "public managed struct ManagedReference<T> where T : ?Sized, ?Managed")
             .Replace("public managed struct MutManagedReference<T> : ManagedArrow<ref mut T>, ManagedDeref<ref mut T> where T : Object", "public managed struct MutManagedReference<T> where T : ?Sized, ?Managed")
             .Replace("[IntrinsicFunction(\"ManagedReference.Deref()\")]\n    func ManagedDeref.Deref(ref this) -> ref T;", "")
@@ -412,7 +412,7 @@ public sealed class ManagedAndClassHierarchyTests
                     return new Widget(pool.seed);
                 }
 
-                func ManagedConstructor.Init(ref mut this, initial: int32) -> ()
+                func ManagedConstructor.Init(out this, initial: int32) -> ()
                 {
                     this.counter = new Counter { value = initial };
                 }
@@ -427,7 +427,7 @@ public sealed class ManagedAndClassHierarchyTests
             public unsealed class UnsealedBase : ManagedConstructor<int32>
             {
                 public id: int32;
-                func ManagedConstructor.Init(ref mut this, id: int32) -> () { this.id = id; }
+                func ManagedConstructor.Init(out this, id: int32) -> () { this.id = id; }
             }
 
             public class DerivedNoCtor : UnsealedBase;
@@ -450,7 +450,7 @@ public sealed class ManagedAndClassHierarchyTests
         var widgetSym = Assert.Single(comp.Context.TypeSymbols, t => t.Name.Text == "Widget");
         var ctorSym = comp.Context.FunctionSymbols.First(m => m.Parent == ResolutionContext.FindHandleInScope(widgetSym) && ResolutionContext.IsConstructorMethod(comp.Context, m));
         Assert.Equal("Init", ctorSym.Name.Text);
-        Assert.Equal(ReceiverKind.MutManagedReference, comp.Context.GetParameterSymbol(ctorSym.Parameters[0])!.ReceiverKind);
+        Assert.Equal(ReceiverKind.OutManagedReference, comp.Context.GetParameterSymbol(ctorSym.Parameters[0])!.ReceiverKind);
 
         var derivedSym = Assert.Single(comp.Context.TypeSymbols, t => t.Name.Text == "DerivedNoCtor");
         Assert.DoesNotContain(comp.Context.Conformances, c => c.OwnerHandle == ResolutionContext.FindHandleInScope(derivedSym) && c.TraitHandle == comp.Context.DiscoveredOperators.GetOperators(OperatorKind.ManagedConstructor).First().TraitHandle);
@@ -477,7 +477,7 @@ public sealed class ManagedAndClassHierarchyTests
             public trait BadManagedInUnmanaged
             {
                 [OperatorFunction("ManagedConstructor")]
-                func Init(ref mut this) -> ();
+                func Init(out this) -> ();
             }
 
             public managed trait BadFinalizerReceiver

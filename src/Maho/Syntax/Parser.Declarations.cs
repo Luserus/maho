@@ -1413,7 +1413,8 @@ internal sealed partial class Parser
         (CurrentToken.MatchingKind is MatchingKeywordKind.This && !(Peek().Kind is TokenKind.Colon && !LooksLikeColonColonAt(1))) ||
         (CurrentToken.Kind is TokenKind.Ampersand && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().Kind is TokenKind.Lifetime && Peek(2).MatchingKind is MatchingKeywordKind.This))) ||
         (CurrentToken.Kind is TokenKind.Asterisk && Peek().MatchingKind is MatchingKeywordKind.This) ||
-        (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().MatchingKind is MatchingKeywordKind.Mut && Peek(2).MatchingKind is MatchingKeywordKind.This)));
+        (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && (Peek().MatchingKind is MatchingKeywordKind.This || (Peek().MatchingKind is MatchingKeywordKind.Mut && Peek(2).MatchingKind is MatchingKeywordKind.This))) ||
+        (CurrentToken.MatchingKind is MatchingKeywordKind.Out && Peek().MatchingKind is MatchingKeywordKind.This);
 
     /// <summary> Parses a single <c>this</c> receiver parameter with optional reference, pointer, alias, or lifetime modifiers. </summary>
     private Parameter ParseReceiverParameter(IReadOnlyList<AttributeListSyntax> attributes, IReadOnlyList<Token> modifiers)
@@ -1459,10 +1460,24 @@ internal sealed partial class Parser
             thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
             receiverKind = (hasMutModifier || hasInlineMut) ? ReceiverKind.MutManagedReference : ReceiverKind.ManagedReference;
         }
+        else if (CurrentToken.MatchingKind is MatchingKeywordKind.Out)
+        {
+            Consume();
+            thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
+            receiverKind = ReceiverKind.OutManagedReference;
+        }
         else
         {
             thisToken = ExpectToken(TokenKind.Identifier, "'this'", "for receiver parameter");
-            if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Ampersand)
+            if (CurrentToken.MatchingKind is MatchingKeywordKind.Out && Peek().Kind is TokenKind.Ampersand)
+            {
+                Consume();
+                Consume();
+                if (CurrentToken.Kind is TokenKind.Lifetime)
+                    receiverLifetime = Consume();
+                receiverKind = ReceiverKind.OutReference;
+            }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Ampersand)
             {
                 Consume();
                 Consume();
@@ -1749,6 +1764,18 @@ internal sealed partial class Parser
             {
                 prefixModifiers.Add(new SomeTypeModifier(Consume()));
             }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Out && Peek().Kind is TokenKind.Ampersand)
+            {
+                var outTok = Consume();
+                var amp = Consume();
+                Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+                prefixModifiers.Add(new SafeAliasTypeModifier(amp, lifetime: lifetime, outToken: outTok));
+            }
+            else if (CurrentToken.MatchingKind is MatchingKeywordKind.Out && IsOutTypeModifierStart())
+            {
+                var outTok = Consume();
+                prefixModifiers.Add(new ManagedReferenceTypeModifier(outTok, outToken: outTok));
+            }
             else if (CurrentToken.MatchingKind is MatchingKeywordKind.Ref && IsRefTypeModifierStart())
             {
                 var refTok = Consume();
@@ -1765,6 +1792,7 @@ internal sealed partial class Parser
 
         if (CurrentToken.Kind is TokenKind.LeftBracket or TokenKind.QuestionMark or TokenKind.Asterisk or TokenKind.Ampersand ||
             (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && (Peek().Kind is TokenKind.Ampersand || Peek().Kind is TokenKind.Asterisk)) ||
+            (CurrentToken.MatchingKind is MatchingKeywordKind.Out && Peek().Kind is TokenKind.Ampersand) ||
             (CurrentToken.Kind is TokenKind.Dot && Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot))
             type = ParseModifiedType(type);
 
@@ -1774,6 +1802,13 @@ internal sealed partial class Parser
         }
 
         return type;
+    }
+
+    private bool IsOutTypeModifierStart()
+    {
+        var next = Peek();
+        return next.Kind is TokenKind.Identifier or TokenKind.LeftParen &&
+               next.Span.GetStartLine(text) == CurrentToken.Span.GetStartLine(text);
     }
 
     /// <summary> Returns whether <c>ref</c> at the current token begins a <c>ref [mut] T</c> managed reference type. </summary>
@@ -2055,6 +2090,7 @@ internal sealed partial class Parser
 
         while (CurrentToken.Kind is TokenKind.LeftBracket or TokenKind.QuestionMark or TokenKind.Asterisk or TokenKind.Ampersand ||
                (CurrentToken.MatchingKind is MatchingKeywordKind.Mut && (Peek().Kind is TokenKind.Ampersand || Peek().Kind is TokenKind.Asterisk)) ||
+               (CurrentToken.MatchingKind is MatchingKeywordKind.Out && Peek().Kind is TokenKind.Ampersand) ||
                (CurrentToken.Kind is TokenKind.Dot && Peek(1).Kind is TokenKind.Dot && Peek(2).Kind is TokenKind.Dot))
         {
             PostfixTypeModifier modifier = CurrentToken.Kind switch
@@ -2065,6 +2101,7 @@ internal sealed partial class Parser
                 TokenKind.Ampersand => ParseReferenceTypeModifier(),
                 TokenKind.Dot => ParseVariadicTypeModifier(),
                 _ when CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Ampersand => ParseMutReferenceTypeModifier(),
+                _ when CurrentToken.MatchingKind is MatchingKeywordKind.Out && Peek().Kind is TokenKind.Ampersand => ParseOutReferenceTypeModifier(),
                 _ when CurrentToken.MatchingKind is MatchingKeywordKind.Mut && Peek().Kind is TokenKind.Asterisk => ParseMutPointerTypeModifier(),
                 _ => throw new InvalidOperationException()
             };
@@ -2164,6 +2201,15 @@ internal sealed partial class Parser
         var ampersand = Consume();
         Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
         return new ReferenceTypeModifier(ampersand, mutToken, lifetime);
+    }
+
+    /// <summary> Parses a postfix <c>out &amp;</c> out reference type modifier with an optional lifetime. </summary>
+    private ReferenceTypeModifier ParseOutReferenceTypeModifier()
+    {
+        var outToken = Consume();
+        var ampersand = Consume();
+        Token? lifetime = CurrentToken.Kind is TokenKind.Lifetime ? Consume() : null;
+        return new ReferenceTypeModifier(ampersand, lifetime: lifetime, outToken: outToken);
     }
 
     /// <summary> Parses a list of modifiers. </summary>

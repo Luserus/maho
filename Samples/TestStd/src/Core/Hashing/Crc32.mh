@@ -1,7 +1,7 @@
 namespace Std;
 
 // ISO-HDLC / IEEE 32-bit CRC checksum (polynomial 0xEDB88320), matching Eisho HeaderCRC32.
-public struct Crc32 : Default
+public struct Crc32 : Default, Constructor<>
 {
     internal crc: UInt32;
 
@@ -9,12 +9,12 @@ public struct Crc32 : Default
 
     func Default.Default() -> Crc32
     {
-        return new Crc32 { crc = 0xFFFFFFFF };
+        return new Crc32();
     }
 
-    public func New() -> Crc32
+    func Constructor.Init(this out&) -> ()
     {
-        return new Crc32 { crc = 0xFFFFFFFF };
+        this.crc = 0xFFFFFFFF;
     }
 
     public func Update(this mut&, bytes: UInt8[]&) -> ()
@@ -43,11 +43,13 @@ public struct Crc32 : Default
         this->crc = c;
     }
 
+    [MustUse("returns computed CRC32 checksum")]
     public func Finish(this&) -> UInt32 => ~this->crc;
 
+    [MustUse("returns computed CRC32 checksum")]
     public func Compute(bytes: UInt8[]&) -> UInt32
     {
-        let mut hasher: Crc32 = Crc32.New();
+        let mut hasher: Crc32 = new Crc32();
         hasher.Update(bytes);
         return hasher.Finish();
     }

@@ -368,7 +368,7 @@ internal sealed partial class ExpressionResolutionPass
                 if (!probedArgs[i].IsLambda &&
                     !probedArgs[i].ArgType.IsError &&
                     !probedArgs[i].ArgType.IsUnresolved &&
-                    !ContainsUncollapsedLiteral(probedArgs[i].ArgType))
+                    !TryGetUncollapsedLiteralType(probedArgs[i].ArgType, out _))
                 {
                     UnifyTypeForCallInference(allParams[recvSkip + i], probedArgs[i].ArgType, genericSubst);
                 }
@@ -377,6 +377,33 @@ internal sealed partial class ExpressionResolutionPass
             // Subpass 2: use expected return type to infer remaining unbound parameters (e.g. Transmute(bits)).
             if (expectedExpressionTypes.TryGetValue(call, out var expRet) && !expRet.IsLiteral && !expRet.IsInferred)
                 UnifyTypeForCallInference(fnSig.ReturnType, expRet, genericSubst);
+
+            // Subpass 2b: speculatively unify uncollapsed literal arguments (including lazy `let` literal bindings)
+            // against still-unbound generic parameters using their default type, matching Pass 1c in Calls.cs.
+            for (int i = 0; i < call.Arguments.Count && i < expectedParamCount; i++)
+            {
+                if (probedArgs[i].IsLambda ||
+                    probedArgs[i].ArgType.IsError ||
+                    probedArgs[i].ArgType.IsUnresolved ||
+                    !TryGetUncollapsedLiteralType(probedArgs[i].ArgType, out var litArgType))
+                {
+                    continue;
+                }
+
+                var rawParam = allParams[recvSkip + i];
+                var curParam = genericSubst.Count > 0 ? SubstituteTypeRef(rawParam, genericSubst) : rawParam;
+                if (curParam.Handle is { Kind: SymbolKind.GenericParameter } gpLit &&
+                    ContainsHandle(gpHandles, gpLit))
+                {
+                    var defLit = CollapseLiteralToDefault(litArgType);
+                    if (!defLit.IsError && !defLit.IsUnresolved && !ContainsUncollapsedLiteral(defLit))
+                        UnifyTypeForCallInference(rawParam, defLit, genericSubst);
+                }
+                else if (!curParam.IsError && !curParam.IsUnresolved && IsLiteralCompatibleWith(litArgType, curParam))
+                {
+                    UnifyTypeForCallInference(rawParam, curParam, genericSubst);
+                }
+            }
 
             // Fill default type arguments for still-unbound parameters.
             foreach (var gpH in gpHandles)
@@ -472,9 +499,9 @@ internal sealed partial class ExpressionResolutionPass
                     continue;
                 }
 
-                if (ContainsUncollapsedLiteral(argType))
+                if (TryGetUncollapsedLiteralType(argType, out var matchLitType))
                 {
-                    if (IsLiteralCompatibleWith(argType, paramType))
+                    if (IsLiteralCompatibleWith(matchLitType, paramType))
                     {
                         ranks[i] = 2;
                         assignCount++;

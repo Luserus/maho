@@ -2533,10 +2533,12 @@ internal sealed partial class ResolutionContext
         {
             ReceiverKind.Reference or ReceiverKind.Alias => KnownIntrinsics.Reference,
             ReceiverKind.MutReference or ReceiverKind.MutAlias => KnownIntrinsics.MutableReference,
+            ReceiverKind.OutReference or ReceiverKind.OutAlias => KnownIntrinsics.OutReference,
             ReceiverKind.Pointer => KnownIntrinsics.Pointer,
             ReceiverKind.MutPointer => KnownIntrinsics.MutablePointer,
             ReceiverKind.ManagedReference => KnownIntrinsics.ManagedReference,
             ReceiverKind.MutManagedReference => KnownIntrinsics.MutableManagedReference,
+            ReceiverKind.OutManagedReference => KnownIntrinsics.ManagedOutReference,
             _ => null
         };
         if (intrinsicName is not null)

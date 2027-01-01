@@ -74,6 +74,15 @@ internal sealed partial class IlLowerer
                 continue;
             }
 
+            if (ctx.AsyncStateMachines.TryGetValue(funcTok, out var asyncInfo))
+            {
+                AsyncLowerer.EmitFactoryBody(ctx, funcTok, symbol, asyncInfo, pendingOpenOffsets);
+                var asyncDropPlan = AsyncLowerer.EmitPollMethodBody(ctx, classifier, symbol, syntax.Body, asyncInfo, callableByName, pendingOpenOffsets);
+                if (!asyncInfo.DropFuncToken.IsNull)
+                    AsyncLowerer.EmitDropMethodBody(ctx, classifier, asyncInfo, callableByName, pendingOpenOffsets, asyncDropPlan);
+                continue;
+            }
+
             LowerCallable(ctx, classifier, funcTok, symbol, syntax.Body, isOpenGeneric, callModuleInit, callableByName, pendingOpenOffsets);
         }
 
@@ -93,6 +102,10 @@ internal sealed partial class IlLowerer
         // 2b. Lower synthetic static-field-only ModuleInit if MetadataLowerer created one without a FunctionSymbol.
         if (!ctx.ModuleInitFuncToken.IsNull && ctx.ModuleInitSymbol is null)
             LowerModuleInit(ctx, classifier, ctx.ModuleInitFuncToken, null, callableByName, pendingOpenOffsets);
+
+        // 2c. Lower synthetic static functions for captureless lambdas.
+        foreach (var (lamTok, lam, lamScope, lamRetType, lamParamTypes) in ctx.LoweredLambdas)
+            LowerCapturelessLambda(ctx, classifier, lamTok, lam, lamScope, lamRetType, lamParamTypes, callableByName, pendingOpenOffsets);
 
         // 3. Align ConcreteIlEnd and shift open-generic body offsets past ConcreteIlEnd.
         ulong concreteIlEnd = (ulong)EishoFormat.AlignUp((int)b.Il.ConcreteLength, EishoFormat.SectionAlignment);
@@ -250,6 +263,64 @@ internal sealed partial class IlLowerer
         }
 
         FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, state.PendingClauses, pendingOpenOffsets, localNames);
+    }
+
+    private static void LowerCapturelessLambda(
+        LoweringContext ctx,
+        OwnershipTypeClassifier classifier,
+        MetaToken funcTok,
+        LambdaExpression lam,
+        Scope lamScope,
+        TypeRef returnType,
+        IReadOnlyList<TypeRef> paramTypes,
+        Dictionary<string, MetaToken> callableByName,
+        List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets)
+    {
+        var res = ctx.Resolution;
+        ushort paramCount = (ushort)Math.Min(lam.Parameters.Count, paramTypes.Count);
+        var body = new EilBodyBuilder(paramCount, paramCount, EilBodyFlags.None);
+        var varSlots = new Dictionary<string, uint>(StringComparer.Ordinal);
+        var varByHandle = new Dictionary<SymbolHandle, uint>();
+        var varTypes = new Dictionary<uint, TypeRef>();
+
+        for (int i = 0; i < paramCount; i++)
+        {
+            var lp = lam.Parameters[i];
+            string pName = lp.Identifier is SimpleName lsn ? lsn.Name.Value : $"_p{i}";
+            varSlots[pName] = (uint)i;
+            varTypes[(uint)i] = paramTypes[i];
+            foreach (var entry in lamScope.GetLocalSymbols(new SymbolPart(pName)))
+            {
+                if (entry.Handle.Kind == SymbolKind.Parameter)
+                {
+                    varByHandle[entry.Handle] = (uint)i;
+                    break;
+                }
+            }
+        }
+
+        uint curBb = body.DefineBlock();
+        var state = new LowerState(ctx, classifier, body, varSlots, varByHandle, varTypes, callableByName, new(), isOpenGeneric: false)
+        {
+            CurrentReturnType = returnType
+        };
+
+        state.PushScope();
+        var val = LowerExpr(state, ref curBb, lam.Body);
+        if (!body.IsBlockTerminated(curBb))
+        {
+            state.EmitScopeExit(curBb, popCount: 1, excludeVar: GetMovedVar(val));
+            if (returnType.IsEmptyTuple)
+                EmitUnitReturn(state, curBb);
+            else
+                body.EmitRet(curBb, val);
+        }
+        else
+        {
+            state.PopScopeOnly();
+        }
+
+        FinalizeBody(ctx, funcTok, body, EishoFormat.NoneIndex, isOpenGeneric: false, state.PendingClauses, pendingOpenOffsets, localNames: null);
     }
 
     private static void LowerPropertyAccessor(
@@ -710,6 +781,7 @@ internal sealed partial class IlLowerer
         public Dictionary<uint, GeneratorLoweringInfo> GeneratorVarSlots { get; } = [];
         public Dictionary<uint, IReadOnlyList<TypeRef>?> GeneratorVarTypeArgs { get; } = [];
         public GeneratorLoweringState? Generator { get; set; }
+        public AsyncLoweringState? Async { get; set; }
         public int TryDepth { get; set; }
         public TypeRef CurrentReturnType { get; init; } = TypeRef.Unresolved;
 
@@ -866,6 +938,8 @@ internal sealed partial class IlLowerer
         List<(uint BodyRowIndex, uint RelativeOffset)> pendingOpenOffsets,
         IReadOnlyList<string?>? localNames = null)
         => FinalizeBody(ctx, funcTok, body, firstLocalVar, isOpenGeneric, [], pendingOpenOffsets, localNames);
+
+    internal static MetaToken GetUnitTypeTokenForAsync(LoweringContext ctx) => GetUnitTypeToken(ctx);
 
     private static void EmitUnitReturn(LowerState s, uint bb)
     {

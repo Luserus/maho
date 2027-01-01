@@ -345,10 +345,16 @@ internal sealed partial class IntrinsicDiscoveryPass
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "constructors cannot be declared static", source);
                     return;
                 }
-                if (opKind == OperatorKind.ManagedConstructor &&
-                    method.Syntax?.Signature.Parameters is not [{ Declarator.ReceiverKind: ReceiverKind.MutManagedReference }, ..])
+                if (opKind == OperatorKind.Constructor &&
+                    method.Syntax?.Signature.Parameters is not [{ Declarator.ReceiverKind: ReceiverKind.OutReference or ReceiverKind.MutReference }, ..])
                 {
-                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "managed constructors must take a 'ref mut this' receiver", source);
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "constructors must take a 'this out&' receiver", source);
+                    return;
+                }
+                if (opKind == OperatorKind.ManagedConstructor &&
+                    method.Syntax?.Signature.Parameters is not [{ Declarator.ReceiverKind: ReceiverKind.OutManagedReference or ReceiverKind.MutManagedReference }, ..])
+                {
+                    context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "managed constructors must take an 'out this' receiver", source);
                     return;
                 }
                 if (!isVoidReturn)
@@ -426,9 +432,10 @@ internal sealed partial class IntrinsicDiscoveryPass
                 }
                 break;
 
-            // AddressOf & AddressOfMut
+            // AddressOf, AddressOfMut & AddressOfOut
             case OperatorKind.AddressOf:
             case OperatorKind.AddressOfMut:
+            case OperatorKind.AddressOfOut:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "must be declared as an instance method", source);
@@ -1103,6 +1110,7 @@ internal sealed partial class IntrinsicDiscoveryPass
         foreach (var fn in context.FunctionSymbols)
         {
             fn.Flags |= ExtractReflectionEffectFlags(fn.Syntax?.Attributes);
+            fn.MustUseReason ??= ExtractMustUseReason(fn.Syntax?.Attributes, fn.EnclosingScope);
             if (fn.IntrinsicSignature is { } sig && sig.StartsWith("Reflection.", StringComparison.Ordinal))
                 fn.Flags |= FunctionFlags.ReflectsReadOnly;
         }
@@ -1152,5 +1160,44 @@ internal sealed partial class IntrinsicDiscoveryPass
             }
         }
         return flags;
+    }
+
+    private string? ExtractMustUseReason(IReadOnlyList<AttributeListSyntax>? attrLists, Scope scope)
+    {
+        if (attrLists is not { Count: > 0 })
+            return null;
+
+        for (int li = 0; li < attrLists.Count; li++)
+        {
+            foreach (var app in attrLists[li].Attributes)
+            {
+                if (!MatchesAttributeName(app, KnownIntrinsics.MustUseAttribute, context.DiscoveredOperators.MustUseAttribute))
+                    continue;
+
+                if (app.Arguments.Count == 0)
+                    return string.Empty;
+
+                if (app.Arguments.Count != 1)
+                {
+                    context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                        app.GetSpan() ?? default,
+                        "accepts at most one string literal reason argument",
+                        app.GetSource(),
+                        KnownIntrinsics.MustUseAttribute);
+                    return string.Empty;
+                }
+
+                if (ExtractLiteralString(app.Arguments[0], scope) is { } reason)
+                    return reason;
+
+                context.Diagnostics.ReportInvalidIntrinsicAttributeSignature(
+                    app.Arguments[0].GetSpan() ?? default,
+                    "argument to 'MustUse' must be a string literal or compile-time string constant",
+                    app.GetSource(),
+                    KnownIntrinsics.MustUseAttribute);
+                return string.Empty;
+            }
+        }
+        return null;
     }
 }

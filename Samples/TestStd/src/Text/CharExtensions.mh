@@ -6,6 +6,7 @@ namespace Std;
 // Placed in namespace Std so Std.* modules get Char methods without importing unrelated Std.Text symbols.
 public extension Char
 {
+    [MustUse("pure char conversion")]
     public func FromUInt32(codepoint: UInt32) -> Char?
     {
         if (codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF))
@@ -18,27 +19,36 @@ public extension Char
         return codepoint as Char;
     }
 
+    [MustUse("pure char classification")]
     public func IsAscii(this) -> Bool => (this as UInt32) <= 0x7F;
 
+    [MustUse("pure char classification")]
     public func IsAsciiDigit(this) -> Bool => this >= '0' && this <= '9';
 
+    [MustUse("pure char classification")]
     public func IsAsciiHexDigit(this) -> Bool =>
         this.IsAsciiDigit() || (this >= 'A' && this <= 'F') || (this >= 'a' && this <= 'f');
 
+    [MustUse("pure char classification")]
     public func IsAsciiUpper(this) -> Bool => this >= 'A' && this <= 'Z';
 
+    [MustUse("pure char classification")]
     public func IsAsciiLower(this) -> Bool => this >= 'a' && this <= 'z';
 
+    [MustUse("pure char classification")]
     public func IsAsciiLetter(this) -> Bool => this.IsAsciiUpper() || this.IsAsciiLower();
 
+    [MustUse("pure char classification")]
     public func IsAsciiAlphaNumeric(this) -> Bool => this.IsAsciiLetter() || this.IsAsciiDigit();
 
+    [MustUse("pure char classification")]
     public func IsAsciiWhitespace(this) -> Bool
     {
         let c: UInt32 = this as UInt32;
         return this == ' ' || this == '\t' || this == '\n' || this == '\r' || c == 0x0B || c == 0x0C;
     }
 
+    [MustUse("pure char classification")]
     public func IsAsciiPunctuation(this) -> Bool
     {
         let c: UInt32 = this as UInt32;
@@ -48,18 +58,21 @@ public extension Char
             || (c >= 0x7B && c <= 0x7E);
     }
 
+    [MustUse("pure char classification")]
     public func IsAsciiGraphic(this) -> Bool
     {
         let c: UInt32 = this as UInt32;
         return c >= 0x21 && c <= 0x7E;
     }
 
+    [MustUse("pure char classification")]
     public func IsControl(this) -> Bool
     {
         let c: UInt32 = this as UInt32;
         return c <= 0x1F || (c >= 0x7F && c <= 0x9F);
     }
 
+    [MustUse("returns lowercased ASCII char")]
     public func ToAsciiLower(this) -> Char
     {
         if (this.IsAsciiUpper())
@@ -67,6 +80,7 @@ public extension Char
         return this;
     }
 
+    [MustUse("returns uppercased ASCII char")]
     public func ToAsciiUpper(this) -> Char
     {
         if (this.IsAsciiLower())
@@ -74,6 +88,7 @@ public extension Char
         return this;
     }
 
+    [MustUse("pure digit conversion")]
     public func ToDigit(this, radix: UInt32) -> UInt32?
     {
         if (radix < 2 || radix > 36)
@@ -98,6 +113,7 @@ public extension Char
         return <UInt32?>.Some(val);
     }
 
+    [MustUse("pure char classification")]
     public func IsWhitespace(this) -> Bool
     {
         if (this.IsAscii())
@@ -109,6 +125,7 @@ public extension Char
             || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
     }
 
+    [MustUse("pure char classification")]
     public func IsLetter(this) -> Bool
     {
         if (this.IsAscii())
@@ -120,12 +137,16 @@ public extension Char
             || (c >= 0x00F8 && c <= 0x024F);
     }
 
+    [MustUse("pure char classification")]
     public func IsDigit(this) -> Bool => this.IsAsciiDigit();
 
+    [MustUse("pure char classification")]
     public func IsIdentifierStart(this) -> Bool => this == '_' || this.IsLetter();
 
+    [MustUse("pure char classification")]
     public func IsIdentifierContinue(this) -> Bool => this == '_' || this.IsLetter() || this.IsDigit();
 
+    [MustUse("pure UTF-8 length query")]
     public func Utf8Length(this) -> NUInt
     {
         let cp: UInt32 = this as UInt32;

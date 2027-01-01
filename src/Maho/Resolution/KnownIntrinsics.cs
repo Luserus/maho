@@ -21,6 +21,7 @@ internal static class KnownIntrinsics
     public const string ImportAttribute = "Import";
     public const string ReflectsReadOnlyAttribute = "ReflectsReadOnly";
     public const string ReflectsEmitAttribute = "ReflectsEmit";
+    public const string MustUseAttribute = "MustUse";
     public const string MacroDerive = "Derive";
 
     public static readonly HashSet<string> KnownIntrinsicMacroKinds = new(StringComparer.Ordinal)
@@ -86,8 +87,11 @@ internal static class KnownIntrinsics
     public const string MutablePointer = "MutablePointer";
     public const string Reference = "Reference";
     public const string MutableReference = "MutableReference";
+    public const string OutReference = "OutReference";
     public const string ManagedReference = "ManagedReference";
     public const string MutableManagedReference = "MutableManagedReference";
+    public const string ManagedOutReference = "ManagedOutReference";
+    public const string MaybeUninit = "MaybeUninit";
     public const string Metadata = "Metadata";
     public const string TypeInfo = "TypeInfo";
 
@@ -108,11 +112,15 @@ internal static class KnownIntrinsics
     public const string Range = "Range";
     public const string RangeInclusive = "RangeInclusive";
     public const string RangeFrom = "RangeFrom";
+    public const string RangeFromChecked = "RangeFromChecked";
+    public const string RangeFromCheckedInclusive = "RangeFromCheckedInclusive";
     public const string RangeTo = "RangeTo";
     public const string RangeToInclusive = "RangeToInclusive";
     public const string RangeFull = "RangeFull";
     public const string SteppingRange = "SteppingRange";
     public const string SteppingRangeInclusive = "SteppingRangeInclusive";
+    public const string CheckedSteppingRange = "CheckedSteppingRange";
+    public const string CheckedSteppingRangeInclusive = "CheckedSteppingRangeInclusive";
 
     // Operator Full Names
     public const string OpAddition = "Addition";
@@ -143,6 +151,7 @@ internal static class KnownIntrinsics
 
     public const string OpAddressOf = "AddressOf";
     public const string OpAddressOfMut = "AddressOfMut";
+    public const string OpAddressOfOut = "AddressOfOut";
     public const string OpDereference = "Dereference";
     public const string OpIndirectMemberAccess = "IndirectMemberAccess";
     public const string OpIndirectMemberAccessMut = "IndirectMemberAccessMut";
@@ -169,6 +178,8 @@ internal static class KnownIntrinsics
     public const string OpDestructor = "Destructor";
     public const string PureDeref = "PureDeref";
     public const string MayDangle = "MayDangle";
+    public const string AllowUninit = "AllowUninit";
+    public const string WhenInitOnly = "WhenInitOnly";
     public const string Future = "Future";
     public const string AsyncIterator = "AsyncIterator";
     public const string Poll = "Poll";
@@ -236,18 +247,22 @@ internal static class KnownIntrinsics
     public const string FnFunctionInvoke = "Function.Invoke(TParams...)";
     public const string FnReferenceDeref = "Reference.Deref()";
     public const string FnMutableReferenceDeref = "MutableReference.Deref()";
+    public const string FnOutReferenceDeref = "OutReference.Deref()";
     public const string FnPointerDeref = "Pointer.Deref()";
     public const string FnMutablePointerDeref = "MutablePointer.Deref()";
     public const string FnManagedReferenceDeref = "ManagedReference.Deref()";
     public const string FnMutableManagedReferenceDeref = "MutableManagedReference.Deref()";
     public const string FnStructAddressOf = "Struct.AddressOf()";
     public const string FnStructAddressOfMut = "Struct.AddressOfMut()";
+    public const string FnStructAddressOfOut = "Struct.AddressOfOut()";
     public const string FnStructNew = "Struct.New()";
     public const string FnStructDefaultInit = "Struct.DefaultInit()";
     public const string FnClassNew = "Class.New()";
     public const string FnClassDefaultInit = "Class.DefaultInit()";
     public const string FnReferenceArrow = "Reference.Arrow()";
     public const string FnMutableReferenceArrow = "MutableReference.Arrow()";
+    public const string FnOutReferenceArrow = "OutReference.Arrow()";
+    public const string FnOutReferenceCastMutPtr = "OutReference.Cast<T mut*>()";
     public const string FnPointerArrow = "Pointer.Arrow()";
     public const string FnMutablePointerArrow = "MutablePointer.Arrow()";
     public const string FnManagedReferenceArrow = "ManagedReference.Arrow()";
@@ -349,9 +364,9 @@ internal static class KnownIntrinsics
         Layout, Sized, Managed,
         Transfer, Move, Copy,
         Object, Class, Struct, Enum, Function, Method, Tuple,
-        Pointer, MutablePointer, Reference, MutableReference, ManagedReference, MutableManagedReference, Metadata, TypeInfo,
-        Slice, Array, Optional, Throwable, Future, AsyncIterator,
-        Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, SteppingRange, SteppingRangeInclusive
+        Pointer, MutablePointer, Reference, MutableReference, OutReference, ManagedReference, MutableManagedReference, ManagedOutReference, MaybeUninit, Metadata, TypeInfo,
+        Slice, Array, Optional, Throwable, Future, AsyncIterator, PureDeref,
+        Range, RangeInclusive, RangeFrom, RangeFromChecked, RangeFromCheckedInclusive, RangeTo, RangeToInclusive, RangeFull, SteppingRange, SteppingRangeInclusive, CheckedSteppingRange, CheckedSteppingRangeInclusive
     ];
 
     public static readonly HashSet<string> AllKnownConstTypes =
@@ -394,7 +409,7 @@ internal static class KnownIntrinsics
         OpLessThan, OpLessThanOrEqual, OpGreaterThan, OpGreaterThanOrEqual,
         OpLogicalAnd, OpLogicalOr,
         OpUnaryNegation, OpUnaryPositive, OpLogicalNot, OpBitwiseNot,
-        OpAddressOf, OpAddressOfMut, OpDereference, OpIndirectMemberAccess, OpIndirectMemberAccessMut,
+        OpAddressOf, OpAddressOfMut, OpAddressOfOut, OpDereference, OpIndirectMemberAccess, OpIndirectMemberAccessMut,
         OpIndexerGetter, OpIndexerSetter,
         OpGenericGet, OpGenericGetMut, OpGenericSet,
         OpAdditionAssignment, OpSubtractionAssignment, OpMultiplicationAssignment,
@@ -457,6 +472,7 @@ internal static class KnownIntrinsics
             case OpBitwiseNot: kind = OperatorKind.BitwiseNot; return true;
             case OpAddressOf: kind = OperatorKind.AddressOf; return true;
             case OpAddressOfMut: kind = OperatorKind.AddressOfMut; return true;
+            case OpAddressOfOut: kind = OperatorKind.AddressOfOut; return true;
             case OpDereference: kind = OperatorKind.Dereference; return true;
             case OpIndirectMemberAccess: kind = OperatorKind.IndirectMemberAccess; return true;
             case OpIndirectMemberAccessMut: kind = OperatorKind.IndirectMemberAccessMut; return true;
@@ -573,6 +589,7 @@ internal static class KnownIntrinsics
         OperatorKind.BitwiseNot => OpBitwiseNot,
         OperatorKind.AddressOf => OpAddressOf,
         OperatorKind.AddressOfMut => OpAddressOfMut,
+        OperatorKind.AddressOfOut => OpAddressOfOut,
         OperatorKind.Dereference => OpDereference,
         OperatorKind.IndirectMemberAccess => OpIndirectMemberAccess,
         OperatorKind.IndirectMemberAccessMut => OpIndirectMemberAccessMut,
@@ -742,8 +759,11 @@ internal static class KnownIntrinsics
             case MutablePointer: kind = IntrinsicTypeKind.MutablePointer; return true;
             case Reference: kind = IntrinsicTypeKind.Reference; return true;
             case MutableReference: kind = IntrinsicTypeKind.MutableReference; return true;
+            case OutReference: kind = IntrinsicTypeKind.OutReference; return true;
             case ManagedReference: kind = IntrinsicTypeKind.ManagedReference; return true;
             case MutableManagedReference: kind = IntrinsicTypeKind.MutableManagedReference; return true;
+            case ManagedOutReference: kind = IntrinsicTypeKind.ManagedOutReference; return true;
+            case MaybeUninit: kind = IntrinsicTypeKind.MaybeUninit; return true;
             case Metadata: kind = IntrinsicTypeKind.Metadata; return true;
             case TypeInfo: kind = IntrinsicTypeKind.TypeInfo; return true;
             case Layout: kind = IntrinsicTypeKind.Layout; return true;
@@ -757,14 +777,19 @@ internal static class KnownIntrinsics
             case Optional: kind = IntrinsicTypeKind.Optional; return true;
             case Future: kind = IntrinsicTypeKind.Future; return true;
             case AsyncIterator: kind = IntrinsicTypeKind.AsyncIterator; return true;
+            case PureDeref: kind = IntrinsicTypeKind.PureDeref; return true;
             case Range: kind = IntrinsicTypeKind.Range; return true;
             case RangeInclusive: kind = IntrinsicTypeKind.RangeInclusive; return true;
             case RangeFrom: kind = IntrinsicTypeKind.RangeFrom; return true;
+            case RangeFromChecked: kind = IntrinsicTypeKind.RangeFromChecked; return true;
+            case RangeFromCheckedInclusive: kind = IntrinsicTypeKind.RangeFromCheckedInclusive; return true;
             case RangeTo: kind = IntrinsicTypeKind.RangeTo; return true;
             case RangeToInclusive: kind = IntrinsicTypeKind.RangeToInclusive; return true;
             case RangeFull: kind = IntrinsicTypeKind.RangeFull; return true;
             case SteppingRange: kind = IntrinsicTypeKind.SteppingRange; return true;
             case SteppingRangeInclusive: kind = IntrinsicTypeKind.SteppingRangeInclusive; return true;
+            case CheckedSteppingRange: kind = IntrinsicTypeKind.CheckedSteppingRange; return true;
+            case CheckedSteppingRangeInclusive: kind = IntrinsicTypeKind.CheckedSteppingRangeInclusive; return true;
             default: kind = IntrinsicTypeKind.None; return false;
         }
     }
@@ -804,8 +829,11 @@ internal static class KnownIntrinsics
         IntrinsicTypeKind.MutablePointer => MutablePointer,
         IntrinsicTypeKind.Reference => Reference,
         IntrinsicTypeKind.MutableReference => MutableReference,
+        IntrinsicTypeKind.OutReference => OutReference,
         IntrinsicTypeKind.ManagedReference => ManagedReference,
         IntrinsicTypeKind.MutableManagedReference => MutableManagedReference,
+        IntrinsicTypeKind.ManagedOutReference => ManagedOutReference,
+        IntrinsicTypeKind.MaybeUninit => MaybeUninit,
         IntrinsicTypeKind.Metadata => Metadata,
         IntrinsicTypeKind.TypeInfo => TypeInfo,
         IntrinsicTypeKind.Layout => Layout,
@@ -819,14 +847,19 @@ internal static class KnownIntrinsics
         IntrinsicTypeKind.Optional => Optional,
         IntrinsicTypeKind.Future => Future,
         IntrinsicTypeKind.AsyncIterator => AsyncIterator,
+        IntrinsicTypeKind.PureDeref => PureDeref,
         IntrinsicTypeKind.Range => Range,
         IntrinsicTypeKind.RangeInclusive => RangeInclusive,
         IntrinsicTypeKind.RangeFrom => RangeFrom,
+        IntrinsicTypeKind.RangeFromChecked => RangeFromChecked,
+        IntrinsicTypeKind.RangeFromCheckedInclusive => RangeFromCheckedInclusive,
         IntrinsicTypeKind.RangeTo => RangeTo,
         IntrinsicTypeKind.RangeToInclusive => RangeToInclusive,
         IntrinsicTypeKind.RangeFull => RangeFull,
         IntrinsicTypeKind.SteppingRange => SteppingRange,
         IntrinsicTypeKind.SteppingRangeInclusive => SteppingRangeInclusive,
+        IntrinsicTypeKind.CheckedSteppingRange => CheckedSteppingRange,
+        IntrinsicTypeKind.CheckedSteppingRangeInclusive => CheckedSteppingRangeInclusive,
         _ => string.Empty
     };
 
@@ -881,18 +914,22 @@ internal static class KnownIntrinsics
         {
             case FnReferenceDeref: kind = IntrinsicFunctionKind.ReferenceDeref; return true;
             case FnMutableReferenceDeref: kind = IntrinsicFunctionKind.MutableReferenceDeref; return true;
+            case FnOutReferenceDeref: kind = IntrinsicFunctionKind.OutReferenceDeref; return true;
             case FnPointerDeref: kind = IntrinsicFunctionKind.PointerDeref; return true;
             case FnMutablePointerDeref: kind = IntrinsicFunctionKind.MutablePointerDeref; return true;
             case FnManagedReferenceDeref: kind = IntrinsicFunctionKind.ManagedReferenceDeref; return true;
             case FnMutableManagedReferenceDeref: kind = IntrinsicFunctionKind.MutableManagedReferenceDeref; return true;
             case FnStructAddressOf: kind = IntrinsicFunctionKind.StructAddressOf; return true;
             case FnStructAddressOfMut: kind = IntrinsicFunctionKind.StructAddressOfMut; return true;
+            case FnStructAddressOfOut: kind = IntrinsicFunctionKind.StructAddressOfOut; return true;
             case FnStructNew: kind = IntrinsicFunctionKind.StructNew; return true;
             case FnStructDefaultInit: kind = IntrinsicFunctionKind.StructDefaultInit; return true;
             case FnClassNew: kind = IntrinsicFunctionKind.ClassNew; return true;
             case FnClassDefaultInit: kind = IntrinsicFunctionKind.ClassDefaultInit; return true;
             case FnReferenceArrow: kind = IntrinsicFunctionKind.ReferenceArrow; return true;
             case FnMutableReferenceArrow: kind = IntrinsicFunctionKind.MutableReferenceArrow; return true;
+            case FnOutReferenceArrow: kind = IntrinsicFunctionKind.OutReferenceArrow; return true;
+            case FnOutReferenceCastMutPtr: kind = IntrinsicFunctionKind.OutReferenceCastMutPtr; return true;
             case FnPointerArrow: kind = IntrinsicFunctionKind.PointerArrow; return true;
             case FnMutablePointerArrow: kind = IntrinsicFunctionKind.MutablePointerArrow; return true;
             case FnManagedReferenceArrow: kind = IntrinsicFunctionKind.ManagedReferenceArrow; return true;
@@ -1045,8 +1082,11 @@ internal enum IntrinsicTypeKind : byte
     MutablePointer,
     Reference,
     MutableReference,
+    OutReference,
     ManagedReference,
     MutableManagedReference,
+    ManagedOutReference,
+    MaybeUninit,
     Metadata,
     TypeInfo,
     Layout,
@@ -1060,14 +1100,19 @@ internal enum IntrinsicTypeKind : byte
     Optional,
     Future,
     AsyncIterator,
+    PureDeref,
     Range,
     RangeInclusive,
     RangeFrom,
+    RangeFromChecked,
+    RangeFromCheckedInclusive,
     RangeTo,
     RangeToInclusive,
     RangeFull,
     SteppingRange,
-    SteppingRangeInclusive
+    SteppingRangeInclusive,
+    CheckedSteppingRange,
+    CheckedSteppingRangeInclusive
 }
 
 /// <summary>Canonical enum identifying compiler-known <c>const</c>-only intrinsic types.</summary>
@@ -1098,18 +1143,22 @@ internal enum IntrinsicFunctionKind : byte
     None = 0,
     ReferenceDeref,
     MutableReferenceDeref,
+    OutReferenceDeref,
     PointerDeref,
     MutablePointerDeref,
     ManagedReferenceDeref,
     MutableManagedReferenceDeref,
     StructAddressOf,
     StructAddressOfMut,
+    StructAddressOfOut,
     StructNew,
     StructDefaultInit,
     ClassNew,
     ClassDefaultInit,
     ReferenceArrow,
     MutableReferenceArrow,
+    OutReferenceArrow,
+    OutReferenceCastMutPtr,
     PointerArrow,
     MutablePointerArrow,
     ManagedReferenceArrow,

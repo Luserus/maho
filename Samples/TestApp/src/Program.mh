@@ -1,5 +1,11 @@
-// Verification application exercising the modular TestStd standard library workspace.
 using Std;
+using Std.IO.Console;
 
+let mut allOk: Bool = true;
+allOk = RunAsyncTests() && allOk;
+allOk = RunRangeTests() && allOk;
 
-RunReflectionTestsAndBench();
+if (allOk)
+    WriteLine("ALL_PASS");
+else
+    WriteLine("SOME_FAIL");

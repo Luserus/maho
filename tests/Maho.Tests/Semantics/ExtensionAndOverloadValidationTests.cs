@@ -474,4 +474,33 @@ public sealed class ExtensionAndOverloadValidationTests
 
         Assert.False(compilation.HasErrors, string.Join("; ", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
+
+    [Fact]
+    public void GenericParameterMemberLookup_InExtensionWithSameNameMethod_ResolvesTraitBound()
+    {
+        var compilation = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public unsealed trait MyEq<TOther> where TOther : ?Sized, !Managed
+            {
+                func Equals(this&, other: TOther&) -> bool;
+            }
+
+            public struct Wrapper<T> where T : Struct, Sized
+            {
+                public value: T;
+            }
+
+            public extension<T> Wrapper<T> : MyEq<Wrapper<T>>
+                where T : Struct, Sized, MyEq<T>
+            {
+                public func Equals(this&, other: Wrapper<T>&) -> bool
+                {
+                    return this.value.Equals(&other.value);
+                }
+            }
+            """);
+
+        Assert.False(compilation.HasErrors, string.Join("; ", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
 }

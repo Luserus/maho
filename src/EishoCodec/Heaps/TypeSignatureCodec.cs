@@ -110,25 +110,26 @@ public sealed class TypeSignatureEncoder
         return this;
     }
 
-    public TypeSignatureEncoder Reference(bool isMutable, LifetimeKind lifetime, uint lifetimeIndex, Action<TypeSignatureEncoder> elem)
+    public TypeSignatureEncoder Reference(bool isMutable, LifetimeKind lifetime, uint lifetimeIndex, Action<TypeSignatureEncoder> elem, bool isOut = false)
     {
         bool hasLifetime = lifetime != LifetimeKind.None;
         buffer.Add((byte)TypeSigTag.Reference);
-        buffer.Add((byte)((isMutable ? 1 : 0) | (hasLifetime ? 2 : 0)));
+        buffer.Add((byte)(((isMutable || isOut) ? 1 : 0) | (hasLifetime ? 2 : 0) | (isOut ? 4 : 0)));
         if (hasLifetime)
             LifetimeVar(lifetime, lifetimeIndex);
         elem(this);
         return this;
     }
 
-    public TypeSignatureEncoder StorageAlias(bool isMutable, bool isUnsafe, bool isRValue, LifetimeKind lifetime, uint lifetimeIndex, Action<TypeSignatureEncoder> elem)
+    public TypeSignatureEncoder StorageAlias(bool isMutable, bool isUnsafe, bool isRValue, LifetimeKind lifetime, uint lifetimeIndex, Action<TypeSignatureEncoder> elem, bool isOut = false)
     {
         bool hasLifetime = lifetime != LifetimeKind.None;
         byte flags = (byte)(
-            (isMutable ? 1 : 0) |
+            ((isMutable || isOut) ? 1 : 0) |
             (hasLifetime ? 2 : 0) |
             (isUnsafe ? 4 : 0) |
-            (isRValue ? 8 : 0));
+            (isRValue ? 8 : 0) |
+            (isOut ? 16 : 0));
         buffer.Add((byte)TypeSigTag.StorageAlias);
         buffer.Add(flags);
         if (hasLifetime)
@@ -137,10 +138,10 @@ public sealed class TypeSignatureEncoder
         return this;
     }
 
-    public TypeSignatureEncoder ManagedReference(bool isMutable, Action<TypeSignatureEncoder> elem)
+    public TypeSignatureEncoder ManagedReference(bool isMutable, Action<TypeSignatureEncoder> elem, bool isOut = false)
     {
         buffer.Add((byte)TypeSigTag.ManagedReference);
-        buffer.Add((byte)(isMutable ? 1 : 0));
+        buffer.Add((byte)(((isMutable || isOut) ? 1 : 0) | (isOut ? 2 : 0)));
         elem(this);
         return this;
     }
@@ -408,6 +409,7 @@ public static class TypeSignatureFormatter
                 byte flags = sig[pos++];
                 bool isMut = (flags & 1) != 0;
                 bool hasLt = (flags & 2) != 0;
+                bool isOut = (flags & 4) != 0;
                 string ltText = string.Empty;
                 if (hasLt)
                 {
@@ -416,7 +418,7 @@ public static class TypeSignatureFormatter
                     ltText = ltSb.ToString();
                 }
                 FormatOne(sig, ref pos, sb, tokenResolver, depth + 1);
-                sb.Append(isMut ? " mut&" : "&");
+                sb.Append(isOut ? " out&" : (isMut ? " mut&" : "&"));
                 if (hasLt) sb.Append(ltText);
                 break;
             }
@@ -428,6 +430,7 @@ public static class TypeSignatureFormatter
                 bool hasLt = (flags & 2) != 0;
                 bool isUnsafe = (flags & 4) != 0;
                 bool isRValue = (flags & 8) != 0;
+                bool isOut = (flags & 16) != 0;
                 string ltText = string.Empty;
                 if (hasLt)
                 {
@@ -442,7 +445,8 @@ public static class TypeSignatureFormatter
                     (false, true) => "&&",
                     (false, false) => "&"
                 };
-                if (isMut) sb.Append("mut ");
+                if (isOut) sb.Append("out ");
+                else if (isMut) sb.Append("mut ");
                 sb.Append(op);
                 if (hasLt) sb.Append(ltText).Append(' ');
                 FormatOne(sig, ref pos, sb, tokenResolver, depth + 1);
@@ -451,8 +455,10 @@ public static class TypeSignatureFormatter
             case TypeSigTag.ManagedReference:
             {
                 if ((uint)pos >= (uint)sig.Length) throw new InvalidDataException("Truncated managed ref flags.");
-                bool isMut = (sig[pos++] & 1) != 0;
-                sb.Append(isMut ? "ref mut " : "ref ");
+                byte flags = sig[pos++];
+                bool isMut = (flags & 1) != 0;
+                bool isOut = (flags & 2) != 0;
+                sb.Append(isOut ? "out " : (isMut ? "ref mut " : "ref "));
                 FormatOne(sig, ref pos, sb, tokenResolver, depth + 1);
                 break;
             }

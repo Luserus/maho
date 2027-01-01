@@ -28,6 +28,7 @@ internal sealed class ResolvedTree
     private readonly Dictionary<ForExpression, ForLoopLoweringInfo> forLoopInfos = [];
     private readonly Dictionary<RangePattern, (SymbolHandle GeMethod, SymbolHandle HiMethod)> rangePatternOps = [];
     private readonly Dictionary<IsExpression, IsCheckInfo> isCheckInfos = [];
+    private readonly HashSet<Expression> whenInitOnlyCoercions = [];
 
     /// <summary>Records resolved <c>&gt;=</c> and <c>&lt;=</c>/<c>&lt;</c> operator methods for a range pattern.</summary>
     public void SetRangePatternOps(RangePattern rangePattern, SymbolHandle geMethod, SymbolHandle hiMethod)
@@ -632,6 +633,20 @@ internal sealed class ResolvedTree
     }
 
     /// <summary> Clears all resolved syntax-to-symbol bindings. </summary>
+    /// <summary>Marks an expression as subject to a <c>[WhenInitOnly]</c> implicit coercion requiring initialization proof in <c>MoveAnalysis</c>.</summary>
+    public void MarkWhenInitOnlyCoercion(Expression expr)
+    {
+        if (IsParallel) { lock (gate) whenInitOnlyCoercions.Add(expr); return; }
+        whenInitOnlyCoercions.Add(expr);
+    }
+
+    /// <summary>Returns whether <paramref name="expr"/> requires a <c>[WhenInitOnly]</c> initialization proof.</summary>
+    public bool RequiresWhenInitOnlyProof(Expression expr)
+    {
+        if (IsParallel) { lock (gate) return whenInitOnlyCoercions.Contains(expr); }
+        return whenInitOnlyCoercions.Contains(expr);
+    }
+
     public void Clear()
     {
         references.Clear();
@@ -655,5 +670,6 @@ internal sealed class ResolvedTree
         unboundTypeMethodCalls.Clear();
         resolvedLambdas.Clear();
         resolvedLambdaSet.Clear();
+        whenInitOnlyCoercions.Clear();
     }
 }

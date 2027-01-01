@@ -418,12 +418,12 @@ public struct Int32 : SignedInteger, Addition<Int32, Int32>,
     [IntrinsicFunction("Int32.BitwiseNot()")]
     func BitwiseNot.BitwiseNot(this) -> Int32;
 
-    func Hashable.Hash(this&) -> UInt64
+    public func Hash(this&) -> UInt64
     {
         return (((*this) as Int64) as UInt64) * 11400714819323198485;
     }
 
-    func Equatable.Equals(this&, other: Int32&) -> Bool
+    public func Equals(this&, other: Int32&) -> Bool
     {
         return (*this) == (*other);
     }
@@ -549,7 +549,7 @@ public struct Int32 : SignedInteger, Addition<Int32, Int32>,
     [IntrinsicFunction("Int32.Cast<Float32>()")]
     func ImplicitCast.ImplicitCast(this&) -> Float32;
 
-    func Comparable.Compare(this&, other: Int32&) -> Ordering
+    public func Compare(this&, other: Int32&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

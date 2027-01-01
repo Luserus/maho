@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EishoCodec\EishoCodec.csproj" />
+    <ProjectReference Include="..\EishoLlvm\EishoLlvm.csproj" />
   </ItemGroup>
 
 </Project>

@@ -428,7 +428,7 @@ public struct Int16 : SignedInteger, Addition<Int16, Int16>,
     [IntrinsicFunction("Int16.Cast<Float16>()")]
     func ExplicitCast.Cast(this&) -> Float16;
 
-    func Comparable.Compare(this&, other: Int16&) -> Ordering
+    public func Compare(this&, other: Int16&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

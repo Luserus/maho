@@ -659,6 +659,7 @@ internal sealed class SemanticTokenClassifier
                 if (range.End is not null) CollectAstDeclarationsAndKeywords(range.End);
                 if (range.StepDotDotToken is not null) AddToken(range.StepDotDotToken, "operator", priority: 100);
                 if (range.Step is not null) CollectAstDeclarationsAndKeywords(range.Step);
+                if (range.CheckedEndToken is not null) AddToken(range.CheckedEndToken, "operator", priority: 100);
                 return;
 
             case UnaryExpression unary:
@@ -747,6 +748,8 @@ internal sealed class SemanticTokenClassifier
                 if (forExpr.ConstKeyword is { } constForKw)
                     AddToken(constForKw, "keyword", ControlKeywordModifiers, priority: 110);
                 AddToken(forExpr.Keyword, "keyword", ControlKeywordModifiers, priority: 110);
+                if (forExpr.AwaitKeyword is { } awaitForKw)
+                    AddToken(awaitForKw, "keyword", ControlKeywordModifiers, priority: 110);
                 if (forExpr.Declaration is not null)
                     CollectAstDeclarationsAndKeywords(forExpr.Declaration);
                 if (forExpr.VariableExpression is not null)
@@ -754,6 +757,11 @@ internal sealed class SemanticTokenClassifier
                 AddToken(forExpr.InKeyword, "keyword", ControlKeywordModifiers, priority: 110);
                 CollectAstDeclarationsAndKeywords(forExpr.Collection);
                 CollectAstDeclarationsAndKeywords(forExpr.Body);
+                return;
+
+            case AwaitExpression awaitExpr:
+                AddToken(awaitExpr.AwaitKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                CollectAstDeclarationsAndKeywords(awaitExpr.Operand);
                 return;
 
             case CollectionConstructorModifier colWith:
@@ -1561,11 +1569,11 @@ internal sealed class SemanticTokenClassifier
         MatchingKeywordKind.Unsealed or MatchingKeywordKind.Closed or MatchingKeywordKind.Auto or MatchingKeywordKind.Virtual or MatchingKeywordKind.Override or MatchingKeywordKind.NonInherit or MatchingKeywordKind.Static or
         MatchingKeywordKind.Partial or MatchingKeywordKind.Unsafe or MatchingKeywordKind.UnsafeOnly or MatchingKeywordKind.Mut or MatchingKeywordKind.Dyn or MatchingKeywordKind.Some or
         MatchingKeywordKind.Untagged or MatchingKeywordKind.Managed or MatchingKeywordKind.Extern or MatchingKeywordKind.Intrinsic or MatchingKeywordKind.Global or
-        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Out => ("modifier", null),
+        MatchingKeywordKind.Const or MatchingKeywordKind.ConstOnly or MatchingKeywordKind.Out or MatchingKeywordKind.Async => ("modifier", null),
 
         MatchingKeywordKind.If or MatchingKeywordKind.Else or MatchingKeywordKind.While or MatchingKeywordKind.For or
         MatchingKeywordKind.In or MatchingKeywordKind.Is or MatchingKeywordKind.Match or MatchingKeywordKind.Return or MatchingKeywordKind.Yield or
-        MatchingKeywordKind.Break or MatchingKeywordKind.Goto or MatchingKeywordKind.Throw or MatchingKeywordKind.Try or
+        MatchingKeywordKind.Await or MatchingKeywordKind.Break or MatchingKeywordKind.Goto or MatchingKeywordKind.Throw or MatchingKeywordKind.Try or
         MatchingKeywordKind.Catch or MatchingKeywordKind.Finally or MatchingKeywordKind.Where or MatchingKeywordKind.With or
         MatchingKeywordKind.As => ("keyword", ControlKeywordModifiers),
 

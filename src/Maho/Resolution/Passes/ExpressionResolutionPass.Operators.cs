@@ -511,6 +511,25 @@ internal sealed partial class ExpressionResolutionPass
                 context.SetExpressionType(unary.Operand, operand);
             }
 
+            if (unary.IsOutAddressOf)
+            {
+                if (TryResolveAddressOfOperator(OperatorKind.AddressOfOut, operand, unary, isMutablePlace: true, out var outAddrResult))
+                    return wasDyn ? TypeRef.Dyn(outAddrResult, isExplicitDyn: true) : outAddrResult;
+
+                if (!operand.IsError && !operand.IsUnresolved && !DeclarationResolutionPass.IsManagedType(context, operand))
+                    return TypeRef.Reference(operand, isMutable: true, isOut: true);
+
+                context.Diagnostics.ReportUnaryTypeMismatch(
+                    unary.OperatorToken.Span,
+                    "&out",
+                    unary.Operand.GetSpan() ?? default,
+                    operand.ToQualifiedString(context),
+                    operandLabel: operand.ToLabelString(context, scope),
+                    opName: KnownIntrinsics.GetOperatorName(OperatorKind.AddressOfOut),
+                    source: unary.GetSource());
+                return TypeRef.Error;
+            }
+
             if (unary.IsMutableAddressOf)
             {
                 if (isOperandReadOnlyAlias || IsImmutableBorrowOperand(unary.Operand, scope, containingFunction))
@@ -567,6 +586,13 @@ internal sealed partial class ExpressionResolutionPass
             return TypeRef.Error;
         }
 
+        if (unary.IsOutManagedReference)
+        {
+            if (operand.IsError || operand.IsUnresolved)
+                return operand;
+            return TypeRef.ManagedReference(operand, isMutable: true, isOut: true);
+        }
+
         if (opKind == OperatorKind.Dereference)
         {
             if (TryResolveUnaryOverload(OperatorKind.Dereference, operand, unary, out var derefResult) ||
@@ -578,7 +604,7 @@ internal sealed partial class ExpressionResolutionPass
                 var unwrappedDeref = TypeRef.UnwrapDyn(derefResult).SpecialType;
                 if (unwrappedDeref is ReferenceSemanticType derefRef)
                 {
-                    var localAlias = TypeRef.Alias(derefRef.ElementType, isMutable: derefRef.IsMutable, lifetime: derefRef.Lifetime);
+                    var localAlias = TypeRef.Alias(derefRef.ElementType, isMutable: derefRef.IsMutable, lifetime: derefRef.Lifetime, isOut: derefRef.IsOut);
                     return derefResult.SpecialType is DynSemanticType || wasDyn ? TypeRef.Dyn(localAlias, isExplicitDyn: true) : localAlias;
                 }
                 if (unwrappedDeref is PointerSemanticType derefPtr)
@@ -588,7 +614,7 @@ internal sealed partial class ExpressionResolutionPass
                 }
                 if (unwrappedDeref is ManagedReferenceSemanticType derefMref)
                 {
-                    var managedAlias = TypeRef.Alias(derefMref.ElementType, isMutable: derefMref.IsMutable, isUnsafe: false);
+                    var managedAlias = TypeRef.Alias(derefMref.ElementType, isMutable: derefMref.IsMutable, isUnsafe: false, isOut: derefMref.IsOut);
                     return derefResult.SpecialType is DynSemanticType || wasDyn ? TypeRef.Dyn(managedAlias, isExplicitDyn: true) : managedAlias;
                 }
                 return wasDyn ? TypeRef.Dyn(derefResult, isExplicitDyn: true) : derefResult;
@@ -695,6 +721,60 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="syntax">The syntax node to bind in the resolution tree if matched.</param>
     /// <param name="result">The return type of the matching unary operator method.</param>
     /// <returns><see langword="true"/> if a matching unary operator was found; otherwise <see langword="false"/>.</returns>
+    /// <summary>
+    /// Resolves an inline <c>out let [mut] x[: T]</c> call-argument declaration into a local variable
+    /// bound in the enclosing scope, returning the matching <c>out&amp;</c> or managed <c>out</c> type.
+    /// </summary>
+    private TypeRef ResolveOutLet(OutLetExpression outLet, Scope scope, SymbolHandle containingFunction)
+    {
+        bool isManagedOut = !outLet.HasAddressOf;
+        TypeRef elemType = TypeRef.Unresolved;
+
+        if (outLet.ExplicitType is { } expSyntax)
+        {
+            elemType = ResolveTypeSyntax(expSyntax, scope);
+        }
+        else if (expectedExpressionTypes.TryGetValue(outLet, out var expType))
+        {
+            var unwrapped = TypeRef.UnwrapDyn(expType).SpecialType;
+            elemType = unwrapped switch
+            {
+                ReferenceSemanticType rf => rf.ElementType,
+                ManagedReferenceSemanticType mrf => mrf.ElementType,
+                AliasSemanticType al => al.TargetType,
+                _ => expType
+            };
+            isManagedOut = unwrapped is ManagedReferenceSemanticType { IsOut: true };
+        }
+
+        if (elemType.IsError)
+            return TypeRef.Error;
+
+        if (elemType.IsUnresolved)
+        {
+            context.Diagnostics.ReportOutLetInInvalidPosition(outLet.GetSpan() ?? default, outLet.GetSource());
+            return TypeRef.Error;
+        }
+
+        if (!outLet.IsDiscard)
+        {
+            var flags = outLet.IsMutable ? VariableFlags.Mut : VariableFlags.None;
+            var localSym = context.CreateLocalVariableSymbol(
+                scope,
+                new SymbolPart(outLet.Identifier.Value),
+                containingFunction,
+                syntax: null,
+                out var localHandle);
+            localSym.Flags = flags;
+            localSym.Type = elemType;
+            context.ResolvedTree.AddReference(outLet, localHandle);
+        }
+
+        return isManagedOut
+            ? TypeRef.ManagedReference(elemType, isMutable: true, isOut: true)
+            : TypeRef.Reference(elemType, isMutable: true, isOut: true);
+    }
+
     private bool TryResolveAddressOfOperator(OperatorKind addrKind, TypeRef operand, UnaryExpression unary, bool isMutablePlace, out TypeRef result)
     {
         if (DeclarationResolutionPass.IsManagedType(context, operand) || IsPlaceRootManaged(unary.Operand))
@@ -707,7 +787,7 @@ internal sealed partial class ExpressionResolutionPass
             TryResolveUnaryOperatorViaConformances(addrKind, operand, unary, out result, allowImplicitValueReceiver: isMutablePlace))
         {
             if (result.SpecialType is ReferenceSemanticType rf && rf.Lifetime.Kind == LifetimeKind.Elided)
-                result = TypeRef.Reference(rf.ElementType, isMutable: rf.IsMutable, lifetime: LifetimeRef.None);
+                result = TypeRef.Reference(rf.ElementType, isMutable: rf.IsMutable, lifetime: LifetimeRef.None, isOut: rf.IsOut);
             return true;
         }
 
@@ -1557,7 +1637,7 @@ internal sealed partial class ExpressionResolutionPass
                             ? PlaceWritabilityResult.Writable()
                             : PlaceWritabilityResult.Immutable("receiver 'this'", GetImmutableReceiverReason(containingFunction));
                     }
-                    if (paramSym.IsAlias)
+                    if (paramSym.IsAlias || Ownership.OwnershipLowerer.IsOutType(paramSym.Type))
                     {
                         return IsTypeMutableIndirection(paramSym.Type)
                             ? PlaceWritabilityResult.Writable()
@@ -1652,13 +1732,13 @@ internal sealed partial class ExpressionResolutionPass
 
     /// <summary>Checks whether a receiver parameter kind permits mutation of <c>this</c>.</summary>
     internal static bool IsMutableReceiverKind(ReceiverKind kind) =>
-        kind is ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias or ReceiverKind.MutManagedReference;
+        kind is ReceiverKind.MutReference or ReceiverKind.OutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.OutAlias or ReceiverKind.MutUnsafeAlias or ReceiverKind.MutManagedReference or ReceiverKind.OutManagedReference;
 
     /// <summary>Checks whether the <c>this</c> receiver parameter permits mutation (mutable indirection or <c>mut</c> value receiver).</summary>
     private static bool IsThisReceiverMutable(ParameterSymbol thisParam) =>
         thisParam.ReceiverKind switch
         {
-            ReceiverKind.MutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.MutUnsafeAlias or ReceiverKind.MutManagedReference => true,
+            ReceiverKind.MutReference or ReceiverKind.OutReference or ReceiverKind.MutPointer or ReceiverKind.MutAlias or ReceiverKind.OutAlias or ReceiverKind.MutUnsafeAlias or ReceiverKind.MutManagedReference or ReceiverKind.OutManagedReference => true,
             ReceiverKind.Value => thisParam.Flags.HasFlag(VariableFlags.Mut),
             _ => false
         };
@@ -2052,7 +2132,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (concreteOperand.SpecialType is ReferenceSemanticType refSem)
             {
-                string req = refSem.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference;
+                string req = refSem.IsOut ? KnownIntrinsics.OutReference : (refSem.IsMutable ? KnownIntrinsics.MutableReference : KnownIntrinsics.Reference);
                 if (context.DiscoveredIntrinsics.TryGet(req, out var refH))
                     opHandle = context.UnwrapAlias(refH);
             }

@@ -4,6 +4,8 @@ ImplicitTopLevel: false
 References: [
     "../../Core",
     "../../Runtime",
+    "../../System/Platform",
+    "../../System",
     "../../Memory",
     "../../Collections"
 ]

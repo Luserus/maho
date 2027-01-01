@@ -23,7 +23,7 @@ public struct Str : ExplicitCast<UInt8[]&>, Hashable, Equatable<Str>, Comparable
         return ReinterpAs::<UInt8[]&, Str&>(bytes);
     }
 
-    func Hashable.Hash(this&) -> UInt64
+    public func Hash(this&) -> UInt64
     {
         let mut h: UInt64 = 14695981039346656037;
         let mut i: NUInt = 0;
@@ -36,6 +36,7 @@ public struct Str : ExplicitCast<UInt8[]&>, Hashable, Equatable<Str>, Comparable
         return h;
     }
 
+    [MustUse("pure comparison function")]
     public func Equals(this&, other: Str&) -> Bool
     {
         let lhs: UInt8[]& = Bytes;
@@ -56,12 +57,7 @@ public struct Str : ExplicitCast<UInt8[]&>, Hashable, Equatable<Str>, Comparable
         return true;
     }
 
-    func Equatable.Equals(this&, other: Str&) -> Bool
-    {
-        return this.Equals(other);
-    }
-
-    func Comparable.Compare(this&, other: Str&) -> Ordering
+    public func Compare(this&, other: Str&) -> Ordering
     {
         let lhs: UInt8[]& = Bytes;
         let rhs: UInt8[]& = other.Bytes;

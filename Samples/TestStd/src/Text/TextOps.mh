@@ -4,6 +4,7 @@ using Std.Collections;
 namespace Std.Text.TextOps;
 
 // Locale-independent byte/ASCII comparison, search, trim, and split helpers for UTF-8 text slices.
+[MustUse("pure comparison function")]
 public func EqualsBytes(lhs: UInt8[]&, rhs: UInt8[]&, comparison: StringComparison) -> Bool
 {
     if (lhs.Length != rhs.Length)
@@ -11,6 +12,7 @@ public func EqualsBytes(lhs: UInt8[]&, rhs: UInt8[]&, comparison: StringComparis
     return CompareBytes(lhs, rhs, comparison) == 0;
 }
 
+[MustUse("pure comparison function")]
 public func CompareBytes(lhs: UInt8[]&, rhs: UInt8[]&, comparison: StringComparison) -> Int32
 {
     let minLen: NUInt = if (lhs.Length < rhs.Length) { lhs.Length } else { rhs.Length };
@@ -39,6 +41,7 @@ public func CompareBytes(lhs: UInt8[]&, rhs: UInt8[]&, comparison: StringCompari
     return 0;
 }
 
+[MustUse("pure search function")]
 public func FindChar(bytes: UInt8[]&, needle: Char) -> Optional<NUInt>
 {
     let cp: UInt32 = needle as UInt32;
@@ -90,6 +93,7 @@ public func TrimBounds(bytes: UInt8[]&, trimStart: Bool, trimEnd: Bool, outStart
     *outEnd = e;
 }
 
+[MustUse("pure predicate")]
 public func StartsWith(bytes: UInt8[]&, prefix: UInt8[]&, comparison: StringComparison) -> Bool
 {
     if (prefix.Length > bytes.Length)
@@ -116,6 +120,7 @@ public func StartsWith(bytes: UInt8[]&, prefix: UInt8[]&, comparison: StringComp
     return true;
 }
 
+[MustUse("pure predicate")]
 public func EndsWith(bytes: UInt8[]&, suffix: UInt8[]&, comparison: StringComparison) -> Bool
 {
     if (suffix.Length > bytes.Length)
@@ -143,6 +148,7 @@ public func EndsWith(bytes: UInt8[]&, suffix: UInt8[]&, comparison: StringCompar
     return true;
 }
 
+[MustUse("pure predicate")]
 public func Contains(haystack: UInt8[]&, needle: UInt8[]&, comparison: StringComparison) -> Bool
 {
     if (needle.Length == 0)
@@ -180,6 +186,7 @@ public func Contains(haystack: UInt8[]&, needle: UInt8[]&, comparison: StringCom
     return false;
 }
 
+[MustUse("returns split substrings without mutating input")]
 public func SplitByte(bytes: UInt8[]&, delim: UInt8, options: StringSplitOptions) -> List<String>
 {
     let trim: Bool = match (options)

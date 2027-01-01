@@ -411,12 +411,12 @@ public struct UInt32 : UnsignedInteger, Addition<UInt32, UInt32>,
     [IntrinsicFunction("UInt32.BitwiseNot()")]
     func BitwiseNot.BitwiseNot(this) -> UInt32;
 
-    func Hashable.Hash(this&) -> UInt64
+    public func Hash(this&) -> UInt64
     {
         return ((*this) as UInt64) * 11400714819323198485;
     }
 
-    func Equatable.Equals(this&, other: UInt32&) -> Bool
+    public func Equals(this&, other: UInt32&) -> Bool
     {
         return (*this) == (*other);
     }
@@ -472,7 +472,7 @@ public struct UInt32 : UnsignedInteger, Addition<UInt32, UInt32>,
     [IntrinsicFunction("UInt32.Cast<Char>()")]
     func ExplicitCast.Cast(this&) -> Char;
 
-    func Comparable.Compare(this&, other: UInt32&) -> Ordering
+    public func Compare(this&, other: UInt32&) -> Ordering
     {
         if (*this < *other) { return Ordering.Less; }
         if (*this > *other) { return Ordering.Greater; }

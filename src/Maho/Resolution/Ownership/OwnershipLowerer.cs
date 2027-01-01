@@ -329,12 +329,48 @@ internal sealed class OwnershipLowerer
             if (parameter.IsReceiver)
                 receiverParameter = parameter;
 
+            bool isOutParam = IsOutType(parameter.Type) ||
+                parameter.ReceiverKind is ReceiverKind.OutReference or ReceiverKind.OutAlias or ReceiverKind.OutManagedReference;
             body.RegisterPlace(parameter, parameter.Type);
             scopes.Peek().Add(parameter);
             Emit(OwnershipStatementKind.StorageLive, new Place(parameter), parameter.Syntax?.GetSpan() ?? default, parameter.Syntax?.GetSource());
-            Emit(OwnershipStatementKind.Assign, new Place(parameter), parameter.Syntax?.GetSpan() ?? default, parameter.Syntax?.GetSource());
+            if (isOutParam)
+                body.OutParameters.Add(parameter);
+            else
+                Emit(OwnershipStatementKind.Assign, new Place(parameter), parameter.Syntax?.GetSpan() ?? default, parameter.Syntax?.GetSource());
+        }
+
+        if (receiverParameter is not null &&
+            body.OutParameters.Contains(receiverParameter) &&
+            context.GetSymbol(containingSymbol) is FunctionSymbol { Syntax.Signature.BaseClause.Initializers: { Count: > 0 } baseInits })
+        {
+            for (int bi = 0; bi < baseInits.Count; bi++)
+            {
+                var baseInit = baseInits[bi];
+                if (!context.ResolvedTree.TryGetResolvedType(baseInit.BaseType, out var baseType) ||
+                    baseType.Handle is not { } baseHandle)
+                    continue;
+                var baseFields = OwnershipTypeClassifier.GetAllObjectFields(context, baseHandle);
+                for (int fi = 0; fi < baseFields.Count; fi++)
+                {
+                    Emit(
+                        OwnershipStatementKind.Assign,
+                        new Place(receiverParameter).ProjectField(baseFields[fi]),
+                        baseInit.GetSpan() ?? default,
+                        baseInit.GetSource(),
+                        origin: baseInit);
+                }
+            }
         }
     }
+
+    internal static bool IsOutType(TypeRef type) => TypeRef.UnwrapDyn(type).SpecialType switch
+    {
+        ReferenceSemanticType { IsOut: true } => true,
+        ManagedReferenceSemanticType { IsOut: true } => true,
+        AliasSemanticType { IsOut: true } => true,
+        _ => false
+    };
 
     /// <summary>Allocates every label block before lowering statements so forward gotos can target it.</summary>
     private void PredeclareLabels(IReadOnlyList<Local> locals)
@@ -961,8 +997,17 @@ internal sealed class OwnershipLowerer
                 break;
 
             case UnaryExpression unary when unary.OperatorToken.Kind == TokenKind.Ampersand:
-                bool mutable = TypeRef.UnwrapDyn(context.GetRequiredExpressionType(unary)).SpecialType is ReferenceSemanticType reference && reference.IsMutable;
-                EmitEphemeralBorrow(unary.Operand, unary, mutable, scope);
+                {
+                    var uType = TypeRef.UnwrapDyn(context.GetRequiredExpressionType(unary)).SpecialType;
+                    if (unary.IsOutAddressOf || uType is ReferenceSemanticType { IsOut: true } or AliasSemanticType { IsOut: true })
+                        EmitEphemeralOutBorrow(unary.Operand, unary, scope);
+                    else
+                        EmitEphemeralBorrow(unary.Operand, unary, uType is ReferenceSemanticType { IsMutable: true }, scope);
+                    break;
+                }
+
+            case UnaryExpression unary when unary.IsOutManagedReference:
+                EmitEphemeralOutBorrow(unary.Operand, unary, scope);
                 break;
 
             case UnaryExpression unary:
@@ -1154,6 +1199,7 @@ internal sealed class OwnershipLowerer
     private void LowerValueForDestination(Expression expression, TypeRef destination, Scope scope, bool isReturnUse = false)
     {
         isReturnUse = isReturnUse || (returnLeafExpressions.Count > 0 && returnLeafExpressions.Contains(expression));
+        bool requiresInitProof = context.ResolvedTree.RequiresWhenInitOnlyProof(expression);
         if (IsOwnedValueDestination(destination) && TryGetPlace(expression, scope, out var place))
         {
             place = ResolveKnownReferent(place);
@@ -1187,9 +1233,12 @@ internal sealed class OwnershipLowerer
                     ? OwnershipUseKind.Copy
                     : OwnershipUseKind.Move;
             }
-            Emit(OwnershipStatementKind.Use, place, expression.GetSpan() ?? default, expression.GetSource(), useKind, origin: expression, isReturnUse: isReturnUse);
+            Emit(OwnershipStatementKind.Use, place, expression.GetSpan() ?? default, expression.GetSource(), useKind, origin: expression, isReturnUse: isReturnUse, requiresInitProof: requiresInitProof);
             return;
         }
+
+        if (requiresInitProof)
+            context.Diagnostics.ReportWhenInitOnlyUnproven(expression.GetSpan() ?? default, expression.ToString() ?? "<value>", expression.GetSource());
 
         LowerValue(expression, scope);
     }
@@ -1428,6 +1477,18 @@ internal sealed class OwnershipLowerer
         LowerValue(binary.RightExpression, scope);
     }
 
+    /// <summary>Emits a write-first out borrow for <paramref name="operand"/>, accepting uninitialized or initialized places.</summary>
+    private void EmitEphemeralOutBorrow(Expression operand, SyntaxNode origin, Scope scope)
+    {
+        if (TryGetPlace(operand, scope, out var borrowed))
+        {
+            Emit(OwnershipStatementKind.Borrow, borrowed, origin.GetSpan() ?? default, origin.GetSource(), borrowKind: BorrowKind.Out, origin: origin);
+            return;
+        }
+
+        LowerValue(operand, scope);
+    }
+
     /// <summary>Emits an unowned, statement-scoped borrow for <paramref name="operand"/>, materializing temporary storage if it is not a place.</summary>
     private void EmitEphemeralBorrow(Expression operand, SyntaxNode origin, bool isMutable, Scope scope)
     {
@@ -1484,10 +1545,40 @@ internal sealed class OwnershipLowerer
         List<(Place Owner, TextSpan Span, SourceText? Source, SyntaxNode Origin)>? existingTempOwners = null)
     {
         var tempOwners = existingTempOwners;
+        List<(Place Place, TextSpan Span, SourceText? Source, SyntaxNode Origin)>? outInitTargets = null;
         for (int index = 0; index < arguments.Count; index++)
         {
             var argument = arguments[index];
             var parameter = index < parameters.Count ? parameters[index] : null;
+            if (argument is OutLetExpression outLet)
+            {
+                if (!outLet.IsDiscard && TryResolveOutLetLocal(outLet, scope, out var outLocal))
+                {
+                    body.RegisterPlace(outLocal, outLocal.Type);
+                    scopes.Peek().Add(outLocal);
+                    var outPlace = new Place(outLocal);
+                    var outSpan = outLet.GetSpan() ?? default;
+                    var outSrc = outLet.GetSource();
+                    Emit(OwnershipStatementKind.StorageLive, outPlace, outSpan, outSrc, origin: outLet);
+                    Emit(OwnershipStatementKind.Borrow, outPlace, outSpan, outSrc, borrowKind: BorrowKind.Out, origin: outLet);
+                    (outInitTargets ??= []).Add((outPlace, outSpan, outSrc, outLet));
+                }
+                continue;
+            }
+            if (parameter is not null && IsOutType(parameter.Type) && !IsStaticStorageExpression(argument))
+            {
+                Expression targetExpr = argument is UnaryExpression uOut && (uOut.IsOutAddressOf || uOut.IsOutManagedReference)
+                    ? uOut.Operand
+                    : argument;
+                if (TryGetPlace(targetExpr, scope, out var outPlace))
+                {
+                    var outSpan = argument.GetSpan() ?? default;
+                    var outSrc = argument.GetSource();
+                    Emit(OwnershipStatementKind.Borrow, outPlace, outSpan, outSrc, borrowKind: BorrowKind.Out, origin: argument);
+                    (outInitTargets ??= []).Add((outPlace, outSpan, outSrc, argument));
+                    continue;
+                }
+            }
             if (parameter is not null && IsSafeBorrow(parameter.Type) && !IsStaticStorageExpression(argument))
             {
                 bool mutable = TypeRef.UnwrapDyn(parameter.Type).SpecialType switch
@@ -1540,6 +1631,15 @@ internal sealed class OwnershipLowerer
                 var (owner, span, source, origin) = tempOwners[ti];
                 Emit(OwnershipStatementKind.Use, owner, span, source, OwnershipUseKind.Read, origin: origin);
                 Emit(OwnershipStatementKind.StorageDead, owner, span, source, origin: origin);
+            }
+        }
+
+        if (outInitTargets is not null)
+        {
+            for (int oi = 0; oi < outInitTargets.Count; oi++)
+            {
+                var (outPlace, span, source, origin) = outInitTargets[oi];
+                Emit(OwnershipStatementKind.Assign, outPlace, span, source, origin: origin);
             }
         }
     }
@@ -2125,9 +2225,21 @@ internal sealed class OwnershipLowerer
                 context.ResolvedTree.TryGetTupleElementAccess(member, out int tupleElemIndex) &&
                 TryGetPlace(member.Expression, scope, out var tupleRecv):
                 var tupleRecvType = context.GetExpressionType(member.Expression) ?? TypeRef.Unresolved;
-                place = ownership.IsOwningIndirection(tupleRecvType, out _)
-                    ? tupleRecv.Dereference().ProjectTupleElement(tupleElemIndex)
-                    : tupleRecv.ProjectTupleElement(tupleElemIndex);
+                if (ownership.IsOwningIndirection(tupleRecvType, out _))
+                {
+                    place = tupleRecv.Dereference().ProjectTupleElement(tupleElemIndex);
+                }
+                else if (member.Dot.Kind == TokenKind.MinusGreaterThan)
+                {
+                    var unwrappedTupleRecv = TypeRef.UnwrapDyn(tupleRecvType);
+                    bool isBuiltIn = unwrappedTupleRecv.SpecialType is ReferenceSemanticType or AliasSemanticType or ManagedReferenceSemanticType;
+                    bool isPureTupleDeref = isBuiltIn || ImplementsPureDeref(unwrappedTupleRecv);
+                    place = tupleRecv.Dereference(isCustomDeref: !isPureTupleDeref).ProjectTupleElement(tupleElemIndex);
+                }
+                else
+                {
+                    place = tupleRecv.ProjectTupleElement(tupleElemIndex);
+                }
                 return true;
 
             case MemberAccessExpression member when
@@ -2140,6 +2252,14 @@ internal sealed class OwnershipLowerer
                 if (!fieldOnWrapper && ownership.IsOwningIndirection(recvType, out _))
                 {
                     place = receiver.Dereference().ProjectField(fieldHandle);
+                    return true;
+                }
+                if (!fieldOnWrapper && member.Dot.Kind == TokenKind.MinusGreaterThan)
+                {
+                    var unwrappedRecv = TypeRef.UnwrapDyn(recvType);
+                    bool isBuiltIn = unwrappedRecv.SpecialType is ReferenceSemanticType or AliasSemanticType or ManagedReferenceSemanticType;
+                    bool isPureDeref = isBuiltIn || ImplementsPureDeref(unwrappedRecv);
+                    place = receiver.Dereference(isCustomDeref: !isPureDeref).ProjectField(fieldHandle);
                     return true;
                 }
                 place = receiver.ProjectField(fieldHandle);
@@ -2203,6 +2323,41 @@ internal sealed class OwnershipLowerer
     /// Local handles are callable-relative and cannot always be recovered through the global
     /// context. The lexical scope fallback preserves the local symbol object used as place identity.
     /// </remarks>
+    private bool TryResolveOutLetLocal(OutLetExpression outLet, Scope scope, out LocalVariableSymbol local)
+    {
+        if (context.ResolvedTree.TryGetReference(outLet, out var outSymH))
+        {
+            if (context.GetSymbol(outSymH) is LocalVariableSymbol resolved)
+            {
+                local = resolved;
+                return true;
+            }
+
+            if (outSymH.Kind == SymbolKind.Variable &&
+                !outSymH.IsSink &&
+                body.ContainingSymbol is { Kind: SymbolKind.Function } fnH &&
+                context.GetFunctionSymbol(fnH) is { } fn &&
+                (uint)outSymH.RowIndex < (uint)fn.LocalVariables.Count)
+            {
+                local = fn.LocalVariables[outSymH.RowIndex];
+                return true;
+            }
+        }
+
+        var part = new SymbolPart(outLet.Identifier, 0, context.GetSyntaxContext(outLet));
+        foreach (var entry in scope[new SymbolName(part)])
+        {
+            if (entry.Symbol is LocalVariableSymbol scopedLocal)
+            {
+                local = scopedLocal;
+                return true;
+            }
+        }
+
+        local = null!;
+        return false;
+    }
+
     private bool TryGetStorageSymbol(NamedExpression named, Scope scope, out Symbol storage)
     {
         if (named.Identifier.MatchingKind == MatchingKeywordKind.This && receiverParameter is not null)
@@ -2313,8 +2468,8 @@ internal sealed class OwnershipLowerer
     /// <paramref name="origin"/> is retained for escape analysis; <paramref name="loanOwner"/>
     /// distinguishes a named loan from an ephemeral call borrow.
     /// </remarks>
-    private void Emit(OwnershipStatementKind kind, Place place, TextSpan span, SourceText? source, OwnershipUseKind? useKind = null, BorrowKind? borrowKind = null, Symbol? loanOwner = null, bool conditional = false, SyntaxNode? origin = null, bool isReturnUse = false) =>
-        current.Statements.Add(new OwnershipStatement(kind, place, span, source, useKind, borrowKind, loanOwner, conditional, origin, isReturnUse));
+    private void Emit(OwnershipStatementKind kind, Place place, TextSpan span, SourceText? source, OwnershipUseKind? useKind = null, BorrowKind? borrowKind = null, Symbol? loanOwner = null, bool conditional = false, SyntaxNode? origin = null, bool isReturnUse = false, bool requiresInitProof = false) =>
+        current.Statements.Add(new OwnershipStatement(kind, place, span, source, useKind, borrowKind, loanOwner, conditional, origin, isReturnUse, requiresInitProof));
 
     /// <summary>Connects <paramref name="block"/> to <see cref="OwnershipBody.Exit"/> if it has not already been terminated.</summary>
     private void ConnectFallthroughToExit(OwnershipBlock block) => ConnectFallthrough(block, body.Exit);

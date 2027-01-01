@@ -1,0 +1,172 @@
+using Std.Memory;
+using Std.Runtime;
+
+namespace Std.System.NativeLib;
+
+/// Calling convention / symbol-mangling ABI for native shared libraries.
+public enum NativeAbi with UInt8
+{
+    C = 0,
+    CppItanium = 1,
+    CppMsvc = 2,
+    StdCall = 3,
+}
+
+/// Errors produced when opening a native OS shared library.
+public enum NativeLoadError with UInt8
+{
+    OpenFailed = 0,
+    UnsupportedPlatform = 1,
+}
+
+/// Zero-allocation owning wrapper around an OS dynamic library handle (`dlopen` / `LoadLibraryA`).
+public struct NativeLibrary : Destructor
+{
+    internal osHandle: NUInt;
+    internal abi: NativeAbi;
+
+    public Abi: NativeAbi => abi;
+    public RawHandle: NUInt => osHandle;
+
+    public unsafeonly func Load(path: Str&, abi: NativeAbi) -> Result<NativeLibrary, NativeLoadError>
+    {
+        let mut handle: NUInt = 0;
+        let err: SysError = OpenWithCStr(path, (&mut handle) as NUInt mut*);
+        if (err == SysError.NotSupported)
+            return Result<NativeLibrary, NativeLoadError>.Err(NativeLoadError.UnsupportedPlatform);
+        if (err != SysError.Ok || handle == 0)
+            return Result<NativeLibrary, NativeLoadError>.Err(NativeLoadError.OpenFailed);
+        return Result<NativeLibrary, NativeLoadError>.Ok(new NativeLibrary { osHandle = handle, abi = abi });
+    }
+
+    public unsafeonly func GetSymbolAddress(this&, symbolName: Str&) -> Optional<NUInt>
+    {
+        if (this->osHandle == 0 || symbolName.Length == 0)
+            return Optional<NUInt>.None;
+        let addr: NUInt = SymWithCStr(this->osHandle, symbolName);
+        if (addr == 0)
+            return Optional<NUInt>.None;
+        return Optional<NUInt>.Some(addr);
+    }
+
+    public unsafeonly func GetFunction<T>(this&, symbolName: Str&) -> Optional<T> where T : Sized
+    {
+        return match (this->GetSymbolAddress(symbolName))
+        {
+            Some(addr) =>
+            {
+                let a: NUInt = addr;
+                let aPtr: NUInt* = (&a) as NUInt*;
+                Optional<T>.Some(PtrRead::<T>(PtrFromAddress::<T>(aPtr.address)))
+            },
+            None => Optional<T>.None
+        };
+    }
+
+    public unsafeonly func GetGlobal<T, 'm>(this&'m, symbolName: Str&) -> Optional<T&'m> where T : Sized
+    {
+        return match (this->GetSymbolAddress(symbolName))
+        {
+            Some(addr) =>
+            {
+                let a: NUInt = addr;
+                let aPtr: NUInt* = (&a) as NUInt*;
+                Optional<T&'m>.Some(PtrRead::<T&'m>(PtrFromAddress::<T&'m>(aPtr.address)))
+            },
+            None => Optional<T&'m>.None
+        };
+    }
+
+    /// Wraps an already-opened OS dynamic library handle.
+    public unsafeonly func FromRawHandle(rawHandle: NUInt, abi: NativeAbi) -> NativeLibrary
+    {
+        return new NativeLibrary { osHandle = rawHandle, abi = abi };
+    }
+
+    /// Transfers ownership of the underlying OS handle to the caller without calling `dlclose`.
+    public unsafeonly func IntoRawHandle(this mut&) -> NUInt
+    {
+        let raw: NUInt = this->osHandle;
+        this->osHandle = 0;
+        return raw;
+    }
+
+    func Destructor.Drop(this mut&) -> ()
+    {
+        if (this->osHandle != 0)
+        {
+            unsafe { SysDynLibClose(this->osHandle); }
+            this->osHandle = 0;
+        }
+    }
+}
+
+unsafeonly func OpenWithCStr(path: Str&, outHandle: NUInt mut*) -> SysError
+{
+    let len: NUInt = path.Length;
+    const stackCap = 512;
+    if (len < stackCap)
+    {
+        let mut buf: UInt8[stackCap] = unsafe { Uninit::<UInt8[stackCap]>() };
+        let mut i: NUInt = 0;
+        while (i < len)
+        {
+            buf[i] = path[i];
+            i = i + 1;
+        }
+        buf[len] = 0;
+        return SysDynLibOpen((&buf[0]) as UInt8*, outHandle);
+    }
+    let heapLen: NUInt = len + 1;
+    let raw: Struct mut* = SysHeapAlloc(heapLen, 1);
+    if (raw.address == 0)
+    {
+        *outHandle = 0;
+        return SysError.OutOfMemory;
+    }
+    let ptr: UInt8 mut* = PtrFromAddressMut::<UInt8>(raw.address);
+    let mut i: NUInt = 0;
+    while (i < len)
+    {
+        *PtrFromAddressMut::<UInt8>(raw.address + i) = path[i];
+        i = i + 1;
+    }
+    *PtrFromAddressMut::<UInt8>(raw.address + len) = 0;
+    let err: SysError = SysDynLibOpen(ptr as UInt8*, outHandle);
+    SysHeapFree(raw as Struct*, heapLen, 1);
+    return err;
+}
+
+unsafeonly func SymWithCStr(handle: NUInt, symbol: Str&) -> NUInt
+{
+    let len: NUInt = symbol.Length;
+    const stackCap = 256;
+    if (len < stackCap)
+    {
+        let mut buf: UInt8[stackCap] = unsafe { Uninit::<UInt8[stackCap]>() };
+        let mut i: NUInt = 0;
+        while (i < len)
+        {
+            buf[i] = symbol[i];
+            i = i + 1;
+        }
+        buf[len] = 0;
+        return SysDynLibSym(handle, (&buf[0]) as UInt8*);
+    }
+    let heapLen: NUInt = len + 1;
+    let raw: Struct mut* = SysHeapAlloc(heapLen, 1);
+    if (raw.address == 0)
+        return 0;
+    let ptr: UInt8 mut* = PtrFromAddressMut::<UInt8>(raw.address);
+    let mut i: NUInt = 0;
+    while (i < len)
+    {
+        *PtrFromAddressMut::<UInt8>(raw.address + i) = symbol[i];
+        i = i + 1;
+    }
+    *PtrFromAddressMut::<UInt8>(raw.address + len) = 0;
+    let addr: NUInt = SysDynLibSym(handle, ptr as UInt8*);
+    SysHeapFree(raw as Struct*, heapLen, 1);
+    return addr;
+}
+

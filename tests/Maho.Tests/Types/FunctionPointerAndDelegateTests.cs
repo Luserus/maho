@@ -623,7 +623,8 @@ public sealed class FunctionPointerAndDelegateTests
         var valid = CompilerTestBed.CompileWithPrelude("""
             public extension<T, N : int> Array<T, N> : Constructor<>
             {
-                func Constructor.Init(this mut&) -> () { }
+                [IntrinsicFunction("Struct.DefaultInit()")]
+                func Constructor.Init(this out&) -> ();
             }
 
             public func MakeGeneric<N : int>() -> int32[N]

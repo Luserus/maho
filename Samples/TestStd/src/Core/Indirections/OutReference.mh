@@ -1,0 +1,30 @@
+namespace Std;
+
+[IntrinsicType("OutReference")]
+public struct OutReference<T> : Arrow<T out&>, Deref<T out&>, ExplicitCast<T mut*>, unsafe PureDeref where T : ?Sized, !Managed
+{
+    address: NUInt;
+    metadata: Metadata<T>;
+
+    public Address: NUInt
+    {
+        get(this) => address;
+        unsafeonly set(this mut*) => address = value;
+    }
+
+    public Metadata: Metadata<T>
+    {
+        get(this) => metadata;
+        unsafeonly set(this mut*) => metadata = value;
+    }
+
+    [IntrinsicFunction("OutReference.Deref()")]
+    func Deref.Deref(this&) -> T out&;
+
+    [IntrinsicFunction("OutReference.Arrow()")]
+    func Arrow.Arrow(this&) -> T out&;
+
+    [IntrinsicFunction("OutReference.Cast<T mut*>()")]
+    unsafeonly func ExplicitCast.Cast(this&) -> T mut*;
+}
+

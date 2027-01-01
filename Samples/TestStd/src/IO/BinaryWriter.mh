@@ -1,16 +1,18 @@
 using Std.Runtime;
+using Std.System;
 
 namespace Std.IO;
 
 // Writes fixed-width integers, floats, LEB128 varints, and byte slices to a Writer.
-public struct BinaryWriter<W> where W : Writer
+public struct BinaryWriter<W> : Constructor<W, Endian> where W : Writer
 {
     internal writer: W;
     internal endian: Endian;
 
-    public func New(writer: W, endian: Endian) -> BinaryWriter<W>
+    func Constructor.Init(this out&, writer: W, endian: Endian) -> ()
     {
-        return new BinaryWriter<W> { writer = writer, endian = endian };
+        this.writer = writer;
+        this.endian = endian;
     }
 
     public func WriteAll(this mut&, data: UInt8[]&) -> Result<(), IoError>

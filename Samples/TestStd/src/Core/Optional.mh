@@ -36,6 +36,7 @@ public enum Optional<T> with UInt8 : Try<T, T?>, Unwrap<T>
         };
     }
 
+    [MustUse("returns unwrapped value or fallback")]
     public func UnwrapOr(this, fallback: T) -> T
     {
         return match (this)

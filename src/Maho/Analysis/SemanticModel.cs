@@ -616,9 +616,10 @@ public sealed partial class SemanticModel
         }
 
         // Hovering over the `with` keyword of a collection `with(...)` modifier shows the invoked CollectionWith method.
-        CollectionConstructorModifier? withModNode = node as CollectionConstructorModifier
-            ?? (node is Token wt && ancestors.Count > 0 && ancestors[^1] is CollectionConstructorModifier parentWith &&
-                wt.Span.Start == parentWith.WithKeyword.Span.Start && wt.Span.Length == parentWith.WithKeyword.Span.Length ? parentWith : null);
+        CollectionConstructorModifier? withModNode = node is Token wt && ancestors.Count > 0 && ancestors[^1] is CollectionConstructorModifier parentWith &&
+                wt.Span.Start == parentWith.WithKeyword.Span.Start && wt.Span.Length == parentWith.WithKeyword.Span.Length
+            ? parentWith
+            : (node is CollectionConstructorModifier wcm && offset >= wcm.WithKeyword.Span.Start && offset <= wcm.WithKeyword.Span.End ? wcm : null);
         if (withModNode is not null &&
             NodeSymbols.TryGetValue(withModNode, out var withHandle) &&
             ResolveBoundSymbol(withModNode, ancestors, withHandle) is { } withSym)
@@ -626,6 +627,28 @@ public sealed partial class SemanticModel
             var withSpanInfo = TextSpanInfo.FromSpan(withModNode.WithKeyword.Span, SyntaxTree.SourceText);
             var withSubs = BuildHoverTypeSubstitutions(withModNode, ancestors, withSym);
             return new HoverInfo(withSpanInfo, FormatSymbolHover(withSym, withSubs), GetQualifiedSymbolType(withSym, withSubs), GetSymbolDocumentation(withSym));
+        }
+
+        // Hovering over the `new` keyword of an object/array creation shows the resolved New / ManagedNew operator function.
+        ObjectCreationExpression? newExprNode = node is Token nt && ancestors.Count > 0 && ancestors[^1] is ObjectCreationExpression parentNew &&
+                nt.Span.Start == parentNew.Keyword.Span.Start && nt.Span.Length == parentNew.Keyword.Span.Length
+            ? parentNew
+            : (node is ObjectCreationExpression oce && offset >= oce.Keyword.Span.Start && offset <= oce.Keyword.Span.End ? oce : null);
+        if (newExprNode is not null &&
+            Compilation.Context.ResolvedTree.TryGetAllocationOperatorReference(newExprNode, out var allocOpHandle) &&
+            ResolveBoundSymbol(newExprNode, ancestors, allocOpHandle) is { } allocOpSym)
+        {
+            var newSpanInfo = TextSpanInfo.FromSpan(newExprNode.Keyword.Span, SyntaxTree.SourceText);
+            var newSubs = BuildHoverTypeSubstitutions(newExprNode, ancestors, allocOpSym);
+            return new HoverInfo(newSpanInfo, FormatSymbolHover(allocOpSym, newSubs), GetQualifiedSymbolType(allocOpSym, newSubs), GetSymbolDocumentation(allocOpSym));
+        }
+
+        // Hovering over a named argument label (e.g. `capacity` in `with(capacity: expr)` or `foo(bar: expr)`) shows that parameter.
+        if (TryResolveNamedArgumentParameter(node, ancestors, offset, out var namedArgNode, out var namedParamSym) && namedParamSym is not null)
+        {
+            var naSpanInfo = TextSpanInfo.FromSpan(namedArgNode!.Name.Span, SyntaxTree.SourceText);
+            var naSubs = BuildHoverTypeSubstitutions(namedArgNode, ancestors, namedParamSym);
+            return new HoverInfo(naSpanInfo, FormatSymbolHover(namedParamSym, naSubs), GetQualifiedSymbolType(namedParamSym, naSubs), GetSymbolDocumentation(namedParamSym));
         }
 
         var nodeSpan = node.GetSpan() ?? default;
@@ -758,11 +781,8 @@ public sealed partial class SemanticModel
         }
         else if (opEnd >= 0 && source[opEnd] == '.' && (opEnd == 0 || source[opEnd - 1] != '.'))
         {
-            if (TryResolveNamespaceBefore(opEnd, cursorScope, out var modNs, out var nsNode))
-            {
-                AddNamespaceCompletions(modNs ?? context, nsNode, currentType, currentExtension, inTypePosition, results, seen);
+            if (TryAddNamespaceCompletionsBefore(opEnd, cursorScope, currentType, currentExtension, inTypePosition, results, seen))
                 return results;
-            }
 
             if (TryResolveMemberReceiverBefore(opEnd, cursorScope, currentType, currentExtension, out var recvType, out bool isStaticAccess, out bool isExplicitIface))
             {
@@ -1133,6 +1153,12 @@ public sealed partial class SemanticModel
 
         foreach (var ancestor in ancestors.AsEnumerable().Reverse())
         {
+            if (ancestor is CollectionConstructorModifier wcm &&
+                !(node is Token wt && wt.Span.Start == wcm.WithKeyword.Span.Start && wt.Span.Length == wcm.WithKeyword.Span.Length))
+            {
+                break;
+            }
+
             if (NodeSymbols.TryGetValue(ancestor, out handle) &&
                 ResolveBoundSymbol(ancestor, ancestors, handle) is { } ancestorSym)
                 return ancestorSym;
@@ -1146,6 +1172,67 @@ public sealed partial class SemanticModel
         }
 
         return null;
+    }
+
+    /// <summary> Resolves a named argument label (e.g. <c>capacity</c> in <c>with(capacity: x)</c> or <c>foo(bar: x)</c>) to its target parameter symbol. </summary>
+    private bool TryResolveNamedArgumentParameter(
+        SyntaxNode node,
+        List<SyntaxNode> ancestors,
+        int offset,
+        out NamedArgumentExpression? namedArg,
+        out ParameterSymbol? paramSym)
+    {
+        namedArg = null;
+        paramSym = null;
+
+        int containerIdx = -1;
+        if (node is Token tok && ancestors.Count >= 2 && ancestors[^1] is NamedArgumentExpression parentNamed &&
+            tok.Span.Start == parentNamed.Name.Span.Start && tok.Span.Length == parentNamed.Name.Span.Length)
+        {
+            namedArg = parentNamed;
+            containerIdx = ancestors.Count - 2;
+        }
+        else if (node is NamedArgumentExpression na && offset >= na.Name.Span.Start && offset <= na.Name.Span.End && ancestors.Count >= 1)
+        {
+            namedArg = na;
+            containerIdx = ancestors.Count - 1;
+        }
+
+        if (namedArg is null || containerIdx < 0)
+            return false;
+
+        var container = ancestors[containerIdx];
+        SymbolHandle callableHandle = default;
+        if (container is CollectionConstructorModifier withMod)
+            NodeSymbols.TryGetValue(withMod, out callableHandle);
+        else if (container is CallExpression call)
+        {
+            if (!NodeSymbols.TryGetValue(call.Callee, out callableHandle))
+                NodeSymbols.TryGetValue(call, out callableHandle);
+        }
+        else if (container is ConstructorCallExpression ctor)
+            NodeSymbols.TryGetValue(ctor, out callableHandle);
+
+        if (callableHandle == default)
+            return false;
+
+        var containerAncestors = containerIdx > 0 ? ancestors.GetRange(0, containerIdx) : [];
+        if (ResolveBoundSymbol(container, containerAncestors, callableHandle) is not FunctionSymbol fnSym)
+            return false;
+
+        string targetName = namedArg.Name.Value;
+        for (int i = 0; i < fnSym.Parameters.Count; i++)
+        {
+            if (Compilation.Context.GetParameterSymbol(fnSym.Parameters[i]) is { } p &&
+                !p.IsReceiver &&
+                string.Equals(p.Name.Text, targetName, StringComparison.Ordinal))
+            {
+                paramSym = p;
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary> Returns whether <paramref name="node"/> is a synthetic type node for a <c>this</c> receiver parameter. </summary>
@@ -1179,7 +1266,7 @@ public sealed partial class SemanticModel
             return !IsSyntheticReceiverOrVarType(ancestor, parentSlice);
         }
 
-        return ancestor is FunctionBody or TypeBody or Expression or PatternSyntax or LocalStatement or ReturnStatement or TopLevelReturnStatement or ThrowStatement;
+        return ancestor is FunctionBody or TypeBody or Expression or PatternSyntax or LocalStatement or ReturnStatement or TopLevelReturnStatement or ThrowStatement or CollectionConstructorModifier;
     }
 
     /// <summary> Resolves hover type information when the cursor is on a resolved type syntax node. </summary>

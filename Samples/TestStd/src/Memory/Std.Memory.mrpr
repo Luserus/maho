@@ -3,5 +3,6 @@ OutputType: lib
 ImplicitTopLevel: false
 References: [
     "../Core",
-    "../Runtime"
+    "../Runtime",
+    "../System/Platform"
 ]

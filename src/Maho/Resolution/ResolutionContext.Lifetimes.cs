@@ -427,7 +427,7 @@ internal sealed partial class ResolutionContext
                 lt = LifetimeRef.Elided(nextSlot++);
             collected.Add(lt);
             var elem = AssignElidedLifetimes(r.ElementType, ref nextSlot, collected);
-            return TypeRef.Reference(elem, r.IsMutable, lt);
+            return TypeRef.Reference(elem, r.IsMutable, lt, isOut: r.IsOut);
         }
 
         if (type.SpecialType is AliasSemanticType al && !al.IsUnsafe)
@@ -437,7 +437,7 @@ internal sealed partial class ResolutionContext
                 lt = LifetimeRef.Elided(nextSlot++);
             collected.Add(lt);
             var target = AssignElidedLifetimes(al.TargetType, ref nextSlot, collected);
-            return TypeRef.Alias(target, al.IsMutable, al.IsUnsafe, lt, al.IsRValue);
+            return TypeRef.Alias(target, al.IsMutable, al.IsUnsafe, lt, al.IsRValue, isOut: al.IsOut);
         }
 
         if (type.SpecialType is OptionalSemanticType opt)
@@ -520,13 +520,13 @@ internal sealed partial class ResolutionContext
         if (type.SpecialType is ReferenceSemanticType r)
         {
             var lt = r.Lifetime.Kind is LifetimeKind.None or LifetimeKind.Inferred ? chosen : r.Lifetime;
-            return TypeRef.Reference(FillElidedOutputLifetimes(r.ElementType, chosen), r.IsMutable, lt);
+            return TypeRef.Reference(FillElidedOutputLifetimes(r.ElementType, chosen), r.IsMutable, lt, isOut: r.IsOut);
         }
 
         if (type.SpecialType is AliasSemanticType al && !al.IsUnsafe)
         {
             var lt = al.Lifetime.Kind is LifetimeKind.None or LifetimeKind.Inferred ? chosen : al.Lifetime;
-            return TypeRef.Alias(FillElidedOutputLifetimes(al.TargetType, chosen), al.IsMutable, al.IsUnsafe, lt, al.IsRValue);
+            return TypeRef.Alias(FillElidedOutputLifetimes(al.TargetType, chosen), al.IsMutable, al.IsUnsafe, lt, al.IsRValue, isOut: al.IsOut);
         }
 
         if (type.SpecialType is OptionalSemanticType opt)

@@ -47,7 +47,7 @@ public sealed class MultipleSharedBaseTests
         public unsealed noninherit trait Constructor<TParams...>
         {
             [OperatorFunction("Constructor")]
-            func Init(this mut&, params: TParams...) -> ();
+            func Init(this out&, params: TParams...) -> ();
         }
 
         [IntrinsicType("Reference")]
@@ -74,6 +74,19 @@ public sealed class MultipleSharedBaseTests
 
             [IntrinsicFunction("MutableReference.Arrow()")]
             func Arrow.Arrow(this&) -> T mut&;
+        }
+
+        [IntrinsicType("OutReference")]
+        public struct OutReference<T> : Arrow<T out&>, Deref<T out&> where T : ?Sized, !Managed
+        {
+            raw: nuint;
+            metadata: Metadata<T>;
+
+            [IntrinsicFunction("OutReference.Deref()")]
+            func Deref.Deref(this&) -> T out&;
+
+            [IntrinsicFunction("OutReference.Arrow()")]
+            func Arrow.Arrow(this&) -> T out&;
         }
 
         [IntrinsicType("Pointer")]
@@ -197,13 +210,13 @@ public sealed class MultipleSharedBaseTests
             public closed struct RootA : Constructor<Int32>
             {
                 public a: Int32;
-                func Constructor.Init(this mut&, val: Int32) -> () { this->a = val; }
+                func Constructor.Init(this out&, val: Int32) -> () { this->a = val; }
             }
 
             public closed struct RootB : Constructor<Int32>
             {
                 public b: Int32;
-                func Constructor.Init(this mut&, val: Int32) -> () { this->b = val; }
+                func Constructor.Init(this out&, val: Int32) -> () { this->b = val; }
             }
 
             public closed struct M1 : RootA, RootB;
@@ -211,7 +224,7 @@ public sealed class MultipleSharedBaseTests
 
             public struct Derived : M1, M2, Constructor<Int32, Int32>
             {
-                func Constructor.Init(this mut&, a: Int32, b: Int32) -> () : RootA(a), RootB(b)
+                func Constructor.Init(this out&, a: Int32, b: Int32) -> () : RootA(a), RootB(b)
                 {
                 }
             }
