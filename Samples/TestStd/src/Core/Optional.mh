@@ -1,7 +1,7 @@
 namespace Std;
 
 [IntrinsicType("Optional")]
-public enum Optional<T> with UInt8 : Try<T, T?>, Unwrap<T>
+public enum Optional<out T> with UInt8 : Try<T, T?>, Unwrap<T>
 {
     Some(value: T),
     None;
@@ -35,7 +35,10 @@ public enum Optional<T> with UInt8 : Try<T, T?>, Unwrap<T>
             None => throw new UnwrapException()
         };
     }
+}
 
+public extension<T> Optional<T>
+{
     [MustUse("returns unwrapped value or fallback")]
     public func UnwrapOr(this, fallback: T) -> T
     {

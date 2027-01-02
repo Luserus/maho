@@ -1801,6 +1801,28 @@ internal sealed partial class IlLowerer
             return EilOperand.Constant(EilConst.Null(GetUnitTypeToken(s.Ctx)));
         }
 
+        if (ctorCall.IsUninit)
+        {
+            if (ctorCall.NewAwaitKeyword is not null &&
+                res.ResolvedTree.TryGetAllocationOperatorReference(ctorCall, out var uninitAwaitOp) &&
+                res.GetFunctionSymbol(uninitAwaitOp) is { } uninitAwaitFn)
+            {
+                var awaitedType = res.GetExpressionType(ctorCall) ?? TypeRef.Unresolved;
+                return EmitDirectAwaitOperand(s, ref bb, EilOperand.MoveVar(objVar), uninitAwaitFn.ReturnType, awaitedType, ctorCall.GetSpan() ?? default, ctorCall.GetSource());
+            }
+            return EilOperand.MoveVar(objVar);
+        }
+
+        if (ctorCall.NewAwaitKeyword is not null &&
+            res.ResolvedTree.TryGetAllocationOperatorReference(ctorCall, out var newAwaitOp) &&
+            res.GetFunctionSymbol(newAwaitOp) is { } newAwaitFn)
+        {
+            var innerTarget = res.GetExpressionType(ctorCall) ?? TypeRef.Unresolved;
+            var awaitedObj = EmitDirectAwaitOperand(s, ref bb, EilOperand.MoveVar(objVar), newAwaitFn.ReturnType, innerTarget, ctorCall.GetSpan() ?? default, ctorCall.GetSource());
+            objVar = s.AllocTemp(bb, innerTarget);
+            s.Body.EmitAssign(bb, EilPlace.Var(objVar), awaitedObj);
+        }
+
         var args = new List<EilOperand>(ctorCall.Arguments.Count + 1);
         foreach (var a in ctorCall.Arguments)
         {
@@ -1828,6 +1850,24 @@ internal sealed partial class IlLowerer
                 args.Insert(0, EilOperand.MoveVar(ctorPtr));
                 uint ignored = s.AllocTemp(bb);
                 EmitResolvedCall(s, bb, EilPlace.Var(ignored), ctorHandle, args, ctorTypeArgs);
+                if (ctorCall.CtorAwaitKeyword is not null &&
+                    res.GetFunctionSymbol(ctorHandle) is { } ctorAwaitFn)
+                {
+                    AsyncLoweringInfo? ctorAsyncInfo =
+                        s.Ctx.SymbolTokens.TryGetValue(ctorHandle, out var ctorFnTok) &&
+                        s.Ctx.AsyncStateMachines.TryGetValue(ctorFnTok, out var foundAsync)
+                            ? foundAsync
+                            : null;
+                    EmitDirectAwaitOperand(
+                        s,
+                        ref bb,
+                        EilOperand.MoveVar(ignored),
+                        ctorAwaitFn.ReturnType,
+                        TypeRef.EmptyTuple,
+                        ctorCall.GetSpan() ?? default,
+                        ctorCall.GetSource(),
+                        ctorAsyncInfo);
+                }
                 s.Body.EmitBorrowEnd(bb, ctorPtr);
             }
         }

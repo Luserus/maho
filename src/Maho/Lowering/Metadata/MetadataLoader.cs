@@ -198,6 +198,7 @@ internal static class MetadataLoader
             {
                 var fs = context.CreateFunctionSymbol(context.GlobalScope, part, GetNs(fr.Owner), syntax: null, out fnHandle);
                 fs.Flags = MapFuncFlags(fr.Flags);
+                fs.ExtensionAccessibility = FlagHelpers.GetExtAccessibility(fr.Flags);
                 fnSym = fs;
                 fnScope = context.CreateScope(context.GlobalScope);
                 fnScope.OwnerSymbol = fnHandle;
@@ -208,6 +209,7 @@ internal static class MetadataLoader
                 var ownerScope = tokenToScope[fr.Owner];
                 var ms = context.CreateMemberMethodSymbol(ownerScope, part, ownerH, syntax: null, out fnHandle);
                 ms.Flags = MapFuncFlags(fr.Flags);
+                ms.ExtensionAccessibility = FlagHelpers.GetExtAccessibility(fr.Flags);
                 fnSym = ms;
                 fnScope = context.CreateScope(ownerScope);
                 fnScope.OwnerSymbol = fnHandle;

@@ -167,6 +167,8 @@ internal enum OperatorKind
     ManagedConstructor,
     /// <summary>Managed static constructor operator (<c>ManagedStaticConstructor</c> managed trait).</summary>
     ManagedStaticConstructor,
+    /// <summary>Asynchronous instance constructor operator (<c>AsyncConstructor&lt;TParams...&gt;</c> trait invoked by <c>new await T(...)</c>).</summary>
+    AsyncConstructor,
     /// <summary>Allocation/construction operator (<c>New</c> trait invoked by <c>new&lt;...&gt; T(...)</c>).</summary>
     New,
     /// <summary>Copy lifecycle operator (<c>Copy</c> trait).</summary>

@@ -74,16 +74,30 @@ internal sealed partial class DeclarationResolutionPass
             var ext = context.ExtensionSymbols[ei];
             foreach (var bt in ext.BaseTraits)
             {
-                if (bt.Handle is { } btH &&
-                    (HasOperatorOnTrait(btH, OperatorKind.Constructor) || HasOperatorOnTrait(btH, OperatorKind.ManagedConstructor)))
+                if (bt.Handle is { } btH)
                 {
-                    foreach (var (mH, mSym) in ext.Scope.Symbols)
+                    if (HasOperatorOnTrait(btH, OperatorKind.Constructor) || HasOperatorOnTrait(btH, OperatorKind.ManagedConstructor))
                     {
-                        if (mSym is FunctionSymbol fm &&
-                            (fm.ExplicitTraitName is { } ein && (ein.Last.Text is "Constructor" or "ManagedConstructor") ||
-                             fm.Name.Text is "Init"))
+                        foreach (var (mH, mSym) in ext.Scope.Symbols)
                         {
-                            context.RegisterConstructorMethod(mH);
+                            if (mSym is FunctionSymbol fm &&
+                                (fm.ExplicitTraitName is { } ein && (ein.Last.Text is "Constructor" or "ManagedConstructor") ||
+                                 fm.Name.Text is "Init"))
+                            {
+                                context.RegisterConstructorMethod(mH);
+                            }
+                        }
+                    }
+                    else if (HasOperatorOnTrait(btH, OperatorKind.AsyncConstructor))
+                    {
+                        foreach (var (mH, mSym) in ext.Scope.Symbols)
+                        {
+                            if (mSym is FunctionSymbol fm &&
+                                (fm.ExplicitTraitName is { } ein && ein.Last.Text is "AsyncConstructor" ||
+                                 fm.Name.Text is "Init"))
+                            {
+                                context.RegisterAsyncConstructorMethod(mH);
+                            }
                         }
                     }
                 }
@@ -495,6 +509,10 @@ internal sealed partial class DeclarationResolutionPass
                             HasOperatorOnTrait(ifaceHandle, OperatorKind.ManagedConstructor))
                         {
                             context.RegisterConstructorMethod(implMethodHandle);
+                        }
+                        else if (HasOperatorOnTrait(ifaceHandle, OperatorKind.AsyncConstructor))
+                        {
+                            context.RegisterAsyncConstructorMethod(implMethodHandle);
                         }
 
                         if (conformance is null || !conformance.IsExtension)

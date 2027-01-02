@@ -1200,6 +1200,119 @@ internal sealed partial class IlLowerer
         return fbVal;
     }
 
+    /// <summary>Polls a <c>Future</c> operand produced by <c>(await new)</c> or <c>new await</c>.</summary>
+    private static EilOperand EmitDirectAwaitOperand(
+        LowerState s,
+        ref uint bb,
+        EilOperand futOp,
+        TypeRef futType,
+        TypeRef outputType,
+        Maho.Text.TextSpan span,
+        Maho.Text.SourceText? source,
+        AsyncLoweringInfo? directAsyncCallee = null)
+    {
+        var res = s.Ctx.Resolution;
+        bool isDynReceiver = directAsyncCallee is null && (
+            futType.SpecialType is DynSemanticType ||
+            (futType.SpecialType is ReferenceSemanticType rf && rf.ElementType.SpecialType is DynSemanticType));
+        var unwrapped = TypeRef.UnwrapDyn(futType);
+        while (unwrapped.SpecialType is AliasSemanticType or ReferenceSemanticType)
+            unwrapped = unwrapped.SpecialType is AliasSemanticType al ? al.TargetType : ((ReferenceSemanticType)unwrapped.SpecialType!).ElementType;
+        if (directAsyncCallee is null && unwrapped.Handle is { } uhRaw && res.GetTypeSymbol(res.UnwrapAlias(uhRaw)) is { TypeKind: TypeKind.Trait })
+            isDynReceiver = true;
+
+        SymbolHandle pollMethodH = default;
+        FunctionSymbol? pollFnSym = null;
+        if (directAsyncCallee is null)
+        {
+            pollMethodH = FindAsyncTraitMethod(res, unwrapped, "Poll", "Future.Poll");
+            if (pollMethodH == default)
+            {
+                s.Ctx.Diagnostics.ReportMissingLoweringTarget("Future.Poll for await expression", span, source);
+                return futOp;
+            }
+            pollFnSym = res.GetFunctionSymbol(pollMethodH)!;
+        }
+
+        var awaitedOutputType = outputType.IsResolved
+            ? outputType
+            : (directAsyncCallee is not null ? directAsyncCallee.OutputType : ExtractSubstitutedPollOutput(res, unwrapped, pollFnSym!));
+        IReadOnlyList<TypeRef>? futTypeArgs = directAsyncCallee is null && unwrapped.SpecialType is GenericSemanticType gFut && gFut.TypeArguments.Count > 0
+            ? gFut.TypeArguments
+            : null;
+        var resolvedPollEnumType = directAsyncCallee?.PollEnumType ?? pollFnSym!.ReturnType;
+        if (directAsyncCallee is null && futTypeArgs is not null &&
+            unwrapped.Handle is { } gfRawH &&
+            res.GetTypeSymbol(res.UnwrapAlias(gfRawH)) is { } gfSym &&
+            gfSym.GenericParameters.Count == futTypeArgs.Count)
+        {
+            var pSubst = new Dictionary<SymbolHandle, TypeRef>(gfSym.GenericParameters.Count);
+            for (int pi = 0; pi < gfSym.GenericParameters.Count; pi++)
+                pSubst[gfSym.GenericParameters[pi]] = futTypeArgs[pi];
+            resolvedPollEnumType = pollFnSym!.ReturnType.Substitute(pSubst, context: res);
+        }
+
+        MetaToken readyVarTok = directAsyncCallee?.ReadyVariantToken ?? MetaToken.Null;
+        long readyDisc = directAsyncCallee?.ReadyDiscriminant ?? 0;
+        if (directAsyncCallee is null &&
+            TypeRef.UnwrapDyn(pollFnSym!.ReturnType).Handle is { } prH &&
+            res.GetTypeSymbol(res.UnwrapAlias(prH)) is ISumTypeSymbol pollEnum)
+        {
+            foreach (var vh in pollEnum.EnumVariants)
+            {
+                if (res.GetEnumVariantSymbol(vh) is { } ev && string.Equals(ev.Name.Text, "Ready", System.StringComparison.Ordinal))
+                {
+                    readyVarTok = ResolveVariantToken(s.Ctx, vh);
+                    readyDisc = ev.DiscriminantValue;
+                    break;
+                }
+            }
+        }
+
+        var futSlot = directAsyncCallee is not null ? s.AllocTemp(bb) : s.AllocTemp(bb, unwrapped);
+        s.Body.EmitAssignInit(bb, EilPlace.Var(futSlot), futOp);
+
+        TypeRef cxType = directAsyncCallee is not null
+            ? directAsyncCallee.ContextType
+            : (pollFnSym!.Parameters.Count >= 2
+                ? TypeRef.UnwrapDyn(res.GetParameterSymbol(pollFnSym.Parameters[1])?.Type ?? TypeRef.Unresolved)
+                : TypeRef.Unresolved);
+        if (cxType.SpecialType is ReferenceSemanticType cxRef)
+            cxType = cxRef.ElementType;
+        var cxTok = cxType.IsResolved ? ResolveTypeRefToken(s.Ctx, cxType, s.IsOpenGeneric) : s.Ctx.I32TypeToken;
+        uint cxSlot = s.AllocTemp(bb, cxType);
+        s.Body.EmitAssign(bb, EilPlace.Var(cxSlot), EilOperand.Constant(EilConst.Init(EilConstInitKind.ZeroInit, cxTok)));
+
+        uint fbPollLoopBb = s.Body.DefineBlock();
+        uint fbReadyBb = s.Body.DefineBlock();
+        s.Body.EmitBr(bb, fbPollLoopBb);
+
+        uint fbFutPtr = s.AllocTemp(fbPollLoopBb);
+        uint fbCxPtr = s.AllocTemp(fbPollLoopBb);
+        s.Body.EmitBorrow(fbPollLoopBb, isMut: true, EilPlace.Var(fbFutPtr), EilPlace.Var(futSlot), EilBorrowKind.AliasOrRef);
+        s.Body.EmitBorrow(fbPollLoopBb, isMut: true, EilPlace.Var(fbCxPtr), EilPlace.Var(cxSlot), EilBorrowKind.AliasOrRef);
+        uint fbPollResVar = s.AllocTemp(fbPollLoopBb, resolvedPollEnumType);
+        if (directAsyncCallee is not null)
+            s.Body.EmitCall(fbPollLoopBb, EilPlace.Var(fbPollResVar), directAsyncCallee.PollFuncToken, [EilOperand.MoveVar(fbFutPtr), EilOperand.MoveVar(fbCxPtr)]);
+        else
+            EmitResolvedCall(s, fbPollLoopBb, EilPlace.Var(fbPollResVar), pollMethodH, [EilOperand.MoveVar(fbFutPtr), EilOperand.MoveVar(fbCxPtr)], typeArgs: futTypeArgs, isDynReceiver: isDynReceiver);
+        s.Body.EmitBorrowEnd(fbPollLoopBb, fbCxPtr);
+        s.Body.EmitBorrowEnd(fbPollLoopBb, fbFutPtr);
+
+        uint fbDiscVar = s.AllocTemp(fbPollLoopBb);
+        s.Body.EmitAggDiscriminant(fbPollLoopBb, EilPlace.Var(fbDiscVar), EilPlace.Var(fbPollResVar));
+        s.Body.EmitSwitch(fbPollLoopBb, EilOperand.MoveVar(fbDiscVar), fbPollLoopBb, [(readyDisc, fbReadyBb)]);
+
+        bb = fbReadyBb;
+        var fbReadyPayload = EilPlace.Var(fbPollResVar, new EilPlaceProj { Kind = EilPlaceProjKind.Variant, Token = readyVarTok, Flags = 0 });
+        var fbVal = s.ReadPlace(fbReadyPayload, awaitedOutputType);
+        if (directAsyncCallee is not null && !directAsyncCallee.DropFuncToken.IsNull)
+            s.Body.EmitDrop(bb, EilPlace.Var(futSlot));
+        else if (directAsyncCallee is null && unwrapped.IsResolved && s.Classifier.RequiresDrop(unwrapped))
+            s.Body.EmitDrop(bb, EilPlace.Var(futSlot));
+        return fbVal;
+    }
+
     private static EilOperand LowerForExpr(LowerState s, ref uint bb, ForExpression forExpr)
     {
         var res = s.Ctx.Resolution;

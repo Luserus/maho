@@ -29,6 +29,7 @@ internal sealed partial class ResolutionContext
     public List<ExtensionSymbol> ExtensionSymbols { get; } = [];
     public List<SymbolHandle> StaticConstructors { get; } = [];
     public HashSet<SymbolHandle> ConstructorMethods { get; } = [];
+    public HashSet<SymbolHandle> AsyncConstructorMethods { get; } = [];
     private readonly System.Threading.Lock constructorMethodsLock = new();
 
     /// <summary> Registers a resolved constructor implementing method (<see cref="OperatorKind.Constructor"/> or <see cref="OperatorKind.ManagedConstructor"/>). </summary>
@@ -36,6 +37,13 @@ internal sealed partial class ResolutionContext
     {
         lock (constructorMethodsLock)
             ConstructorMethods.Add(methodHandle);
+    }
+
+    /// <summary> Registers a resolved asynchronous constructor implementing method (<see cref="OperatorKind.AsyncConstructor"/>). </summary>
+    internal void RegisterAsyncConstructorMethod(SymbolHandle methodHandle)
+    {
+        lock (constructorMethodsLock)
+            AsyncConstructorMethods.Add(methodHandle);
     }
 
     /// <summary> Returns whether <paramref name="method"/> is a registered <c>Constructor</c> or <c>ManagedConstructor</c> method. </summary>
@@ -47,6 +55,20 @@ internal sealed partial class ResolutionContext
         foreach (var mod in context.GetAllModules())
         {
             if (mod.ConstructorMethods.Contains(handle))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary> Returns whether <paramref name="method"/> is a registered <c>AsyncConstructor</c> method. </summary>
+    internal static bool IsAsyncConstructorMethod(ResolutionContext context, FunctionSymbol method)
+    {
+        var handle = FindHandleInScope(method);
+        if (context.AsyncConstructorMethods.Contains(handle))
+            return true;
+        foreach (var mod in context.GetAllModules())
+        {
+            if (mod.AsyncConstructorMethods.Contains(handle))
                 return true;
         }
         return false;

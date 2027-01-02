@@ -485,7 +485,7 @@ internal sealed partial class Parser
         return CurrentToken.Kind switch
         {
             TokenKind.Dollar => ParseMacroInvocationExpression(),
-            TokenKind.LeftParen => ParseParenthesizedOrTupleExpression(),
+            TokenKind.LeftParen => LooksLikeParenthesizedAwaitNew() ? ParseParenthesizedAwaitNewExpression() : ParseParenthesizedOrTupleExpression(),
             TokenKind.LeftBrace => ParseBlockExpression(),
             TokenKind.LeftBracket => ParseCollectionExpression(),
             TokenKind.LessThanSign => ParseTypeOrTypeAsExpression(),
@@ -989,11 +989,32 @@ internal sealed partial class Parser
         return new CollectionConstructorModifier(withKeyword, openParen, arguments, closeParen);
     }
 
-    /// <summary> Parses a <c>new</c> object, initializer, or array creation expression, including optional allocation arguments. </summary>
+    /// <summary> Checks whether the current tokens match <c>(await new)</c>. </summary>
+    private bool LooksLikeParenthesizedAwaitNew() =>
+        CurrentToken.Kind is TokenKind.LeftParen &&
+        Peek(1).MatchingKind is MatchingKeywordKind.Await &&
+        Peek(2).MatchingKind is MatchingKeywordKind.New &&
+        Peek(3).Kind is TokenKind.RightParen;
+
+    /// <summary> Parses <c>(await new) [await] T(...)</c> or <c>(await new) T;</c>. </summary>
+    private ObjectCreationExpression ParseParenthesizedAwaitNewExpression()
+    {
+        Consume(); // '('
+        var newAwaitKeyword = Consume(); // 'await'
+        var newKeyword = Consume(); // 'new'
+        Consume(); // ')'
+        return ParseObjectCreationBody(newKeyword, newAwaitKeyword);
+    }
+
+    /// <summary> Parses a <c>new</c> object, initializer, uninitialized <c>new T;</c>, or array creation expression, including optional allocation arguments. </summary>
     private ObjectCreationExpression ParseObjectCreationExpression()
     {
         var keyword = Consume();
+        return ParseObjectCreationBody(keyword, newAwaitKeyword: null);
+    }
 
+    private ObjectCreationExpression ParseObjectCreationBody(Token keyword, Token? newAwaitKeyword)
+    {
         var kind = keyword.MatchingKind switch
         {
             MatchingKeywordKind.New => ObjectCreationKind.New,
@@ -1010,6 +1031,10 @@ internal sealed partial class Parser
             allocArguments = ParseExpressionArgumentList();
             allocCloseParen = ExpectToken(TokenKind.RightParen, "')'", "to close the allocation argument list");
         }
+
+        Token? ctorAwaitKeyword = CurrentToken.MatchingKind is MatchingKeywordKind.Await
+            ? Consume()
+            : null;
 
         var type = ParseTypeSyntax();
 
@@ -1064,6 +1089,24 @@ internal sealed partial class Parser
                 initializer);
         }
 
+        if (ctorAwaitKeyword is null && CurrentToken.Kind is not TokenKind.LeftParen)
+        {
+            return new ConstructorCallExpression(
+                keyword,
+                kind,
+                allocOpenParen,
+                allocArguments,
+                allocCloseParen,
+                type,
+                default!,
+                new SeparatedSyntaxList<Expression>([]),
+                default!,
+                withClause: null,
+                newAwaitKeyword: newAwaitKeyword,
+                ctorAwaitKeyword: null,
+                isUninit: true);
+        }
+
         var openParen = ExpectToken(TokenKind.LeftParen, "'('", GetObjectCreationContext(keyword.MatchingKind));
 
         var arguments = ParseExpressionArgumentList();
@@ -1083,7 +1126,10 @@ internal sealed partial class Parser
             openParen,
             arguments,
             closeParen,
-            objectWithClause);
+            objectWithClause,
+            newAwaitKeyword: newAwaitKeyword,
+            ctorAwaitKeyword: ctorAwaitKeyword,
+            isUninit: false);
     }
 
     /// <summary> Parses a comma-separated call or constructor argument list up to <c>)</c>. </summary>

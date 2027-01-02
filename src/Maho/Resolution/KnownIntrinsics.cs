@@ -175,6 +175,7 @@ internal static class KnownIntrinsics
     public const string OpRotateRightAssignment = "RotateRightAssignment";
 
     public const string OpConstructor = "Constructor";
+    public const string OpAsyncConstructor = "AsyncConstructor";
     public const string OpDestructor = "Destructor";
     public const string PureDeref = "PureDeref";
     public const string MayDangle = "MayDangle";
@@ -428,6 +429,7 @@ internal static class KnownIntrinsics
         OpManagedImplicitCast, OpManagedExplicitCast,
         OpManagedIterator, OpManagedIterable,
         OpManagedNew, OpManagedConstructor, OpManagedStaticConstructor,
+        OpAsyncConstructor,
         OpNew, OpCopy, OpMove, OpCallable, OpCallableMut, OpCallableOnce,
         OpUnwrap, OpTry,
         OpCollectionAdd, OpCollectionWith,
@@ -494,6 +496,7 @@ internal static class KnownIntrinsics
             case OpRotateLeftAssignment: kind = OperatorKind.RotateLeftAssignment; return true;
             case OpRotateRightAssignment: kind = OperatorKind.RotateRightAssignment; return true;
             case OpConstructor: kind = OperatorKind.Constructor; return true;
+            case OpAsyncConstructor: kind = OperatorKind.AsyncConstructor; return true;
             case OpDestructor: kind = OperatorKind.Destructor; return true;
             case OpFinalizer: kind = OperatorKind.Finalizer; return true;
             case OpImplicitCast: kind = OperatorKind.ImplicitCast; return true;
@@ -611,6 +614,7 @@ internal static class KnownIntrinsics
         OperatorKind.RotateLeftAssignment => OpRotateLeftAssignment,
         OperatorKind.RotateRightAssignment => OpRotateRightAssignment,
         OperatorKind.Constructor => OpConstructor,
+        OperatorKind.AsyncConstructor => OpAsyncConstructor,
         OperatorKind.Destructor => OpDestructor,
         OperatorKind.Finalizer => OpFinalizer,
         OperatorKind.ImplicitCast => OpImplicitCast,

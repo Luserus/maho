@@ -6,7 +6,7 @@ public struct Array<T, N : int, D : int = 1> : Iterable<T, SliceIterator<T, D>>,
     [IntrinsicFunction("Array.Cast<T[]&>()")]
     func ExplicitCast.Cast(this&) -> T[]&;
 
-    public const Length: NUInt = N;
+    public const Length: NUInt = N as NUInt;
 
     func Iterable.Iterate(this&) -> SliceIterator<T, D>
     {

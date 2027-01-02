@@ -255,7 +255,10 @@ public enum FuncFlags : ulong
     HasExceptionClauses = 1UL << 32,
     IsMacroGenerated = 1UL << 33,
     ReflectsReadOnly = 1UL << 34,
-    ReflectsEmit = 1UL << 35
+    ReflectsEmit = 1UL << 35,
+    ExtAccessShift = 36,
+    ExtAccessMask = 0x3UL << 36,
+    HasExtAccess = 1UL << 38
 }
 
 public enum SpecialFunctionKind : byte
@@ -577,6 +580,14 @@ public static class FlagHelpers
 
     public static VarFlags WithExtAccessibility(VarFlags flags, Accessibility acc)
         => (VarFlags)(((uint)flags & ~(uint)VarFlags.ExtAccessMask) | (((uint)acc & 0x3u) << (int)VarFlags.ExtAccessShift));
+
+    public static Accessibility GetExtAccessibility(FuncFlags flags)
+        => flags.HasFlag(FuncFlags.HasExtAccess)
+            ? (Accessibility)(((ulong)flags >> (int)FuncFlags.ExtAccessShift) & 0x3UL)
+            : GetAccessibility((uint)flags);
+
+    public static FuncFlags WithExtAccessibility(FuncFlags flags, Accessibility acc)
+        => (FuncFlags)(((ulong)flags & ~(ulong)FuncFlags.ExtAccessMask) | (((ulong)acc & 0x3UL) << (int)FuncFlags.ExtAccessShift) | (ulong)FuncFlags.HasExtAccess);
 
     public static byte GetSubKind(VarFlags flags)
         => (byte)(((uint)flags >> (int)VarFlags.SubKindShift) & 0xFu);

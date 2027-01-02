@@ -1856,4 +1856,55 @@ public sealed partial class ParserTests
         Assert.Equal(TokenKind.Asterisk, mul.OperatorToken.Kind);
         Assert.IsType<IfExpression>(mul.LeftExpression);
     }
+
+    [Fact]
+    public void Parse_AwaitWithNew_AndBareUninitNew()
+    {
+        var (_, diagnostics, _, root) = CompilerTestBed.Parse("""
+            async func Main() -> ()
+            {
+                let a = await new Foo();
+                let b = (await new) Foo();
+                let c = new await Foo();
+                let d = (await new) await Foo();
+                let e = await (await new) await Foo();
+                let f = new Foo;
+            }
+            """);
+
+        Assert.Empty(diagnostics.Diagnostics);
+        var fn = Assert.IsType<TopLevelFunctionDeclaration>(root.Members[0]);
+        var body = Assert.IsType<FunctionBlockBody>(fn.Function.Body);
+
+        static Expression GetInit(FunctionBlockBody b, int i) =>
+            Assert.IsType<LocalVariableDeclarationStatement>(b.Locals[i]).Declaration.Declarator.Initializer!.Initializer;
+
+        var a = Assert.IsType<AwaitExpression>(GetInit(body, 0));
+        var aNew = Assert.IsType<ConstructorCallExpression>(a.Operand);
+        Assert.Null(aNew.NewAwaitKeyword);
+        Assert.Null(aNew.CtorAwaitKeyword);
+        Assert.False(aNew.IsUninit);
+
+        var b = Assert.IsType<ConstructorCallExpression>(GetInit(body, 1));
+        Assert.NotNull(b.NewAwaitKeyword);
+        Assert.Null(b.CtorAwaitKeyword);
+
+        var c = Assert.IsType<ConstructorCallExpression>(GetInit(body, 2));
+        Assert.Null(c.NewAwaitKeyword);
+        Assert.NotNull(c.CtorAwaitKeyword);
+
+        var d = Assert.IsType<ConstructorCallExpression>(GetInit(body, 3));
+        Assert.NotNull(d.NewAwaitKeyword);
+        Assert.NotNull(d.CtorAwaitKeyword);
+
+        var e = Assert.IsType<AwaitExpression>(GetInit(body, 4));
+        var eNew = Assert.IsType<ConstructorCallExpression>(e.Operand);
+        Assert.NotNull(eNew.NewAwaitKeyword);
+        Assert.NotNull(eNew.CtorAwaitKeyword);
+
+        var f = Assert.IsType<ConstructorCallExpression>(GetInit(body, 5));
+        Assert.True(f.IsUninit);
+        Assert.Null(f.NewAwaitKeyword);
+        Assert.Null(f.CtorAwaitKeyword);
+    }
 }

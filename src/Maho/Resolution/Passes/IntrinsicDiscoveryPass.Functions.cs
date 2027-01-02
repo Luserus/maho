@@ -339,13 +339,14 @@ internal sealed partial class IntrinsicDiscoveryPass
 
             // Constructor
             case OperatorKind.Constructor:
+            case OperatorKind.AsyncConstructor:
             case OperatorKind.ManagedConstructor:
                 if (isStatic)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "constructors cannot be declared static", source);
                     return;
                 }
-                if (opKind == OperatorKind.Constructor &&
+                if (opKind is OperatorKind.Constructor or OperatorKind.AsyncConstructor &&
                     method.Syntax?.Signature.Parameters is not [{ Declarator.ReceiverKind: ReceiverKind.OutReference or ReceiverKind.MutReference }, ..])
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "constructors must take a 'this out&' receiver", source);
@@ -357,7 +358,15 @@ internal sealed partial class IntrinsicDiscoveryPass
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "managed constructors must take an 'out this' receiver", source);
                     return;
                 }
-                if (!isVoidReturn)
+                if (opKind == OperatorKind.AsyncConstructor)
+                {
+                    if (isVoidReturn)
+                    {
+                        context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "async constructors must return a Future<()> type", source);
+                        return;
+                    }
+                }
+                else if (!isVoidReturn)
                 {
                     context.Diagnostics.ReportInvalidOperatorFunctionSignature(sigSpan, fullName, "constructors must return void", source);
                     return;
@@ -724,6 +733,8 @@ internal sealed partial class IntrinsicDiscoveryPass
         context.DiscoveredOperators.Register(opKind, traitHandle, methodHandle, sigSpan, source);
         if (opKind is OperatorKind.Constructor or OperatorKind.ManagedConstructor)
             context.RegisterConstructorMethod(methodHandle);
+        else if (opKind == OperatorKind.AsyncConstructor)
+            context.RegisterAsyncConstructorMethod(methodHandle);
     }
 
     /// <summary>

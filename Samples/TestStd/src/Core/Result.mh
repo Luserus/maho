@@ -1,6 +1,6 @@
 namespace Std;
 
-public enum Result<T, E> with UInt8 : Try<T, Result<T,E>>, Unwrap<T>
+public enum Result<out T, out E> with UInt8 : Try<T, Result<T,E>>, Unwrap<T>
 {
     Ok(value: T),
     Err(error: E);
@@ -34,7 +34,10 @@ public enum Result<T, E> with UInt8 : Try<T, Result<T,E>>, Unwrap<T>
             Err => throw new UnwrapException()
         };
     }
+}
 
+public extension<T, E> Result<T, E>
+{
     [MustUse("returns unwrapped value or fallback")]
     public func UnwrapOr(this, fallback: T) -> T
     {

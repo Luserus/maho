@@ -503,4 +503,162 @@ public sealed class ExtensionAndOverloadValidationTests
 
         Assert.False(compilation.HasErrors, string.Join("; ", compilation.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
     }
+
+    [Fact]
+    public void ExtModifier_OnMethodsAndProperties_EnforcesStrictPrivateAndAllowsExplicitExt()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public struct SecretBox
+            {
+                private func Hidden() -> int32 => 1;
+                private ext internal func ExtOnly() -> int32 => 2;
+                private HiddenProp: int32 { get => 3; }
+                private ext internal ExtProp: int32 { get => 4; }
+            }
+
+            public extension SecretBox
+            {
+                public func TryAll(this&) -> int32
+                {
+                    let a: int32 = this.Hidden();
+                    let b: int32 = this.ExtOnly();
+                    let c: int32 = this.HiddenProp;
+                    let d: int32 = this.ExtProp;
+                    return a + b + c + d;
+                }
+            }
+
+            public func Caller(b: SecretBox&) -> int32
+            {
+                return b.ExtOnly() + b.ExtProp;
+            }
+            """);
+
+        var errorCodes = comp.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.Contains(errorCodes, d => d.Message.Contains("Hidden", StringComparison.Ordinal));
+        Assert.Contains(errorCodes, d => d.Message.Contains("HiddenProp", StringComparison.Ordinal));
+        Assert.Contains(errorCodes, d => d.Message.Contains("ExtOnly", StringComparison.Ordinal));
+        Assert.Contains(errorCodes, d => d.Message.Contains("ExtProp", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void UnboundedLiteralGenericParam_WarnsAtDeclaration_SilencedByWhereOrCast()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public func Unbounded<N: int>() -> int8
+            {
+                let x: int8 = N;
+                return x;
+            }
+
+            public func Bounded<N: int>() -> int8 where N >= -128 && N <= 127
+            {
+                let x: int8 = N;
+                return x;
+            }
+
+            public func Casted<N: int>() -> int8
+            {
+                let x: int8 = N as int8;
+                return x;
+            }
+            """);
+
+        var mh3010 = comp.Diagnostics.Where(d => d.Code == "MH3010").ToList();
+        Assert.Single(mh3010);
+    }
+
+    [Fact]
+    public void BareNewWithoutParens_ReturnsMaybeUninitWithoutCallingCtor()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            [IntrinsicType("MaybeUninit")]
+            public struct MaybeUninit<T> where T : Struct, Sized
+            {
+                internal value: T;
+            }
+
+            public struct UninitPair
+            {
+                public a: int32;
+                public b: int32;
+            }
+
+            public func Make() -> MaybeUninit<UninitPair>
+            {
+                let x: MaybeUninit<UninitPair> = new UninitPair;
+                return x;
+            }
+            """);
+
+        Assert.False(comp.HasErrors, string.Join("; ", comp.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+    }
+
+    [Fact]
+    public void AsyncConstructor_UsesStaticFutureReturn_AndRejectsSyncNew()
+    {
+        var comp = Compilation.FromSource($$"""
+            {{Prelude}}
+
+            public enum Poll<out T>
+            {
+                Ready(T),
+                Pending
+            }
+
+            public struct Context { public tag: int32; }
+
+            [IntrinsicType("Future")]
+            public unsealed trait Future<out TOutput>
+            {
+                func Poll(this mut&, cx: Context mut&) -> Poll<TOutput>;
+            }
+
+            public unsealed noninherit trait AsyncConstructor<TReturn, TParams...> where TReturn : Future<()>
+            {
+                [OperatorFunction("AsyncConstructor")]
+                func Init(this out&, params: TParams...) -> TReturn;
+            }
+
+            public struct ReadyUnitFuture : Future<()>
+            {
+                public dummy: int32;
+                func Future.Poll(this mut&, cx: Context mut&) -> Poll<()>
+                {
+                    return Poll<()>.Ready(());
+                }
+            }
+
+            public struct AsyncBox : AsyncConstructor<ReadyUnitFuture, int32>
+            {
+                public value: int32;
+
+                func AsyncConstructor.Init(this out&, v: int32) -> ReadyUnitFuture
+                {
+                    this.value = v;
+                    return new ReadyUnitFuture { dummy = 0 };
+                }
+            }
+
+            public async func BuildOk() -> AsyncBox
+            {
+                return new await AsyncBox(7);
+            }
+
+            public func BuildSyncBad() -> AsyncBox
+            {
+                return new AsyncBox(7);
+            }
+            """);
+
+        var errors = comp.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        Assert.DoesNotContain(errors, d => d.Span.Start > 0 && d.Message.Contains("ReadyUnitFuture", StringComparison.Ordinal));
+        Assert.Single(errors, d => d.Message.Contains("no matching constructor", StringComparison.Ordinal) || d.Code == "MH0606");
+    }
 }

@@ -1538,6 +1538,71 @@ internal sealed partial class ExpressionResolutionPass
                 allocArgTypes.Add(ResolveExpression(a, scope, containingFunction));
         }
 
+        // Validate (await new) and new await are inside an async function.
+        if (constructorCall.NewAwaitKeyword is { } newAwaitKw)
+        {
+            var enclosingFn = context.GetFunctionSymbol(containingFunction);
+            if (enclosingFn is null || !enclosingFn.Flags.HasFlag(FunctionFlags.Async))
+            {
+                context.Diagnostics.ReportAwaitOutsideAsync(newAwaitKw.Span, "await", constructorCall.GetSource());
+            }
+        }
+        if (constructorCall.CtorAwaitKeyword is { } ctorAwaitKw)
+        {
+            var enclosingFn = context.GetFunctionSymbol(containingFunction);
+            if (enclosingFn is null || !enclosingFn.Flags.HasFlag(FunctionFlags.Async))
+            {
+                context.Diagnostics.ReportAwaitOutsideAsync(ctorAwaitKw.Span, "await", constructorCall.GetSource());
+            }
+        }
+
+        // Bare `new T;`: invoke New allocation operator and return MaybeUninit<T> directly without calling Constructor.Init.
+        if (constructorCall.IsUninit)
+        {
+            FunctionSymbol? boundUninitNew = ResolveAllocationOperator(
+                targetType,
+                constructorCall.AllocationArguments,
+                allocArgTypes,
+                out var boundUninitReturn,
+                constructorCall,
+                scope,
+                containingFunction);
+
+            var rawUninitRet = ResolveObjectCreationReturnType(
+                targetType,
+                boundUninitNew,
+                boundUninitReturn,
+                constructorCall,
+                allocArgTypes,
+                containingFunction);
+
+            if (constructorCall.NewAwaitKeyword is { } uninitAwaitKw)
+            {
+                if (TryExtractAsyncTraitTypeArg(rawUninitRet, IntrinsicTypeKind.Future, out var awaitedAlloc))
+                    rawUninitRet = awaitedAlloc;
+                else if (!rawUninitRet.IsError && !rawUninitRet.IsUnresolved)
+                {
+                    context.Diagnostics.ReportAwaitRequiresFuture(
+                        uninitAwaitKw.Span,
+                        rawUninitRet.ToDisplayString(context),
+                        constructorCall.GetSource());
+                    return TypeRef.Error;
+                }
+            }
+
+            if (rawUninitRet.SpecialType is GenericSemanticType muGen &&
+                context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MaybeUninit, out var muH) &&
+                context.UnwrapAlias(muGen.TargetHandle) == context.UnwrapAlias(muH))
+            {
+                return rawUninitRet;
+            }
+
+            if (context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MaybeUninit, out var muHandle))
+                return TypeRef.Generic(muHandle, KnownIntrinsics.MaybeUninit, [targetType]);
+
+            return rawUninitRet;
+        }
+
         // Phase 1: Custom New operator or direct value construction
         ResolveAllocationAndTarget(
             targetType,
@@ -1549,8 +1614,52 @@ internal sealed partial class ExpressionResolutionPass
             out TypeRef allocResultType,
             out TypeRef ctorTargetType);
 
+        if (constructorCall.NewAwaitKeyword is { } newAwaitCheckKw)
+        {
+            if (TryExtractAsyncTraitTypeArg(allocResultType, IntrinsicTypeKind.Future, out var awaitedNew))
+            {
+                allocResultType = awaitedNew;
+                if (allocResultType.SpecialType is GenericSemanticType newMuGen &&
+                    context.DiscoveredIntrinsics.TryGet(IntrinsicTypeKind.MaybeUninit, out var newMuH) &&
+                    context.UnwrapAlias(newMuGen.TargetHandle) == context.UnwrapAlias(newMuH) &&
+                    newMuGen.TypeArguments.Count == 1)
+                {
+                    allocResultType = newMuGen.TypeArguments[0];
+                }
+            }
+            else if (!allocResultType.IsError && !allocResultType.IsUnresolved)
+            {
+                context.Diagnostics.ReportAwaitRequiresFuture(
+                    newAwaitCheckKw.Span,
+                    allocResultType.ToDisplayString(context),
+                    constructorCall.GetSource());
+                return TypeRef.Error;
+            }
+        }
+
         // Phase 2: Constructor method resolution on ctorTargetType (direct members + matching extensions)
-        ResolveConstructorMethod(constructorCall, constructorCall.Arguments, ctorTargetType, ctorArgTypes, scope, containingFunction);
+        bool isAsyncCtor = constructorCall.CtorAwaitKeyword is not null;
+        ResolveConstructorMethod(constructorCall, constructorCall.Arguments, ctorTargetType, ctorArgTypes, scope, containingFunction, isAsyncCtor);
+
+        if (constructorCall.CtorAwaitKeyword is { } ctorAwaitCheckKw &&
+            context.ResolvedTree.TryGetReference(constructorCall, out var boundCtorH) &&
+            context.GetFunctionSymbol(boundCtorH) is { } boundCtorSym)
+        {
+            var ctorRet = boundCtorSym.ReturnType;
+            if (boundCtorSym.Flags.HasFlag(FunctionFlags.Async) ||
+                TryExtractAsyncTraitTypeArg(ctorRet, IntrinsicTypeKind.Future, out _))
+            {
+                // Valid async constructor (`AsyncConstructor.Init`).
+            }
+            else if (!ctorRet.IsError && !ctorRet.IsUnresolved)
+            {
+                context.Diagnostics.ReportAwaitRequiresFuture(
+                    ctorAwaitCheckKw.Span,
+                    ctorRet.ToDisplayString(context),
+                    constructorCall.GetSource());
+                return TypeRef.Error;
+            }
+        }
 
         return allocResultType;
     }
@@ -1570,7 +1679,8 @@ internal sealed partial class ExpressionResolutionPass
         TypeRef ctorTargetType,
         List<TypeRef> ctorArgTypes,
         Scope scope,
-        SymbolHandle containingFunction)
+        SymbolHandle containingFunction,
+        bool isAsyncCtor = false)
     {
         if (ctorTargetType.Handle is not { } rawCtorH)
             return;
@@ -1583,7 +1693,7 @@ internal sealed partial class ExpressionResolutionPass
         if (targetSym is not null)
         {
             Dictionary<SymbolHandle, TypeRef> targetSubs = BuildGenericSubstitutionMap(ctorTargetType);
-            if (TryBindConstructInScope(creationNode, ctorArgsSyntax, GetOwnedScope(targetSym), targetSubs, ctorArgTypes, scope, containingFunction))
+            if (TryBindConstructInScope(creationNode, ctorArgsSyntax, GetOwnedScope(targetSym), targetSubs, ctorArgTypes, scope, containingFunction, isAsyncCtor))
                 return;
         }
 
@@ -1605,7 +1715,7 @@ internal sealed partial class ExpressionResolutionPass
 
         for (int ei = 0; ei < matchedExts.Count; ei++)
         {
-            if (TryBindConstructInScope(creationNode, ctorArgsSyntax, matchedExts[ei].Ext.Scope, matchedExts[ei].Subs, ctorArgTypes, scope, containingFunction))
+            if (TryBindConstructInScope(creationNode, ctorArgsSyntax, matchedExts[ei].Ext.Scope, matchedExts[ei].Subs, ctorArgTypes, scope, containingFunction, isAsyncCtor))
                 return;
         }
 
@@ -1668,11 +1778,17 @@ internal sealed partial class ExpressionResolutionPass
         Dictionary<SymbolHandle, TypeRef> ctorSubs,
         List<TypeRef> ctorArgTypes,
         Scope callScope,
-        SymbolHandle containingFunction)
+        SymbolHandle containingFunction,
+        bool isAsyncCtor = false)
     {
         foreach (var sym in memberScope.Symbols.Values)
         {
-            if (sym is not FunctionSymbol m || !ResolutionContext.IsConstructorMethod(context, m))
+            if (sym is not FunctionSymbol m)
+                continue;
+            bool matchesCtorKind = isAsyncCtor
+                ? ResolutionContext.IsAsyncConstructorMethod(context, m)
+                : ResolutionContext.IsConstructorMethod(context, m);
+            if (!matchesCtorKind)
                 continue;
 
             bool hasReceiver = m.Parameters.Count > 0 &&
@@ -2919,7 +3035,7 @@ internal sealed partial class ExpressionResolutionPass
         {
             if (targetType.IsAssignableFrom(exprType, context))
             {
-                var collapsed = CollapseExpression(asExpr.Expression, targetType, scope, containingFunction);
+                var collapsed = CollapseExpression(asExpr.Expression, targetType, scope, containingFunction, suppressUnboundedLiteralWarning: true);
                 return collapsed.IsError ? TypeRef.Error : targetType;
             }
 
@@ -2928,7 +3044,7 @@ internal sealed partial class ExpressionResolutionPass
                 (TryResolveCastOperator(OperatorKind.ExplicitCast, defaultLitType, targetType, out var litCastMethod) ||
                  TryResolveImplicitCast(defaultLitType, targetType, out litCastMethod)))
             {
-                var collapsed = CollapseExpression(asExpr.Expression, defaultLitType, scope, containingFunction);
+                var collapsed = CollapseExpression(asExpr.Expression, defaultLitType, scope, containingFunction, suppressUnboundedLiteralWarning: true);
                 if (collapsed.IsError)
                     return TypeRef.Error;
                 if (litCastMethod is not null)

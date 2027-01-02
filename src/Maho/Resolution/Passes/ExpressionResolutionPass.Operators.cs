@@ -2315,6 +2315,9 @@ internal sealed partial class ExpressionResolutionPass
         if (context.DiscoveredOperators.TryGetOperators(OperatorKind.Constructor, out var ctors) &&
             IsMethodMatchingAnyOperator(method, ctors))
             return true;
+        if (context.DiscoveredOperators.TryGetOperators(OperatorKind.AsyncConstructor, out var aCtors) &&
+            IsMethodMatchingAnyOperator(method, aCtors))
+            return true;
         if (context.DiscoveredOperators.TryGetOperators(OperatorKind.ManagedConstructor, out var mCtors) &&
             IsMethodMatchingAnyOperator(method, mCtors))
             return true;

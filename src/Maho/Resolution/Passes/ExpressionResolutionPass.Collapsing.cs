@@ -78,13 +78,15 @@ internal sealed partial class ExpressionResolutionPass
     /// <param name="scope">The current lexical scope.</param>
     /// <param name="containingFunction">Handle to the enclosing function or method symbol.</param>
     /// <param name="allowDefaultUnconstrained">Whether literals without an explicit literal conversion method may collapse directly into <paramref name="targetType"/>.</param>
+    /// <param name="suppressUnboundedLiteralWarning">Whether to suppress <c>MH3010</c> for unbounded literal generic parameters (e.g., inside an explicit <c>as</c> cast).</param>
     /// <returns>The collapsed semantic <see cref="TypeRef"/>, or <see cref="TypeRef.Error"/> on failure.</returns>
     private TypeRef CollapseExpression(
         SyntaxNode node,
         TypeRef targetType,
         Scope scope,
         SymbolHandle containingFunction,
-        bool allowDefaultUnconstrained = false)
+        bool allowDefaultUnconstrained = false,
+        bool suppressUnboundedLiteralWarning = false)
     {
         if (ContainsUncollapsedLiteral(targetType) || targetType.IsInferred || targetType.IsError || targetType.IsUnresolved)
             return targetType;
@@ -132,6 +134,12 @@ internal sealed partial class ExpressionResolutionPass
                     {
                         local.Type = targetType;
                     }
+                }
+                else if (!suppressUnboundedLiteralWarning &&
+                         context.ResolvedTree.TryGetReference(named, out var gpH) &&
+                         context.GetGenericParameterSymbol(gpH) is { ParameterKind: GenericParameterKind.Integer } litGp)
+                {
+                    CheckUnboundedLiteralParamOverflow(named, gpH, litGp, targetType);
                 }
                 context.SetExpressionType(named, targetType);
                 return targetType;
@@ -424,7 +432,7 @@ internal sealed partial class ExpressionResolutionPass
                 return TypeRef.Unresolved;
 
             case ParenthesizedExpression paren:
-                var res = CollapseExpression(paren.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained);
+                var res = CollapseExpression(paren.Expression, targetType, scope, containingFunction, allowDefaultUnconstrained, suppressUnboundedLiteralWarning);
                 context.SetExpressionType(paren, res);
                 return res;
 
@@ -1344,6 +1352,127 @@ internal sealed partial class ExpressionResolutionPass
                     max,
                     expr.GetSource());
             }
+        }
+    }
+
+    private void CheckUnboundedLiteralParamOverflow(
+        NamedExpression expr,
+        SymbolHandle gpHandle,
+        GenericParameterSymbol gp,
+        TypeRef targetType)
+    {
+        if (targetType.Handle is not { } th)
+            return;
+
+        var unwrapped = context.UnwrapAlias(th);
+        if (!context.DiscoveredIntrinsics.TryGetKind(unwrapped, out var intKind))
+            return;
+
+        if (!TryGetIntegerTypeBounds(intKind, out var minVal, out var maxVal))
+            return;
+
+        System.Numerics.BigInteger? provenMin = null;
+        System.Numerics.BigInteger? provenMax = null;
+
+        void CollectBoundsFromConstraint(Expression c)
+        {
+            while (c is ParenthesizedExpression p) c = p.Expression;
+            if (c is BinaryExpression conj && conj.OperatorToken.Kind is TokenKind.AmpersandAmpersand)
+            {
+                CollectBoundsFromConstraint(conj.LeftExpression);
+                CollectBoundsFromConstraint(conj.RightExpression);
+                return;
+            }
+            if (c is not BinaryExpression bin)
+                return;
+
+            bool lhsIsGp = bin.LeftExpression is NamedExpression lName &&
+                           context.ResolvedTree.TryGetReference(lName, out var lH) && lH == gpHandle;
+            bool rhsIsGp = bin.RightExpression is NamedExpression rName &&
+                           context.ResolvedTree.TryGetReference(rName, out var rH) && rH == gpHandle;
+            if (lhsIsGp == rhsIsGp)
+                return;
+
+            Expression valExpr = lhsIsGp ? bin.RightExpression : bin.LeftExpression;
+            var cv = Maho.Resolution.Passes.ConstantFoldingPass.Evaluate(valExpr, context);
+            if (cv.Kind != ConstantValueKind.Int)
+                cv = Maho.Resolution.Passes.ConstantFoldingPass.EvaluateWithoutTypes(valExpr, gp.EnclosingScope, context);
+            if (cv.Kind != ConstantValueKind.Int)
+                return;
+
+            System.Numerics.BigInteger bound = cv.AsInt;
+            TokenKind op = bin.OperatorToken.Kind;
+            if (!lhsIsGp)
+            {
+                op = op switch
+                {
+                    TokenKind.LessThanSign => TokenKind.GreaterThanSign,
+                    TokenKind.LessThanEquals => TokenKind.GreaterThanEquals,
+                    TokenKind.GreaterThanSign => TokenKind.LessThanSign,
+                    TokenKind.GreaterThanEquals => TokenKind.LessThanEquals,
+                    _ => op
+                };
+            }
+
+            switch (op)
+            {
+                case TokenKind.GreaterThanEquals:
+                    provenMin = provenMin is { } pm ? System.Numerics.BigInteger.Max(pm, bound) : bound;
+                    break;
+                case TokenKind.GreaterThanSign:
+                    provenMin = provenMin is { } pm2 ? System.Numerics.BigInteger.Max(pm2, bound + 1) : bound + 1;
+                    break;
+                case TokenKind.LessThanEquals:
+                    provenMax = provenMax is { } px ? System.Numerics.BigInteger.Min(px, bound) : bound;
+                    break;
+                case TokenKind.LessThanSign:
+                    provenMax = provenMax is { } px2 ? System.Numerics.BigInteger.Min(px2, bound - 1) : bound - 1;
+                    break;
+                case TokenKind.EqualsEquals:
+                    provenMin = provenMin is { } pm3 ? System.Numerics.BigInteger.Max(pm3, bound) : bound;
+                    provenMax = provenMax is { } px3 ? System.Numerics.BigInteger.Min(px3, bound) : bound;
+                    break;
+            }
+        }
+
+        var ownerH = FindHandle(gp.GenericSymbol);
+        if (ownerH != default)
+        {
+            foreach (var c in context.GetGenericValueConstraints(ownerH))
+                CollectBoundsFromConstraint(c);
+        }
+
+        bool lowerOk = provenMin is { } lo && lo >= minVal;
+        bool upperOk = provenMax is { } hi && hi <= maxVal;
+        if (!lowerOk || !upperOk)
+        {
+            context.Diagnostics.ReportUnboundedLiteralParamWarning(
+                expr.GetSpan() ?? default,
+                gp.Name.Text,
+                KnownIntrinsics.GetIntrinsicTypeName(intKind),
+                minVal.ToString(),
+                maxVal.ToString(),
+                expr.GetSource());
+        }
+    }
+
+    private static bool TryGetIntegerTypeBounds(IntrinsicTypeKind intKind, out System.Numerics.BigInteger min, out System.Numerics.BigInteger max)
+    {
+        switch (intKind)
+        {
+            case IntrinsicTypeKind.Int8: min = -128; max = 127; return true;
+            case IntrinsicTypeKind.UInt8: min = 0; max = 255; return true;
+            case IntrinsicTypeKind.Int16: min = -32768; max = 32767; return true;
+            case IntrinsicTypeKind.UInt16: min = 0; max = 65535; return true;
+            case IntrinsicTypeKind.Int32: min = int.MinValue; max = int.MaxValue; return true;
+            case IntrinsicTypeKind.UInt32: min = 0; max = uint.MaxValue; return true;
+            case IntrinsicTypeKind.Int64:
+            case IntrinsicTypeKind.NInt: min = long.MinValue; max = long.MaxValue; return true;
+            case IntrinsicTypeKind.UInt64:
+            case IntrinsicTypeKind.NUInt: min = 0; max = ulong.MaxValue; return true;
+            case IntrinsicTypeKind.Int128: min = System.Int128.MinValue; max = System.Int128.MaxValue; return true;
+            case IntrinsicTypeKind.UInt128: min = 0; max = System.UInt128.MaxValue; return true;
+            default: min = 0; max = 0; return false;
         }
     }
 

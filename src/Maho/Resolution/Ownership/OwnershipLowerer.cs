@@ -2145,7 +2145,8 @@ internal sealed class OwnershipLowerer
             return [];
 
         return context.GetSymbol(handle) is FunctionSymbol ctorMethod &&
-               ResolutionContext.IsConstructorMethod(context, ctorMethod)
+               (ResolutionContext.IsConstructorMethod(context, ctorMethod) ||
+                ResolutionContext.IsAsyncConstructorMethod(context, ctorMethod))
             ? MaterializeParameters(ctorMethod.Parameters, dropLeadingReceiver: true)
             : [];
     }

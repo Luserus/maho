@@ -213,14 +213,19 @@ internal static partial class SyntaxSpan
                 if (n.Value is not null) visitor.Visit("Value", n.Value);
                 break;
             case ConstructorCallExpression n:
+                if (n.NewAwaitKeyword is not null) visitor.Visit("NewAwaitKeyword", n.NewAwaitKeyword);
                 visitor.Visit("Keyword", n.Keyword);
                 if (n.AllocationOpenParen is not null) visitor.Visit("AllocationOpenParen", n.AllocationOpenParen);
                 VisitSeparated("AllocationArguments", n.AllocationArguments, ref visitor);
                 if (n.AllocationCloseParen is not null) visitor.Visit("AllocationCloseParen", n.AllocationCloseParen);
+                if (n.CtorAwaitKeyword is not null) visitor.Visit("CtorAwaitKeyword", n.CtorAwaitKeyword);
                 visitor.Visit("Type", n.Type);
-                visitor.Visit("OpenParen", n.OpenParen);
-                VisitSeparated("Arguments", n.Arguments, ref visitor);
-                visitor.Visit("CloseParen", n.CloseParen);
+                if (!n.IsUninit)
+                {
+                    visitor.Visit("OpenParen", n.OpenParen);
+                    VisitSeparated("Arguments", n.Arguments, ref visitor);
+                    visitor.Visit("CloseParen", n.CloseParen);
+                }
                 if (n.WithClause is not null) visitor.Visit("WithClause", n.WithClause);
                 break;
             case DefaultExpression n:

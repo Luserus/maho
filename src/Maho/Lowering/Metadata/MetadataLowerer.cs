@@ -925,6 +925,7 @@ internal sealed class MetadataLowerer
             bool isTopLevel = fn.IsFreeFunction;
             var acc = AccessibilityExtensions.FromFunctionFlags(rawFlags, isTopLevel);
             var eishoFlags = MapFuncFlags(rawFlags, acc);
+            eishoFlags = FlagHelpers.WithExtAccessibility(eishoFlags, fn.ExtensionAccessibility);
             var specialKind = fn.SpecialKind;
             var callingConv = fn.CallingConvention;
 
@@ -1059,6 +1060,7 @@ internal sealed class MetadataLowerer
                         | (prop.Flags & (FunctionFlags.ReflectsReadOnly | FunctionFlags.ReflectsEmit));
                     var eAcc = AccessibilityExtensions.FromFunctionFlags(rawFlags, isTopLevel: prop.Parent is null);
                     var eFlags = MapFuncFlags(rawFlags, eAcc);
+                    eFlags = FlagHelpers.WithExtAccessibility(eFlags, prop.ExtensionAccessibility);
                     if (acc.Body is not FunctionEmptyBody || prop.BackingField is not null)
                         eFlags |= EishoCodec.FuncFlags.HasBody;
 

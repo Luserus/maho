@@ -340,6 +340,13 @@ internal sealed partial class DiagnosticsManager
             .WithHelp($"ensure the literal value fits within the range [{min}, {max}] to avoid unexpected runtime overflow")
             .Report();
 
+    /// <summary> Reports a declaration-time warning when an unbounded compile-time literal generic parameter is implicitly converted to a fixed-width integer type. </summary>
+    public void ReportUnboundedLiteralParamWarning(TextSpan span, string paramName, string targetTypeName, string min, string max, SourceText? source = null) =>
+        BuildWarning("MH3010", $"literal parameter '{paramName}' may overflow type '{targetTypeName}' (valid range is [{min}, {max}])", span, source)
+            .WithPrimaryLabel(span, $"unbounded literal parameter '{paramName}' may overflow '{targetTypeName}'", source)
+            .WithHelp($"constrain '{paramName}' with 'where {paramName} >= {min} && {paramName} <= {max}' or use an explicit cast '{paramName} as {targetTypeName}'")
+            .Report();
+
     /// <summary> Reports an attempted division or remainder by zero in a constant expression or const declaration. </summary>
     public void ReportConstDivisionByZero(TextSpan span, SourceText? source = null) =>
         BuildError("MH1500", "attempted to divide by zero in a constant expression", span, source)

@@ -42,7 +42,7 @@ internal sealed partial class DeclarationResolutionPass
         ModBit(MatchingKeywordKind.Async);
     private static readonly UInt128 AllowedMethod =
         AllowedExplicitTraitMethod | ModBit(MatchingKeywordKind.Public) | ModBit(MatchingKeywordKind.Internal) |
-        ModBit(MatchingKeywordKind.Protected) | ModBit(MatchingKeywordKind.Private);
+        ModBit(MatchingKeywordKind.Protected) | ModBit(MatchingKeywordKind.Private) | ModBit(MatchingKeywordKind.Ext);
     private static readonly UInt128 AllowedTraitProp =
         ModBit(MatchingKeywordKind.Unsafe) | ModBit(MatchingKeywordKind.UnsafeOnly) | ModBit(MatchingKeywordKind.Static) |
         ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly);
@@ -51,7 +51,7 @@ internal sealed partial class DeclarationResolutionPass
         ModBit(MatchingKeywordKind.Static) | ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly);
     private static readonly UInt128 AllowedProp =
         AllowedExplicitTraitProp | ModBit(MatchingKeywordKind.Public) | ModBit(MatchingKeywordKind.Internal) |
-        ModBit(MatchingKeywordKind.Protected) | ModBit(MatchingKeywordKind.Private);
+        ModBit(MatchingKeywordKind.Protected) | ModBit(MatchingKeywordKind.Private) | ModBit(MatchingKeywordKind.Ext);
     private static readonly UInt128 AllowedAccessorNoVis =
         ModBit(MatchingKeywordKind.Unsafe) | ModBit(MatchingKeywordKind.UnsafeOnly) |
         ModBit(MatchingKeywordKind.Const) | ModBit(MatchingKeywordKind.ConstOnly);
@@ -400,8 +400,9 @@ internal sealed partial class DeclarationResolutionPass
         string GetName() => cachedName ??= symbol!.Name.Text;
         SourceText? GetSource() => cachedSource ??= syntax.GetSource();
 
+        bool allowExt = isField || (allowed & ModBit(MatchingKeywordKind.Ext)) != 0;
         int extIndex = -1;
-        if (isField)
+        if (allowExt)
         {
             for (int i = 0; i < modifiers.Count; i++)
             {
@@ -440,9 +441,9 @@ internal sealed partial class DeclarationResolutionPass
 
             // 2. Check duplicate
             var category = GetModifierCategory(kind);
-            if (isField && extIndex >= 0 && category == ModifierCategory.Visibility)
+            if (allowExt && extIndex >= 0 && category == ModifierCategory.Visibility)
             {
-                // Visibility on a field with 'ext' can appear before and after 'ext'
+                // Visibility on a member with 'ext' can appear before and after 'ext'
                 if (i < extIndex)
                 {
                     if (seenVisibilityBeforeExt is not null)

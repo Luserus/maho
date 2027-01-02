@@ -314,3 +314,7 @@ public extern unsafeonly func fcntl(fd: Int32, cmd: Int32, arg: Int32) -> Int32;
 [Import("c", "__errno_location")]
 [CallingConvention(CallingAbi.C)]
 public extern unsafeonly func __errno_location() -> Int32 mut*;
+
+[Import("c", "atexit")]
+[CallingConvention(CallingAbi.C)]
+public extern unsafeonly func atexit(fn: func() -> ()) -> Int32;

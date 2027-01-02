@@ -29,6 +29,12 @@ internal static mut inCustom: Bool = false;
 internal static mut outCustom: Bool = false;
 internal static mut errCustom: Bool = false;
 
+internal static mut stdoutBuf: UInt8[4096] = default;
+internal static mut stdoutBufLen: NUInt = 0;
+internal static mut stdoutIsTty: Bool = false;
+internal static mut stdoutModeKnown: Bool = false;
+internal static mut stdoutExitRegistered: Bool = false;
+
 internal func EnsureStdReader(target: StreamReader mut&, kind: StreamKind) -> StreamReader mut&
 {
     if (!target->isOpen)
@@ -46,6 +52,29 @@ internal func EnsureStdReader(target: StreamReader mut&, kind: StreamKind) -> St
     return target;
 }
 
+internal func FlushStdoutBuffer() -> Result<(), IoError>
+{
+    if (stdoutBufLen == 0)
+        return Result<(), IoError>.Ok(());
+    if (!stdoutBacking.isOpen)
+    {
+        stdoutBufLen = 0;
+        return Result<(), IoError>.Ok(());
+    }
+    let len: NUInt = stdoutBufLen;
+    stdoutBufLen = 0;
+    unsafe
+    {
+        let slice: UInt8[]& = Slice<UInt8>.FromRawParts((&stdoutBuf[0]) as UInt8*, len);
+        return WriteSliceAll((&stdoutBacking) as Writer mut&, slice);
+    }
+}
+
+internal func FlushStdoutAtExit() -> ()
+{
+    let _r: Result<(), IoError> = FlushStdoutBuffer();
+}
+
 internal func EnsureStdWriter(target: StreamWriter mut&, kind: StreamKind) -> StreamWriter mut&
 {
     if (!target->isOpen)
@@ -60,7 +89,75 @@ internal func EnsureStdWriter(target: StreamWriter mut&, kind: StreamKind) -> St
             }
         }
     }
+    let isStdout: Bool = match (kind)
+    {
+        Stdout => true,
+        _ => false
+    };
+    if (isStdout && target->isOpen && !stdoutModeKnown)
+    {
+        stdoutModeKnown = true;
+        unsafe
+        {
+            let mut isTty: Bool = false;
+            if (SysIsTerminal(target->handle, (&isTty) as Bool mut*) == SysError.Ok)
+                stdoutIsTty = isTty;
+            if (!stdoutExitRegistered)
+            {
+                stdoutExitRegistered = true;
+                let _eh: SysError = SysRegisterExitHandler(FlushStdoutAtExit);
+            }
+        }
+    }
     return target;
+}
+
+internal func WriteStdoutBytes(bytes: UInt8[]&) -> Result<(), IoError>
+{
+    if (outCustom)
+        return WriteSliceAll(Out, bytes);
+
+    let w: StreamWriter mut& = EnsureStdWriter(&stdoutBacking, StreamKind.Stdout);
+    let len: NUInt = bytes.Length;
+    if (len == 0)
+        return Result<(), IoError>.Ok(());
+
+    if (len >= 4096)
+    {
+        let fRes: Result<(), IoError> = FlushStdoutBuffer();
+        return match (fRes)
+        {
+            Ok => WriteSliceAll(w as Writer mut&, bytes),
+            Err(e) => Result<(), IoError>.Err(e)
+        };
+    }
+
+    if (stdoutBufLen + len > 4096)
+    {
+        let fRes: Result<(), IoError> = FlushStdoutBuffer();
+        match (fRes)
+        {
+            Ok => {},
+            Err(e) => return Result<(), IoError>.Err(e)
+        };
+    }
+
+    let mut hasNewline: Bool = false;
+    let mut i: NUInt = 0;
+    while (i < len)
+    {
+        let b: UInt8 = bytes[i];
+        stdoutBuf[stdoutBufLen + i] = b;
+        if (b == 10)
+            hasNewline = true;
+        i = i + 1;
+    }
+    stdoutBufLen = stdoutBufLen + len;
+
+    if (stdoutIsTty && hasNewline)
+        return FlushStdoutBuffer();
+
+    return Result<(), IoError>.Ok(());
 }
 
 public static Stdin: StreamReader mut&
@@ -107,6 +204,8 @@ public static Out: Writer mut&
     }
     set
     {
+        if (!outCustom && stdoutBacking.isOpen)
+            FlushStdoutBuffer();
         if (outCustom || stdoutBacking.isOpen)
             outBacking.Flush();
         outBacking = value;
@@ -223,6 +322,8 @@ public static IsErrorRedirected: Bool => IsWriterRedirected(Stderr);
 
 public func ResetStreams() -> ()
 {
+    if (!outCustom && stdoutBacking.isOpen)
+        FlushStdoutBuffer();
     if (outCustom || stdoutBacking.isOpen)
         outBacking.Flush();
     if (errCustom || stderrBacking.isOpen)
@@ -261,17 +362,17 @@ internal func WriteLineBytes(writer: Writer mut&, bytes: UInt8[]&) -> Result<(),
 
 public func WriteBytes(bytes: UInt8[]&) -> Result<(), IoError>
 {
-    return WriteSliceAll(Out, bytes);
+    return WriteStdoutBytes(bytes);
 }
 
 public func Write(text: Str&) -> Result<(), IoError>
 {
-    return WriteSliceAll(Out, text as UInt8[]&);
+    return WriteStdoutBytes(text as UInt8[]&);
 }
 
 public func Write(text: String&) -> Result<(), IoError>
 {
-    return WriteSliceAll(Out, text as UInt8[]&);
+    return WriteStdoutBytes(text as UInt8[]&);
 }
 
 public func Write(value: Bool) -> Result<(), IoError>
@@ -288,18 +389,32 @@ public func Write<T>(value: T) -> Result<(), IoError> where T : Display
     {
         let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
         value.Format(&fb);
-        return WriteSliceAll(Out, fb as UInt8[]&);
+        return WriteStdoutBytes(fb as UInt8[]&);
     }
 }
 
 public func WriteLine(text: Str&) -> Result<(), IoError>
 {
-    return WriteLineBytes(Out, text as UInt8[]&);
+    if (outCustom)
+        return WriteLineBytes(Out, text as UInt8[]&);
+    let r: Result<(), IoError> = WriteStdoutBytes(text as UInt8[]&);
+    return match (r)
+    {
+        Ok => WriteStdoutBytes("\n" as UInt8[]&),
+        Err(e) => Result<(), IoError>.Err(e)
+    };
 }
 
 public func WriteLine(text: String&) -> Result<(), IoError>
 {
-    return WriteLineBytes(Out, text as UInt8[]&);
+    if (outCustom)
+        return WriteLineBytes(Out, text as UInt8[]&);
+    let r: Result<(), IoError> = WriteStdoutBytes(text as UInt8[]&);
+    return match (r)
+    {
+        Ok => WriteStdoutBytes("\n" as UInt8[]&),
+        Err(e) => Result<(), IoError>.Err(e)
+    };
 }
 
 public func WriteLine(value: Bool) -> Result<(), IoError>
@@ -317,7 +432,7 @@ public func WriteLine<T>(value: T) -> Result<(), IoError> where T : Display
         let mut fb: FormatBuffer = FormatBuffer.FromRawParts(raw as UInt8 mut*, 256);
         value.Format(&fb);
         fb.WriteByte(10);
-        return WriteSliceAll(Out, fb as UInt8[]&);
+        return WriteStdoutBytes(fb as UInt8[]&);
     }
 }
 
@@ -328,6 +443,24 @@ public func WriteLine() -> Result<(), IoError>
 
 public func Flush() -> Result<(), IoError>
 {
+    if (!outCustom && stdoutBacking.isOpen)
+    {
+        let fRes: Result<(), IoError> = FlushStdoutBuffer();
+        match (fRes)
+        {
+            Ok => (),
+            Err(e) => return Result<(), IoError>.Err(e)
+        };
+    }
+    if (!outCustom && stdoutBacking.isOpen)
+    {
+        let fRes: Result<(), IoError> = FlushStdoutBuffer();
+        match (fRes)
+        {
+            Ok => (),
+            Err(e) => return Result<(), IoError>.Err(e)
+        };
+    }
     return Out.Flush();
 }
 
@@ -409,11 +542,15 @@ public func FlushError() -> Result<(), IoError>
 
 public func Read(buf: UInt8[] mut&) -> Result<NUInt, IoError>
 {
+    if (!inCustom && !outCustom && stdoutBacking.isOpen)
+        FlushStdoutBuffer();
     return In.Read(buf);
 }
 
 public func ReadByte() -> UInt8?
 {
+    if (!inCustom && !outCustom && stdoutBacking.isOpen)
+        FlushStdoutBuffer();
     let mut b: UInt8 = 0;
     unsafe
     {
@@ -517,6 +654,8 @@ public func ReadLineOrEmpty() -> String
 
 public func TryReadToEnd() -> Result<String, IoError>
 {
+    if (!inCustom && !outCustom && stdoutBacking.isOpen)
+        FlushStdoutBuffer();
     let mut result: String = new String();
     let mut done: Bool = false;
     let mut readErr: SysError = SysError.Ok;

@@ -26,7 +26,7 @@ public struct ReadyFuture<T> : Constructor<T>, Future<T> where T : Struct, Sized
 }
 
 // Future that always yields Pending.
-public struct PendingFuture<T> : Constructor<>, Future<T> where T : Struct, Sized
+public struct PendingFuture<out T> : Constructor<>, Future<T> where T : Struct, Sized
 {
     func Constructor.Init(this out&) -> ()
     {

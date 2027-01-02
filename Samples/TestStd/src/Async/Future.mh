@@ -2,15 +2,21 @@ namespace Std.Async;
 
 // Core asynchronous computation contract polled cooperatively to completion.
 [IntrinsicType("Future")]
-public unsealed trait Future<TOutput>
+public unsealed trait Future<out TOutput>
 {
     func Poll(this mut&, cx: Context mut&) -> Poll<TOutput>;
 }
 
 // Asynchronous stream yielding zero or more items cooperatively.
 [IntrinsicType("AsyncIterator")]
-public unsealed trait AsyncIterator<TItem>
+public unsealed trait AsyncIterator<out TItem>
 {
     func PollNext(this mut&, cx: Context mut&) -> Poll<Optional<TItem>>;
 }
 
+// Asynchronous instance constructor contract invoked by `new await T(args...)`.
+public unsealed noninherit trait AsyncConstructor<TReturn, TParams...> where TReturn : Future<()>
+{
+    [OperatorFunction("AsyncConstructor")]
+    func Init(this out&, params: TParams...) -> TReturn;
+}

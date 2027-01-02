@@ -12,6 +12,7 @@ internal sealed class PropertySymbol : Symbol
     public NamespaceTrieNode? ContainingNamespace { get; internal set; }
     public SymbolName? ExplicitTraitName { get; internal set; }
     public FunctionFlags Flags { get; internal set; }
+    public Accessibility ExtensionAccessibility { get; internal set; } = Accessibility.Private;
     public SymbolHandle? BackingField { get; internal set; }
     public string? IntrinsicSignature { get; internal set; }
     public string? IntrinsicConstSignature { get; internal set; }

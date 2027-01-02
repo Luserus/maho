@@ -554,8 +554,16 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             }
             else
             {
-                var flags = isAssignmentLhs ? prop.SetterFlags : prop.GetterFlags;
-                acc = GetFunctionAccessibility(flags, isTopLevel: false);
+                var declTypeH = GetDeclaringTypeHandle(prop);
+                if (currentExtension is not null && declTypeH is not null && currentExtension.TargetTypeHandle == declTypeH)
+                {
+                    acc = prop.ExtensionAccessibility;
+                }
+                else
+                {
+                    var flags = isAssignmentLhs ? prop.SetterFlags : prop.GetterFlags;
+                    acc = GetFunctionAccessibility(flags, isTopLevel: false);
+                }
             }
             CheckAccessibility(prop, acc, span, accessorName);
             return;
@@ -574,6 +582,18 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             if (TryGetFieldEffectiveAccessibility(context, field, currentType, currentExtension, out var fieldAcc))
                 CheckAccessibility(field, fieldAcc, span);
             return;
+        }
+
+        if (targetSymbol is FunctionSymbol method && method.IsMethod &&
+            !method.Flags.HasFlag(FunctionFlags.TraitScoped) &&
+            method.ExplicitTraitName is null)
+        {
+            var declTypeH = GetDeclaringTypeHandle(method);
+            if (currentExtension is not null && declTypeH is not null && currentExtension.TargetTypeHandle == declTypeH)
+            {
+                CheckAccessibility(method, method.ExtensionAccessibility, span);
+                return;
+            }
         }
 
         var acc = GetAccessibility(targetSymbol, context);
@@ -717,10 +737,23 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             prop.ExplicitTraitName is null &&
             !(prop.Parent is { } ph && context.GetSymbol(ph) is TypeSymbol { TypeKind: TypeKind.Trait }))
         {
+            var declTypeH = GetDeclaringTypeHandle(prop);
+            if (currentExtension is not null && declTypeH is not null && currentExtension.TargetTypeHandle == declTypeH)
+                return IsAccessibilitySatisfied(context, prop, prop.ExtensionAccessibility, currentType, currentExtension);
+
             var getterAcc = GetFunctionAccessibility(prop.GetterFlags, isTopLevel: false);
             var setterAcc = GetFunctionAccessibility(prop.SetterFlags, isTopLevel: false);
             return IsAccessibilitySatisfied(context, prop, getterAcc, currentType, currentExtension) ||
                    IsAccessibilitySatisfied(context, prop, setterAcc, currentType, currentExtension);
+        }
+
+        if (targetSymbol is FunctionSymbol method && method.IsMethod &&
+            !method.Flags.HasFlag(FunctionFlags.TraitScoped) &&
+            method.ExplicitTraitName is null)
+        {
+            var declTypeH = GetDeclaringTypeHandle(method);
+            if (currentExtension is not null && declTypeH is not null && currentExtension.TargetTypeHandle == declTypeH)
+                return IsAccessibilitySatisfied(context, method, method.ExtensionAccessibility, currentType, currentExtension);
         }
 
         var acc = GetAccessibility(targetSymbol, context);
@@ -754,6 +787,9 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
         {
             if (currentExtension is not null && ReferenceEquals(context.GetSymbol(declTypeHandle.Value), currentExtension))
                 return true;
+
+            if (currentExtension is not null && currentExtension.TargetTypeHandle == declTypeHandle)
+                return false;
 
             return currentType is not null && IsWithinTypeHierarchy(context, currentType.Value, declTypeHandle.Value);
         }
@@ -804,7 +840,8 @@ internal sealed class VisibilityAnalysisPass : ResolutionPass
             if (currentExtension is not null && ReferenceEquals(context.GetSymbol(declTypeHandle.Value), currentExtension))
                 return;
 
-            if (currentType is null || !IsWithinTypeHierarchy(context, currentType.Value, declTypeHandle.Value))
+            if ((currentExtension is not null && currentExtension.TargetTypeHandle == declTypeHandle) ||
+                currentType is null || !IsWithinTypeHierarchy(context, currentType.Value, declTypeHandle.Value))
             {
                 context.Diagnostics.ReportCannotAccessPrivateMember(span, memberName, declaringTypeName, currentSource);
             }

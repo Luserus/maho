@@ -23,6 +23,8 @@ internal sealed partial class SymbolDiscoveryPass
         context.RegisterSyntaxScope(declaration.Body, functionScope);
 
         symbol.Flags = ResolveFunctionFlags(declaration.Signature.Modifiers);
+        var (_, methodExtAcc) = ResolveMemberAccessibility(declaration.Signature.Modifiers);
+        symbol.ExtensionAccessibility = methodExtAcc;
         bool hasReceiver = declaration.Signature.Parameters.Count > 0 && declaration.Signature.Parameters[0].Declarator.IsReceiver;
         if (hasReceiver)
             symbol.Flags &= ~FunctionFlags.Static;
@@ -100,6 +102,8 @@ internal sealed partial class SymbolDiscoveryPass
 
         var symbol = context.CreatePropertySymbol(enclosingScope, propNamePart, containingType, hasBacking, declaration, out var propHandle);
         symbol.Flags = ResolveFunctionFlags(declaration.Modifiers);
+        var (_, propExtAcc) = ResolveMemberAccessibility(declaration.Modifiers);
+        symbol.ExtensionAccessibility = propExtAcc;
         if (containingType is null && containingNamespace is not null)
         {
             symbol.ContainingNamespace = containingNamespace;
@@ -309,7 +313,7 @@ internal sealed partial class SymbolDiscoveryPass
     /// </summary>
     private void ResolveFieldDeclaration(VariableDeclaration declaration, Scope scope, SymbolHandle containingType)
     {
-        var (dirAcc, extAcc) = ResolveFieldAccessibility(declaration.Modifiers);
+        var (dirAcc, extAcc) = ResolveMemberAccessibility(declaration.Modifiers);
         var declarator = declaration.Declarator;
         if (declarator.Initializer?.Initializer is { } initExpr)
             DiscoverBlockExpressions(initExpr, scope, containingType, containingMethod: null);
@@ -806,9 +810,9 @@ internal sealed partial class SymbolDiscoveryPass
     }
 
     /// <summary>
-    /// Resolves a field's direct and extension accessibility pair from its modifier tokens (splitting around <c>ext</c> when present).
+    /// Resolves a member's direct and extension accessibility pair from its modifier tokens (splitting around <c>ext</c> when present).
     /// </summary>
-    public static (Accessibility Direct, Accessibility Extension) ResolveFieldAccessibility(IReadOnlyList<Token> modifiers)
+    public static (Accessibility Direct, Accessibility Extension) ResolveMemberAccessibility(IReadOnlyList<Token> modifiers)
     {
         int extIndex = -1;
         for (int i = 0; i < modifiers.Count; i++)
@@ -1040,9 +1044,19 @@ internal sealed partial class SymbolDiscoveryPass
     private static FunctionFlags ResolveFunctionFlags(IReadOnlyList<Token> modifiers)
     {
         var flags = FunctionFlags.None;
+        bool seenExt = false;
 
         foreach (var mod in modifiers)
         {
+            if (mod.MatchingKind == MatchingKeywordKind.Ext)
+            {
+                seenExt = true;
+                continue;
+            }
+
+            if (seenExt && mod.MatchingKind is MatchingKeywordKind.Public or MatchingKeywordKind.Private or MatchingKeywordKind.Protected or MatchingKeywordKind.Internal)
+                continue;
+
             flags |= mod.MatchingKind switch
             {
                 MatchingKeywordKind.Public => FunctionFlags.Public,

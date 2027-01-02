@@ -2278,6 +2278,28 @@ public sealed class LlvmFunctionEmitter
                     }
                 }
             }
+            else
+            {
+                uint gBlob = 0;
+                if (place.GlobalToken.Table == TableId.GlobalDef && place.GlobalToken.Row < module.Meta.GlobalDefs.Length)
+                    gBlob = module.Meta.GlobalDefs[(int)place.GlobalToken.Row].TypeBlob;
+                else if (place.GlobalToken.Table == TableId.FieldDef && place.GlobalToken.Row < module.Meta.FieldDefs.Length)
+                    gBlob = module.Meta.FieldDefs[(int)place.GlobalToken.Row].TypeBlob;
+
+                if (gBlob != 0)
+                {
+                    if (layout.ResolveBlobSliceElemType(gBlob) is { IsZst: false } gse)
+                    {
+                        elemTy = gse;
+                        isSlice = true;
+                    }
+                    else if (layout.ResolveBlobArrayElemType(gBlob) is { IsZst: false } gae)
+                    {
+                        elemTy = gae;
+                        isSlice = false;
+                    }
+                }
+            }
             return;
         }
 

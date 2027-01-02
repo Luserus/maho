@@ -10,6 +10,7 @@ internal sealed class FunctionSymbol : Symbol
     public override SymbolKind Kind => SymbolKind.Function;
     public SpecialFunctionKind SpecialKind { get; internal set; }
     public FunctionFlags Flags { get; internal set; }
+    public Accessibility ExtensionAccessibility { get; internal set; } = Accessibility.Private;
 
     public NamespaceTrieNode? ContainingNamespace { get; }
     public SymbolHandle? Parent { get; }

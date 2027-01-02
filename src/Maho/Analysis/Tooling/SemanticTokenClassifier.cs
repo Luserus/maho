@@ -700,6 +700,13 @@ internal sealed class SemanticTokenClassifier
                 return;
 
             case ObjectCreationExpression objCreate:
+                if (objCreate is ConstructorCallExpression ctorAwait)
+                {
+                    if (ctorAwait.NewAwaitKeyword is not null)
+                        AddToken(ctorAwait.NewAwaitKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                    if (ctorAwait.CtorAwaitKeyword is not null)
+                        AddToken(ctorAwait.CtorAwaitKeyword, "keyword", ControlKeywordModifiers, priority: 110);
+                }
                 AddToken(objCreate.Keyword, "keyword", priority: 110);
                 CollectChildren(objCreate);
                 return;

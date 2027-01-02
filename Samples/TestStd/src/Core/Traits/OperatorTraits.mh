@@ -42,19 +42,19 @@ public unsealed trait GenericSet<TValue, TKeys... : any>
     func Set(this mut&, value: TValue);
 }
 
-public unsealed trait Iterator<TItem>
+public unsealed trait Iterator<out TItem>
 {
     [OperatorFunction("Iterator")]
     func Next(this mut&) -> TItem?;
 }
 
-public unsealed trait Iterable<TItem, TIterator>
+public unsealed trait Iterable<out TItem, out TIterator>
 {
     [OperatorFunction("Iterable")]
     func Iterate(this&) -> TIterator;
 }
 
-public unsealed trait IterableMut<TItem, TIterator>
+public unsealed trait IterableMut<out TItem, out TIterator>
 {
     func IterateMut(this mut&) -> TIterator;
 }

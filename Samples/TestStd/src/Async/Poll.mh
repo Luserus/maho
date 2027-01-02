@@ -1,7 +1,7 @@
 namespace Std.Async;
 
 // Result of polling a Future or AsyncIterator once.
-public enum Poll<T> with UInt8
+public enum Poll<out T> with UInt8
 {
     Ready(value: T),
     Pending;
@@ -19,7 +19,10 @@ public enum Poll<T> with UInt8
         Ready => false,
         Pending => true
     };
+}
 
+public extension<T> Poll<T>
+{
     [MustUse("returns ready value or fallback")]
     public func UnwrapOr(this, fallback: T) -> T => match (this)
     {

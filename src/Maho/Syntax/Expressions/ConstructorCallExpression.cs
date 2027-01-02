@@ -21,6 +21,13 @@ internal sealed class ConstructorCallExpression : ObjectCreationExpression
     /// <summary> Optional object initializer clause. </summary>
     public ObjectWithClause? WithClause { get; }
 
+    /// <summary> Optional <c>await</c> keyword in <c>(await new) T(...)</c> awaiting the allocation step. </summary>
+    public Token? NewAwaitKeyword { get; }
+    /// <summary> Optional <c>await</c> keyword in <c>new await T(...)</c> awaiting the constructor step. </summary>
+    public Token? CtorAwaitKeyword { get; }
+    /// <summary> Indicates bare <c>new T;</c> allocation returning uninitialized storage without invoking <c>Constructor.Init</c>. </summary>
+    public bool IsUninit { get; }
+
     /// <summary> Full constructor for constructor-call expression node with allocation arguments. </summary>
     public ConstructorCallExpression(
         Token keyword,
@@ -32,7 +39,10 @@ internal sealed class ConstructorCallExpression : ObjectCreationExpression
         Token openParen,
         SeparatedSyntaxList<Expression> arguments,
         Token closeParen,
-        ObjectWithClause? withClause)
+        ObjectWithClause? withClause,
+        Token? newAwaitKeyword = null,
+        Token? ctorAwaitKeyword = null,
+        bool isUninit = false)
         : base(keyword, kind)
     {
         AllocationOpenParen = allocationOpenParen;
@@ -43,6 +53,9 @@ internal sealed class ConstructorCallExpression : ObjectCreationExpression
         Arguments = arguments;
         CloseParen = closeParen;
         WithClause = withClause;
+        NewAwaitKeyword = newAwaitKeyword;
+        CtorAwaitKeyword = ctorAwaitKeyword;
+        IsUninit = isUninit;
     }
 
     /// <summary> Creates one constructor-call expression node without allocation arguments. </summary>

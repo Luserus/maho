@@ -1470,6 +1470,17 @@ public unsafeonly func SysIsTerminal(handle: NUInt, outIsTty: Bool mut*) -> SysE
     #endif
 }
 
+public unsafeonly func SysRegisterExitHandler(handler: func() -> ()) -> SysError
+{
+    #if LINUX
+        return if (Linux.atexit(handler) == 0) { SysError.Ok } else { SysError.Unknown };
+    #elif MACOS
+        return if (MacOs.atexit(handler) == 0) { SysError.Ok } else { SysError.Unknown };
+    #else
+        return SysError.NotSupported;
+    #endif
+}
+
 // Tier 6: Concurrency Primitives
 public unsafeonly func SysThreadYield() -> ()
 {

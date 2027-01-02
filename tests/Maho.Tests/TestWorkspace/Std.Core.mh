@@ -4782,7 +4782,7 @@ public struct Dict<K, V, A = GlobalAllocator> : Destructor where K : Hashable, E
     public Len: NUInt { get { return this->count; } }
     public IsEmpty: Bool { get { return this->count == 0; } }
 
-    func Rehash(this mut&, requestedCap: NUInt) -> ()
+    private ext internal func Rehash(this mut&, requestedCap: NUInt) -> ()
     {
         let mut newCap: NUInt = 8;
         while (newCap < requestedCap)
